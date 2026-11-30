@@ -632,6 +632,11 @@ pub unsafe trait PluginInstance: Send + Sync + Sized + 'static {
         &[]
     }
 
+    /// Additional facts required by the prepared native deployment.
+    fn deployment_required_sample_metadata(&self, _port: u32) -> &'static [&'static str] {
+        &[]
+    }
+
     /// Return the exact packed format for one local port ID.
     fn port_format(&self, port: u32) -> Option<&abi::Format>;
 
@@ -912,7 +917,11 @@ unsafe fn instance_metadata<I: PluginInstance>(
                 return Err(abi::EINVAL);
             }
         }
-        for fact in instance.required_sample_metadata(port.index) {
+        for fact in instance
+            .required_sample_metadata(port.index)
+            .iter()
+            .chain(instance.deployment_required_sample_metadata(port.index))
+        {
             let (_, type_) = metadata::required_fact(fact)?;
             if type_ == abi::META_HEADER {
                 continue;
@@ -1834,6 +1843,36 @@ pub(crate) unsafe fn copy_matching_metadata(
     input: *const abi::SpaBuffer,
     output: *mut abi::SpaBuffer,
 ) -> Result<(), i32> {
+    let (input_view, output_view) = unsafe { validate_matching_metadata(input, output) }?;
+    unsafe { metadata::clear_records(output_view.metas, output_view.n_metas) };
+    for input_index in 0..input_view.n_metas {
+        let source = unsafe { &*input_view.metas.add(input_index) };
+        if metadata::transport_owned(source.type_) {
+            continue;
+        }
+        let Some(destination) = (0..output_view.n_metas)
+            .map(|i| unsafe { &*output_view.metas.add(i) })
+            .find(|m| m.type_ == source.type_)
+        else {
+            continue; // Preflight established that this native record is absent.
+        };
+        if source.size != 0 {
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    source.data.cast::<u8>(),
+                    destination.data.cast::<u8>(),
+                    source.size as usize,
+                )
+            };
+        }
+    }
+    Ok(())
+}
+
+unsafe fn validate_matching_metadata(
+    input: *const abi::SpaBuffer,
+    output: *mut abi::SpaBuffer,
+) -> Result<(MetadataView, MetadataView), i32> {
     let input_view = unsafe { metadata_view(input.cast_mut()) }?;
     unsafe { metadata::validate_records(input_view.metas, input_view.n_metas) }?;
     let output_view = unsafe { metadata_view(output) }?;
@@ -1868,29 +1907,7 @@ pub(crate) unsafe fn copy_matching_metadata(
             return Err(abi::EINVAL);
         }
     }
-    unsafe { metadata::clear_records(output_view.metas, output_view.n_metas) };
-    for input_index in 0..input_view.n_metas {
-        let source = unsafe { &*input_view.metas.add(input_index) };
-        if metadata::transport_owned(source.type_) {
-            continue;
-        }
-        let Some(destination) = (0..output_view.n_metas)
-            .map(|i| unsafe { &*output_view.metas.add(i) })
-            .find(|m| m.type_ == source.type_)
-        else {
-            continue; // Preflight established that this native record is absent.
-        };
-        if source.size != 0 {
-            unsafe {
-                ptr::copy_nonoverlapping(
-                    source.data.cast::<u8>(),
-                    destination.data.cast::<u8>(),
-                    source.size as usize,
-                )
-            };
-        }
-    }
-    Ok(())
+    Ok((input_view, output_view))
 }
 
 struct MetadataView {

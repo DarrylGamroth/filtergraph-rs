@@ -70,6 +70,11 @@ commit, failure, and numerical behavior continue to follow the existing
 [declaration contract](algorithm-declaration-contract.md) and
 [property contract](scalar-property-contract.md).
 
+`reset_on_acquisition_generation` names the input that supplies physical
+acquisition identity to a node. Nodes that declare a bounded, allocation-free
+data-loop reset can enable it. The modal LQG configuration is described in
+[Pair a slow exposure with a fast applied command](exposure-mean.md).
+
 ## Software identity
 
 `const char *filtergraph_software_version(void)` returns immutable,

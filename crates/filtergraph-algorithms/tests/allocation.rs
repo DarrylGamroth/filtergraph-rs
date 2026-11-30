@@ -2347,11 +2347,17 @@ fn warmed_cpu_processing_paths_allocate_no_heap_storage() {
 }
 
 fn assert_synchronized_input_allocations() {
-    use filtergraph_algorithms::{AlgorithmFormat, SampleMetadata, SynchronizedInputs};
+    use filtergraph_algorithms::{
+        AlgorithmFormat, SampleAcquisitionIdentity, SampleMetadata, SynchronizedInputMatch,
+        SynchronizedInputs, exposure_mean_metadata,
+    };
 
     let residual = AlgorithmFormat::packed::<f32>(&[2], CONTROLLER_RESIDUAL_ERROR_V1).unwrap();
     let validity = AlgorithmFormat::packed::<bool>(&[1], "test/valid-bool/1").unwrap();
     let mut synchronized = SynchronizedInputs::new([&residual, &validity]).unwrap();
+    let mut acquisition =
+        SynchronizedInputs::with_match([&residual, &validity], SynchronizedInputMatch::Acquisition)
+            .unwrap();
     let residual = AlgorithmInput::F32(&[2.0, 3.0]);
     let validity = AlgorithmInput::Bool8(&[true]);
 
@@ -2379,8 +2385,24 @@ fn assert_synchronized_input_allocations() {
     cycle();
     assert_eq!(
         allocations(|| {
-            for _ in 0..256 {
+            for generation in 0..256 {
                 cycle();
+                let camera = SampleAcquisitionIdentity::new([1; 16], generation, 0).unwrap();
+                let mean = SampleMetadata::new(generation, 0).with_terminal(true);
+                let tagged = exposure_mean_metadata(mean, generation, camera).unwrap();
+                let sensor = SampleMetadata::new(900, 0).with_acquisition_identity(Some(camera));
+                assert!(
+                    acquisition
+                        .preview([(0, tagged), (1, sensor)])
+                        .unwrap()
+                        .is_some()
+                );
+                let (pending, reset) = acquisition
+                    .push_with_generation_change(0, residual, tagged)
+                    .unwrap();
+                assert!(pending.is_none());
+                assert_eq!(reset, generation > 0);
+                assert!(acquisition.push(1, validity, sensor).unwrap().is_some());
             }
         }),
         0

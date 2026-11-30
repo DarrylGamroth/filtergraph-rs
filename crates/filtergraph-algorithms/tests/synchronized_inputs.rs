@@ -3,8 +3,8 @@
 use filtergraph_algorithms::{
     AlgorithmFormat, AlgorithmInput, AlgorithmOutput, ExposureMeanF32,
     ExposureMeanF32Configuration, ModalLqgF32, ModalLqgF32Configuration, PortError,
-    PreparedAlgorithm, SampleAcquisitionIdentity, SampleMetadata, SynchronizedInputs,
-    SynchronizedInputsError,
+    PreparedAlgorithm, SampleAcquisitionIdentity, SampleMetadata, SynchronizedInputMatch,
+    SynchronizedInputs, SynchronizedInputsError,
 };
 
 const RESIDUAL: usize = 0;
@@ -536,4 +536,107 @@ fn preview_matches_ordered_admission_without_changing_pending_inputs() {
             Some(applied.with_discontinuity(true)),
         ],
     );
+}
+
+fn acquisition_matcher() -> SynchronizedInputs<2> {
+    let format = vector_format();
+    SynchronizedInputs::with_match([&format, &format], SynchronizedInputMatch::Acquisition).unwrap()
+}
+
+fn acquisition_metadata(domain: u8, generation: u64, sequence: u64) -> SampleMetadata {
+    SampleMetadata::new(100 + sequence, 0).with_acquisition_identity(Some(
+        SampleAcquisitionIdentity::new([domain; 16], generation, sequence).unwrap(),
+    ))
+}
+
+#[test]
+fn acquisition_preview_preserves_distinct_publication_metadata() {
+    let mut synchronized = acquisition_matcher();
+    let first = acquisition_metadata(1, 3, 9).with_timestamp_nanoseconds(Some(100));
+    let second = SampleMetadata::new(15, 5)
+        .with_timestamp_nanoseconds(Some(370))
+        .with_acquisition_identity(first.acquisition_identity());
+    let expected = [Some(first), Some(second)];
+    stage(&mut synchronized, 0, 8.0, first);
+    assert_eq!(synchronized.preview([(1, second)]).unwrap(), Some(expected));
+    assert_eq!(synchronized.pending_metadata(), [Some(first), None]);
+    let matched = synchronized
+        .push(1, AlgorithmInput::F32(&[5.0]), second)
+        .unwrap()
+        .unwrap();
+    assert_eq!(matched.metadata, expected);
+    stage(&mut synchronized, 1, 8.0, second.with_discontinuity(true));
+    assert_eq!(synchronized.pending_metadata(), [None; 2]);
+}
+
+#[test]
+fn acquisition_generation_and_domain_admission_survive_reset() {
+    let mut synchronized = acquisition_matcher();
+    let input = AlgorithmInput::F32(&[1.0]);
+    let old = acquisition_metadata(1, 3, 40);
+    let new = acquisition_metadata(1, 4, 1);
+
+    stage(&mut synchronized, 0, 1.0, old);
+    assert_eq!(
+        synchronized
+            .preview([(1, new.with_corrupted(true)), (1, old)])
+            .unwrap(),
+        None
+    );
+    assert_eq!(synchronized.pending_metadata(), [Some(old), None]);
+    let (matched, changed) = synchronized
+        .push_with_generation_change(1, input, new.with_corrupted(true))
+        .unwrap();
+    assert!(matched.is_none() && !changed);
+    stage(&mut synchronized, 1, 1.0, old);
+    assert_eq!(synchronized.pending_metadata(), [None; 2]);
+    let old_next = acquisition_metadata(1, 3, 41);
+    stage(&mut synchronized, 0, 1.0, old_next);
+    assert!(synchronized.push(1, input, old_next).unwrap().is_some());
+
+    assert!(matches!(
+        synchronized.push(0, AlgorithmInput::F64(&[1.0]), new),
+        Err(PortError::ElementType)
+    ));
+    let (matched, changed) = synchronized
+        .push_with_generation_change(0, input, new)
+        .unwrap();
+    assert!(matched.is_none() && changed);
+    stage(&mut synchronized, 1, 1.0, old_next.with_discontinuity(true));
+    stage(
+        &mut synchronized,
+        1,
+        1.0,
+        acquisition_metadata(1, 4, 0).with_discontinuity(true),
+    );
+    let (matched, changed) = synchronized
+        .push_with_generation_change(1, input, new)
+        .unwrap();
+    assert!(!changed);
+    assert_eq!(
+        matched.unwrap().metadata,
+        [Some(new.with_discontinuity(true)); 2]
+    );
+
+    let next = acquisition_metadata(1, 4, 2);
+    stage(&mut synchronized, 0, 1.0, next);
+    synchronized.reset();
+    stage(&mut synchronized, 1, 1.0, next);
+    assert_eq!(synchronized.pending_metadata(), [None; 2]);
+    let next = acquisition_metadata(1, 4, 3);
+    stage(&mut synchronized, 0, 1.0, next);
+    stage(
+        &mut synchronized,
+        1,
+        1.0,
+        SampleMetadata::new(next.sequence(), 0),
+    );
+    assert_eq!(synchronized.pending_metadata(), [None; 2]);
+
+    let foreign = acquisition_metadata(2, 4, 4);
+    stage(&mut synchronized, 1, 1.0, foreign);
+    synchronized.reset();
+    stage(&mut synchronized, 0, 1.0, acquisition_metadata(1, 5, 0));
+    stage(&mut synchronized, 1, 1.0, acquisition_metadata(1, 5, 0));
+    assert_eq!(synchronized.pending_metadata(), [None; 2]);
 }

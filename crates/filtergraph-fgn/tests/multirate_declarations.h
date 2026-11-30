@@ -86,7 +86,8 @@ static void test_exposure_mean(const char *plugin)
 }
 
 static struct spa_fgn_graph *new_exposure_controller(const char *plugin,
-		const char *coefficients, const char *outputs)
+		const char *coefficients, const char *outputs,
+		const char *matcher_config, const char *controller_config)
 {
 	struct spa_fgn_graph *graph = NULL;
 	char config[2300];
@@ -95,15 +96,16 @@ static struct spa_fgn_graph *new_exposure_controller(const char *plugin,
 		" label = exposure-match-f32 config = { residual_extent = 1 command_extent = 1"
 		" validity_extent = 1 residual_schema = pipewireao/controller-residual-error-f32/1"
 		" command_schema = pipewireao/applied-modal-command-f32/1"
-		" validity_schema = pipewireao/modal-measurement-valid-bool/1 rate = [ 1000 1 ] } }"
+		" validity_schema = pipewireao/modal-measurement-valid-bool/1 rate = [ 1000 1 ] %s } }"
 		" { type = ndarray name = lqg plugin = \"%s\""
 		" label = modal-lqg-f32 config = { mode_count = 1 rate = [ 1000 1 ]"
-		" initial_coefficients = [ %s ] } } ]"
+		" initial_coefficients = [ %s ] %s } } ]"
 		" links = [ { output = \"match:matched-residual\" input = \"lqg:residual\" }"
 		" { output = \"match:matched-applied-command\" input = \"lqg:applied-command\" }"
 		" { output = \"match:matched-validity\" input = \"lqg:measurement-valid\" } ]"
 		" inputs = [ \"match:residual\" \"match:applied-command\" \"match:validity\" ]"
-		" outputs = [ %s ] }", plugin, plugin, coefficients, outputs);
+		" outputs = [ %s ] }", plugin, matcher_config, plugin,
+		coefficients, controller_config, outputs);
 	assert(res > 0 && (size_t)res < sizeof(config));
 	assert(spa_fgn_graph_new(config, &graph) == 0);
 	return graph;
@@ -126,7 +128,7 @@ static void test_exposure_match(const char *plugin)
 	};
 	graph = new_exposure_controller(plugin, "0.5 0 0 0 0 0 1 0 1 0 1",
 			"\"match:matched-residual\" \"match:matched-applied-command\""
-			" \"match:matched-validity\" \"lqg:command\"");
+			" \"match:matched-validity\" \"lqg:command\"", "", "");
 	for (uint32_t port = 0; port < 3; port++) {
 		assert(spa_fgn_graph_get_port_info(graph, SPA_DIRECTION_INPUT, port, &node_name, &info) == 0);
 		assert(strcmp(node_name, "match") == 0);
@@ -286,13 +288,132 @@ static void test_exposure_match(const char *plugin)
 	spa_fgn_graph_free(graph);
 }
 
+static void test_acquisition_exposure_match(const char *plugin)
+{
+	/* Matcher outputs are internal. The controller must receive acquisition
+	 * identity across the links even when only its command is exposed. */
+	struct spa_fgn_graph *graph = new_exposure_controller(plugin,
+			"0.5 0 0 0 0 0 1 0 1 0 1", "\"lqg:command\"", "match = acquisition",
+			"reset_on_acquisition_generation = residual");
+	float residual = 10.0f, applied = 2.0f, command = 71.0f;
+	uint8_t valid = 1;
+	struct raw_test_buffer residual_in, applied_in, valid_in, command_out;
+	struct raw_test_buffer *ports[] = { &residual_in, &applied_in, &valid_in, &command_out };
+	struct spa_meta_acquisition_identity identities[4] = { 0 };
+	struct spa_meta metas[4][2];
+	struct spa_buffer *inputs[] = { &residual_in.buffer, &applied_in.buffer, &valid_in.buffer };
+	struct spa_buffer *outputs[] = { &command_out.buffer };
+	init_raw_buffer(&residual_in, &residual, sizeof(residual));
+	init_raw_buffer(&applied_in, &applied, sizeof(applied));
+	init_raw_buffer(&valid_in, &valid, sizeof(valid));
+	init_raw_buffer(&command_out, &command, sizeof(command));
+	for (size_t port = 0; port < 4; port++) {
+		metas[port][0] = ports[port]->meta;
+		metas[port][1] = (struct spa_meta) {
+			SPA_META_AcquisitionIdentity, sizeof(identities[port]), &identities[port],
+		};
+		ports[port]->buffer.metas = metas[port];
+		ports[port]->buffer.n_metas = 2;
+		if (port < 3) {
+			identities[port] = (struct spa_meta_acquisition_identity) {
+				.flags = SPA_META_RECORD_VALID, .domain = { 1 }, .generation = 4, .sequence = 40,
+			};
+			ports[port]->header.seq = 100 + 10 * port;
+			ports[port]->header.pts = 200 + 10 * port;
+		}
+	}
+	assert(spa_fgn_graph_activate(graph) == 0);
+	assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 1) == 0);
+	assert(command_out.chunk.size == sizeof(command) && command == 8.0f);
+	assert(command_out.header.seq == 100 && command_out.header.pts == 200);
+	assert(identities[3].generation == 4 && identities[3].sequence == 40);
+
+	/* A next-generation sample with a smaller Header sequence arrives with
+	 * the older generation's last participant. The older match finishes
+	 * with existing state before the newer generation reaches the controller. */
+	for (size_t port = 0; port < 3; port++)
+		identities[port].sequence = 41;
+	residual_in.header.seq = 101;
+	inputs[2] = NULL;
+	assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 1) == 0);
+	assert(command_out.chunk.size == 0 && command == 8.0f);
+	identities[0].generation = 5;
+	identities[0].sequence = 1;
+	residual_in.header.seq = 1;
+	inputs[1] = NULL;
+	inputs[2] = &valid_in.buffer;
+	assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 1) == 0);
+	assert(command_out.chunk.size == sizeof(command) && command == 12.0f);
+	assert(command_out.header.seq == 101 && identities[3].generation == 4);
+	identities[0].generation = 4;
+	identities[0].sequence = 999;
+	residual_in.header.flags = SPA_META_HEADER_FLAG_DISCONT;
+	inputs[2] = NULL;
+	assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 1) == 0);
+	assert(command_out.chunk.size == 0 && command == 12.0f);
+	identities[0].generation = 5;
+	identities[0].sequence = 1;
+	residual_in.header.flags = 0;
+
+	/* Complete generation 5 and verify that discontinuity alone does not
+	 * reset the next exposure. Per-port Headers have independent sequences. */
+	for (size_t port = 1; port < 3; port++) {
+		identities[port].generation = 5;
+		identities[port].sequence = 1;
+	}
+	inputs[0] = NULL;
+	inputs[1] = &applied_in.buffer;
+	inputs[2] = &valid_in.buffer;
+	assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 1) == 0);
+	assert(command_out.chunk.size == sizeof(command) && command == 8.0f);
+	assert(command_out.header.seq == 1 && identities[3].generation == 5);
+	assert(command_out.header.flags & SPA_META_HEADER_FLAG_DISCONT);
+	for (size_t port = 0; port < 3; port++)
+		identities[port].sequence = 2;
+	valid_in.header.flags = SPA_META_HEADER_FLAG_DISCONT;
+	inputs[0] = &residual_in.buffer;
+	assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 1) == 0);
+	assert(command_out.chunk.size == sizeof(command) && command == 12.0f);
+	assert(command_out.header.flags & SPA_META_HEADER_FLAG_DISCONT);
+
+	/* The first complete match of generation 6 cannot publish through the
+	 * controller with missing output storage. Its successor still resets. */
+	for (size_t port = 0; port < 3; port++) {
+		identities[port].generation = 6;
+		identities[port].sequence = 1;
+	}
+	valid_in.header.flags = 0;
+	command_out.buffer.n_metas = 1;
+	assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 1) == -ENOENT);
+	assert(command_out.chunk.size == 0 && command == 12.0f);
+	command_out.buffer.n_metas = 2;
+	for (size_t port = 0; port < 3; port++)
+		identities[port].sequence = 2;
+	assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 1) == 0);
+	assert(command_out.chunk.size == sizeof(command) && command == 8.0f);
+	assert(identities[3].generation == 6 && identities[3].sequence == 2);
+	/* A rejected same-generation publication must leave controller state at 8. */
+	for (size_t port = 0; port < 3; port++)
+		identities[port].sequence = 3;
+	command_out.buffer.n_metas = 1;
+	assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 1) == -ENOENT);
+	assert(command_out.chunk.size == 0 && command == 8.0f);
+	command_out.buffer.n_metas = 2;
+	for (size_t port = 0; port < 3; port++)
+		identities[port].sequence = 4;
+	assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 1) == 0);
+	assert(command_out.chunk.size == sizeof(command) && command == 12.0f);
+	assert(spa_fgn_graph_deactivate(graph) == 0);
+	spa_fgn_graph_free(graph);
+}
+
 /* The fast graph publishes completed exposures. The slow graph can receive
  * its sensor and that publication in different native process callbacks. */
 static void test_multirate_exposure_controller(const char *plugin)
 {
 	struct spa_fgn_graph *fast = NULL;
 	struct spa_fgn_graph *slow = new_exposure_controller(plugin,
-			"0.5 0 0 0 1 0 0.5 0 -1 0 1", "\"lqg:command\"");
+			"0.5 0 0 0 1 0 0.5 0 -1 0 1", "\"lqg:command\"", "", "");
 	char config[1024];
 	int len = snprintf(config, sizeof(config),
 		"{ nodes = [ { type = ndarray name = exposure plugin = \"%s\""

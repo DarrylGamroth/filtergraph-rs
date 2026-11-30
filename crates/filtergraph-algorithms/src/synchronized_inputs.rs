@@ -1,7 +1,9 @@
 //! Associate independently arriving inputs by slow exposure number.
 
 use crate::declaration::InputStorage;
-use crate::{AlgorithmFormat, AlgorithmInput, PortError, SampleMetadata};
+use crate::{
+    AlgorithmFormat, AlgorithmInput, PortError, SampleAcquisitionIdentity, SampleMetadata,
+};
 use core::fmt;
 
 /// Why an equal-rate exposure matcher could not be prepared.
@@ -24,6 +26,16 @@ impl fmt::Display for SynchronizedInputsError {
 
 impl core::error::Error for SynchronizedInputsError {}
 
+/// Identity used to associate inputs in one exposure window.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SynchronizedInputMatch {
+    /// Match the publication sequence.
+    #[default]
+    Sequence,
+    /// Match the physical acquisition domain, generation, and sequence.
+    Acquisition,
+}
+
 /// One complete exposure in input port order. The data borrows the matcher's
 /// prepared storage until the caller has finished this update.
 #[derive(Debug)]
@@ -31,12 +43,14 @@ pub struct MatchedInputs<'a, const N: usize> {
     /// The first valid arrival from each participant within the matched window.
     pub inputs: [AlgorithmInput<'a>; N],
     /// Per-port metadata for `PreparedAlgorithm::process_with_metadata`.
-    /// All entries are present and share a sequence. Timestamps can differ.
+    /// All entries are present and share the selected match identity. Each port
+    /// keeps its own publication sequence and timestamp in acquisition mode.
     pub metadata: [Option<SampleMetadata>; N],
 }
 
 /// One bounded, equal-rate input window. A single owner serializes arrivals
-/// from independent producers that share a slow exposure counter.
+/// from independent producers that share a slow exposure counter or physical
+/// acquisition identity.
 ///
 /// ```
 /// use filtergraph_algorithms::{AlgorithmFormat, AlgorithmInput, SampleMetadata, SynchronizedInputs};
@@ -63,13 +77,26 @@ struct ExposureWindow<const N: usize> {
     active: Option<u64>,
     last_closed: Option<u64>,
     discontinuity: bool,
+    acquisition: Option<AcquisitionMatch>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct AcquisitionMatch {
+    cohort: Option<([u8; 16], u64)>,
+    domain_changed: bool,
 }
 
 #[derive(Clone, Copy)]
 enum Arrival {
     Stale,
+    Incoherent,
+    DomainChanged,
     Duplicate,
-    Open,
+    Open(u64),
+    Adopt {
+        identity: SampleAcquisitionIdentity,
+        newer_generation: bool,
+    },
     Continue,
 }
 
@@ -79,9 +106,41 @@ impl<const N: usize> ExposureWindow<N> {
         active: None,
         last_closed: None,
         discontinuity: false,
+        acquisition: None,
     };
 
-    fn classify(&self, port: usize, sequence: u64) -> Arrival {
+    fn classify(&self, port: usize, sample: SampleMetadata) -> Arrival {
+        let Some(acquisition) = &self.acquisition else {
+            return self.classify_sequence(port, sample.sequence());
+        };
+        let Some(identity) = sample.acquisition_identity() else {
+            return Arrival::Incoherent;
+        };
+        if acquisition.domain_changed {
+            return Arrival::Incoherent;
+        }
+        if let Some((domain, generation)) = acquisition.cohort {
+            if identity.domain() != domain {
+                return Arrival::DomainChanged;
+            }
+            if identity.generation() < generation {
+                return Arrival::Stale;
+            }
+            if identity.generation() == generation {
+                return self.classify_sequence(port, identity.sequence());
+            }
+        }
+        if sample.is_corrupted() {
+            Arrival::Incoherent
+        } else {
+            Arrival::Adopt {
+                identity,
+                newer_generation: acquisition.cohort.is_some(),
+            }
+        }
+    }
+
+    fn classify_sequence(&self, port: usize, sequence: u64) -> Arrival {
         if self.active == Some(sequence) {
             return if self.metadata[port].is_some() {
                 Arrival::Duplicate
@@ -93,7 +152,29 @@ impl<const N: usize> ExposureWindow<N> {
             Some(active) => sequence < active,
             None => self.last_closed.is_some_and(|closed| sequence <= closed),
         };
-        if stale { Arrival::Stale } else { Arrival::Open }
+        if stale {
+            Arrival::Stale
+        } else {
+            Arrival::Open(sequence)
+        }
+    }
+
+    fn expire(&mut self) -> bool {
+        if let Some(active) = self.active.take() {
+            self.last_closed = Some(active);
+            return true;
+        }
+        false
+    }
+
+    fn open(&mut self, sequence: u64, generation_changed: bool) {
+        self.discontinuity = generation_changed
+            || self.active.is_some()
+            || self
+                .last_closed
+                .is_some_and(|closed| closed.checked_add(1) != Some(sequence));
+        self.metadata.fill(None);
+        self.active = Some(sequence);
     }
 
     fn record(
@@ -104,18 +185,28 @@ impl<const N: usize> ExposureWindow<N> {
     ) -> Option<[Option<SampleMetadata>; N]> {
         match arrival {
             Arrival::Stale => return None,
+            Arrival::Incoherent => {
+                self.expire();
+                return None;
+            }
+            Arrival::DomainChanged => {
+                self.acquisition.as_mut().unwrap().domain_changed = true;
+                self.expire();
+                return None;
+            }
             Arrival::Duplicate => {
                 self.discontinuity |= sample.is_discontinuous();
                 return None;
             }
-            Arrival::Open => {
-                let sequence = sample.sequence();
-                self.discontinuity = self.active.is_some()
-                    || self
-                        .last_closed
-                        .is_some_and(|closed| closed.checked_add(1) != Some(sequence));
-                self.metadata.fill(None);
-                self.active = Some(sequence);
+            Arrival::Open(sequence) => self.open(sequence, false),
+            Arrival::Adopt {
+                identity,
+                newer_generation,
+            } => {
+                let acquisition = self.acquisition.as_mut().unwrap();
+                acquisition.cohort = Some((identity.domain(), identity.generation()));
+                self.last_closed = None;
+                self.open(identity.sequence(), newer_generation);
             }
             Arrival::Continue => {}
         }
@@ -140,6 +231,16 @@ impl<const N: usize> SynchronizedInputs<N> {
     /// Allocate one typed buffer for each participant. Each arrival must use
     /// that port's prepared packed format and element ordering.
     pub fn new(formats: [&AlgorithmFormat; N]) -> Result<Self, SynchronizedInputsError> {
+        Self::with_match(formats, SynchronizedInputMatch::Sequence)
+    }
+
+    /// Allocate one equal-rate window using the selected match identity.
+    /// Acquisition matching pins the first valid source domain for the owner's
+    /// lifetime. A different domain closes admission and requires a new owner.
+    pub fn with_match(
+        formats: [&AlgorithmFormat; N],
+        matching: SynchronizedInputMatch,
+    ) -> Result<Self, SynchronizedInputsError> {
         if N < 2 {
             return Err(SynchronizedInputsError::TooFewInputs);
         }
@@ -151,15 +252,33 @@ impl<const N: usize> SynchronizedInputs<N> {
         }
         Ok(Self {
             slots: formats.map(InputStorage::new),
-            window: ExposureWindow::EMPTY,
+            window: ExposureWindow {
+                acquisition: (matching == SynchronizedInputMatch::Acquisition)
+                    .then(AcquisitionMatch::default),
+                ..ExposureWindow::EMPTY
+            },
         })
+    }
+
+    /// Return the match identity selected during preparation.
+    pub fn matching(&self) -> SynchronizedInputMatch {
+        if self.window.acquisition.is_some() {
+            SynchronizedInputMatch::Acquisition
+        } else {
+            SynchronizedInputMatch::Sequence
+        }
     }
 
     /// Process one arrival. A complete, uncorrupted set is returned once.
     /// Ordinary duplicates retain the first sample, and late arrivals for a
     /// closed window are ignored. Advancing past an incomplete window discards
     /// it. A discontinuity flag marks the accepted exposure. Reusing a closed
-    /// number or moving the counter backwards requires an explicit reset.
+    /// publication number or moving its counter backwards requires an explicit
+    /// reset. In acquisition mode, only adopting a strictly newer generation
+    /// permits the physical counter to restart. Missing identity and a corrupt
+    /// arrival from a prospective generation retire an incomplete window.
+    /// Use [`Self::push_with_generation_change`] to reset a downstream
+    /// controller when the matcher adopts a newer acquisition generation.
     ///
     /// A malformed port, element type or extent leaves the window intact,
     /// even when the arrival would otherwise start a newer window.
@@ -169,17 +288,41 @@ impl<const N: usize> SynchronizedInputs<N> {
         input: AlgorithmInput<'_>,
         sample: SampleMetadata,
     ) -> Result<Option<MatchedInputs<'_, N>>, PortError> {
+        Ok(self.push_with_generation_change(port, input, sample)?.0)
+    }
+
+    /// Accept an arrival and report whether it adopted a newer acquisition
+    /// generation. Reset the downstream controller if the second result is
+    /// true, even when the window is still incomplete. Initial admission
+    /// and publication-sequence matching leave the second result false.
+    pub fn push_with_generation_change(
+        &mut self,
+        port: usize,
+        input: AlgorithmInput<'_>,
+        sample: SampleMetadata,
+    ) -> Result<(Option<MatchedInputs<'_, N>>, bool), PortError> {
         let slot = self.slots.get_mut(port).ok_or(PortError::Extra)?;
-        let arrival = self.window.classify(port, sample.sequence());
-        let retain = matches!(arrival, Arrival::Open | Arrival::Continue) && !sample.is_corrupted();
+        let arrival = self.window.classify(port, sample);
+        let retain = matches!(
+            arrival,
+            Arrival::Open(_) | Arrival::Adopt { .. } | Arrival::Continue
+        ) && !sample.is_corrupted();
         slot.stage(input, retain)?;
-        Ok(self
+        let generation_changed = matches!(
+            arrival,
+            Arrival::Adopt {
+                newer_generation: true,
+                ..
+            }
+        );
+        let matched = self
             .window
             .record(port, sample, arrival)
             .map(|metadata| MatchedInputs {
                 inputs: self.slots.each_ref().map(InputStorage::as_input),
                 metadata,
-            }))
+            });
+        Ok((matched, generation_changed))
     }
 
     /// Predict the first complete metadata set for an ordered batch of arrivals.
@@ -194,7 +337,7 @@ impl<const N: usize> SynchronizedInputs<N> {
             if port >= N {
                 return Err(PortError::Extra);
             }
-            let arrival = window.classify(port, sample.sequence());
+            let arrival = window.classify(port, sample);
             if let Some(metadata) = window.record(port, sample, arrival) {
                 return Ok(Some(metadata));
             }
@@ -215,16 +358,17 @@ impl<const N: usize> SynchronizedInputs<N> {
     /// Retire an incomplete exposure at a caller-selected deadline. A delayed
     /// participant cannot reopen it. Returns whether a set was active.
     pub fn expire(&mut self) -> bool {
-        if let Some(active) = self.window.active.take() {
-            self.window.last_closed = Some(active);
-            return true;
-        }
-        false
+        self.window.expire()
     }
 
-    /// Discard pending arrivals and accept a fresh sequence epoch. The caller
-    /// owns any corresponding reset of the downstream controller.
+    /// Discard pending arrivals. Sequence mode accepts a fresh publication
+    /// epoch. Acquisition mode preserves the pinned domain and generation and
+    /// retires any active sequence. The caller owns the downstream reset.
     pub fn reset(&mut self) {
-        self.window = ExposureWindow::EMPTY;
+        if self.window.acquisition.is_some() {
+            self.window.expire();
+        } else {
+            self.window = ExposureWindow::EMPTY;
+        }
     }
 }
