@@ -56,6 +56,38 @@ fn allocations(operation: impl FnOnce()) -> usize {
 
 #[test]
 fn current_catalog_process_reject_hold_commit_discard_allocate_nothing() {
+    let mut exposure = ExposureMeanF32::prepare(ExposureMeanF32Configuration {
+        extent: 48,
+        fast_period_ns: 4,
+        slow_period_ns: 10,
+        exposure_ns: 10,
+        exposure_offset_ns: 0,
+        schema: "pipewireao/controller-residual-error-f32/1".into(),
+    })
+    .unwrap();
+    let mut mean = [71.0; 48];
+    assert_eq!(
+        allocations(|| {
+            for _ in 0..100 {
+                for tick in 0..5 {
+                    let metadata = [Some(SampleMetadata::new(tick, 0))];
+                    assert_eq!(
+                        ExposureMeanF32::process_with_metadata(
+                            &mut exposure,
+                            &metadata,
+                            &[tick as f32; 48],
+                            &mut mean,
+                        )
+                        .unwrap()
+                        .is_complete(),
+                        tick == 2 || tick == 4,
+                    );
+                }
+                exposure.reset();
+            }
+        }),
+        0,
+    );
     let p = PhysicalOffsetReferencePlan::new(3, 2, 2, -1.0)
         .unwrap()
         .with_physical_to_modes(&[1.0, 2.0, -0.5, 3.0])

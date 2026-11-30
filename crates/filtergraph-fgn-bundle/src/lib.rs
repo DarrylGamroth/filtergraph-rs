@@ -13,7 +13,7 @@ use filtergraph_algorithms::{
     BiquadCascadeF32, CenterOfGravityF32, ChoppedImageDifferenceF32, ClosedLoopCorrectionF32,
     ClosedLoopIntegratorF32, ControllerToVdmF32, CorrectorAllocationF32, DetectorFrameAssemblerF32,
     DocrimeBinaryExcitationF32, DocrimeClosedLoopInteractionMatrixF32, DocrimeCovarianceF32,
-    DocrimeExcitationF32, DocrimeOpenLoopInteractionMatrixF32, FrameDelayF32,
+    DocrimeExcitationF32, DocrimeOpenLoopInteractionMatrixF32, ExposureMeanF32, FrameDelayF32,
     HadamardInteractionMatrixF32, HadamardPushPullF32, IncrementalDenseReconstructorF32,
     InterActuatorStrokeLimitF32, InteractionMatrixStabilityF32, LeakyIntegratorF32,
     MatchedCalibrationDifferencingF32, ModalLqgF32, ModalPushPullF32, NdarrayCopyF32,
@@ -79,6 +79,7 @@ filtergraph_fgn::export_algorithm_declarations!(
         PixelCalibrationF32,
         BiquadCascadeF32,
         ModalLqgF32,
+        ExposureMeanF32,
         FrameDelayF32,
         VectorConditioningF32,
         VectorLinearCombinationF32,
@@ -178,7 +179,7 @@ mod tests {
 
     #[test]
     fn production_bundle_contains_every_selected_declaration() {
-        assert_eq!(filtergraph_fgn_registered_declaration_count(), 85);
+        assert_eq!(filtergraph_fgn_registered_declaration_count(), 86);
         let plugin =
             spa_filter_graph_ndarray_plugin_get_interface(filtergraph_fgn::abi::ABI_VERSION);
         assert!(!plugin.is_null());

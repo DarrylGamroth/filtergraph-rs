@@ -1317,6 +1317,7 @@ static void test_pdm_system_flat(const char *plugin)
 #include "pyramid_composite_declarations.h"
 #include "dm_failure_declarations.h"
 #include "streaming_metadata_declarations.h"
+#include "multirate_declarations.h"
 
 int main(int argc, char *argv[])
 {
@@ -1350,6 +1351,7 @@ int main(int argc, char *argv[])
 	test_pyramid_composite_declarations(argv[1]);
 	test_dm_failure_declarations(argv[1]);
 	test_streaming_metadata_declarations(argv[1]);
+	test_exposure_mean(argv[1]);
 	test_command_conditioning_dac_configuration(argv[1]);
 	test_conditioning_feedback_overflow(argv[1]);
 	test_signed_pixel_and_biquad(argv[1]);
