@@ -98,6 +98,34 @@ fn current_catalog_process_reject_hold_commit_discard_allocate_nothing() {
         }),
         0
     );
+    let mut lqg = ModalLqgF32::prepare(ModalLqgF32Configuration {
+        mode_count: 17,
+        initial_coefficients: None,
+    })
+    .unwrap();
+    let (residual, applied, mut command) = ([1.0; 17], [0.5; 17], [0.0; 17]);
+    ModalLqgF32::process(&mut lqg, &residual, &applied, &[true], &mut command).unwrap();
+    assert_eq!(
+        allocations(|| {
+            for _ in 0..100 {
+                ModalLqgF32::process(&mut lqg, &residual, &applied, &[true], &mut command).unwrap();
+                ModalLqgF32::process(&mut lqg, &residual, &applied, &[false], &mut command)
+                    .unwrap();
+                assert!(
+                    ModalLqgF32::process(
+                        &mut lqg,
+                        &[f32::NAN; 17],
+                        &applied,
+                        &[true],
+                        &mut command,
+                    )
+                    .is_err()
+                );
+                ModalLqgF32::reset(&mut lqg);
+            }
+        }),
+        0
+    );
     for mode in ["finite", "sliding", "exponential"] {
         let p = ArrayStatisticsPlan::new(vec![2, 2], mode, 3, 2.5, 0.2, 268435456).unwrap();
         let mut w = p.workspace();

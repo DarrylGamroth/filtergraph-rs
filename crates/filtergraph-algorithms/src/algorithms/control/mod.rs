@@ -14,6 +14,7 @@ pub use biquad_cascade::*;
 pub use corrector_allocation::*;
 pub use frame_delay::*;
 mod leaky_integrator;
+mod modal_lqg;
 mod pseudo_open_loop_reconstruction;
 
 pub use closed_loop_correction::{
@@ -26,6 +27,7 @@ pub use leaky_integrator::{
     LeakyIntegratorError, LeakyIntegratorF32, LeakyIntegratorF32Configuration, LeakyIntegratorPlan,
     LeakyIntegratorPlanError, LeakyIntegratorWorkspace, LeakyIntegratorWorkspaceError,
 };
+pub use modal_lqg::*;
 pub use pseudo_open_loop_reconstruction::{
     PseudoOpenLoopInputKind, PseudoOpenLoopMatrix, PseudoOpenLoopOutputKind,
     PseudoOpenLoopReconstructionError, PseudoOpenLoopReconstructionF32,

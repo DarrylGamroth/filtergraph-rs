@@ -16,9 +16,9 @@ use filtergraph_algorithms::{
     DocrimeExcitationF32, DocrimeOpenLoopInteractionMatrixF32, FrameDelayF32,
     HadamardInteractionMatrixF32, HadamardPushPullF32, IncrementalDenseReconstructorF32,
     InterActuatorStrokeLimitF32, InteractionMatrixStabilityF32, LeakyIntegratorF32,
-    MatchedCalibrationDifferencingF32, ModalPushPullF32, NdarrayCopyF32, OpticalGainCorrectionF32,
-    OpticalGainDitherF32, OpticalGainEstimatorF32, OpticalGainUpdateF32, PdmCommandF32,
-    PdmCommandPowerLimitF32, PdmEngineeringOffsetF32, PdmFeedbackToVdmF32,
+    MatchedCalibrationDifferencingF32, ModalLqgF32, ModalPushPullF32, NdarrayCopyF32,
+    OpticalGainCorrectionF32, OpticalGainDitherF32, OpticalGainEstimatorF32, OpticalGainUpdateF32,
+    PdmCommandF32, PdmCommandPowerLimitF32, PdmEngineeringOffsetF32, PdmFeedbackToVdmF32,
     PdmStrokeOptimizationF32, PdmSystemFlatF32, PixelCalibrationF32, PixelCalibrationReadoutU16F32,
     PixelCalibrationRowU16F32, PixelCalibrationU16F32, PixelSelectionF32,
     PseudoOpenLoopReconstructionF32, PyramidPixelRowF32, PyramidPupilImageF32,
@@ -78,6 +78,7 @@ filtergraph_fgn::export_algorithm_declarations!(
         CorrectorAllocationF32,
         PixelCalibrationF32,
         BiquadCascadeF32,
+        ModalLqgF32,
         FrameDelayF32,
         VectorConditioningF32,
         VectorLinearCombinationF32,
@@ -177,7 +178,7 @@ mod tests {
 
     #[test]
     fn production_bundle_contains_every_selected_declaration() {
-        assert_eq!(filtergraph_fgn_registered_declaration_count(), 84);
+        assert_eq!(filtergraph_fgn_registered_declaration_count(), 85);
         let plugin =
             spa_filter_graph_ndarray_plugin_get_interface(filtergraph_fgn::abi::ABI_VERSION);
         assert!(!plugin.is_null());

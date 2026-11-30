@@ -161,6 +161,15 @@ pub const PDM_NULL_MODES_TO_COMMAND_V1: &str = "pipewireao/pdm-null-modes-to-com
 /// F32 reconstructed residual error in controller-coordinate order.
 pub const CONTROLLER_RESIDUAL_ERROR_V1: &str = "pipewireao/controller-residual-error-f32/1";
 
+/// F32 signed applied command in modal order, associated with a measurement exposure.
+pub const APPLIED_MODAL_COMMAND_V1: &str = "pipewireao/applied-modal-command-f32/1";
+
+/// One BOOL8 indicating whether the modal measurement supports a correction step.
+pub const MODAL_MEASUREMENT_VALID_V1: &str = "pipewireao/modal-measurement-valid-bool/1";
+
+/// F32 modal LQG coefficients with logical shape [mode, coefficient].
+pub const MODAL_LQG_COEFFICIENTS_V1: &str = "pipewireao/modal-lqg-coefficients-f32/1";
+
 /// F32 row-major corrector-to-measurement map used by pseudo-open-loop
 /// reconstruction. Shape is `[measurement, corrector-coordinate]`.
 pub const PSEUDO_OPEN_LOOP_INTERACTION_MATRIX_V1: &str =

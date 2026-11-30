@@ -1361,6 +1361,7 @@ int main(int argc, char *argv[])
 	test_frame_delay_and_vector_conditioning(argv[1]);
 	test_pdm_engineering_offset(argv[1]);
 	test_leaky_rejection_and_reset(argv[1]);
+	test_modal_lqg(argv[1]);
 	test_pyramid_pupil_flux(argv[1]);
 	res = snprintf(config, sizeof(config),
 		"{ nodes = ["

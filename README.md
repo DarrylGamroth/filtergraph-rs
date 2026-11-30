@@ -34,7 +34,9 @@ The [FGN setup guide](docs/fgn-plugin.md) shows how to load the bundle into a
 published PipeWireAO 4.x host. Use the [declaration contract](docs/algorithm-declaration-contract.md)
 and [scalar property contract](docs/scalar-property-contract.md) when writing
 an operation. Applications supply their graph, calibrations, and device plugins
-and can pin a FilterGraph release for deployment qualification.
+and can pin a FilterGraph release for deployment qualification. The
+[modal LQG guide](docs/modal-lqg.md) describes the vibration controller's
+coefficients and exposure-associated inputs.
 
 ## License
 
