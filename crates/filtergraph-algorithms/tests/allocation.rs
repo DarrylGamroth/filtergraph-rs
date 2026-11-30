@@ -2343,6 +2343,48 @@ fn warmed_cpu_processing_paths_allocate_no_heap_storage() {
     assert_equivalence_port_allocations();
     assert_pyramid_pupil_flux_allocations();
     assert_scientific_contract_allocations();
+    assert_synchronized_input_allocations();
+}
+
+fn assert_synchronized_input_allocations() {
+    use filtergraph_algorithms::{AlgorithmFormat, SampleMetadata, SynchronizedInputs};
+
+    let residual = AlgorithmFormat::packed::<f32>(&[2], CONTROLLER_RESIDUAL_ERROR_V1).unwrap();
+    let validity = AlgorithmFormat::packed::<bool>(&[1], "test/valid-bool/1").unwrap();
+    let mut synchronized = SynchronizedInputs::new([&residual, &validity]).unwrap();
+    let residual = AlgorithmInput::F32(&[2.0, 3.0]);
+    let validity = AlgorithmInput::Bool8(&[true]);
+
+    let mut cycle = || {
+        let sample = SampleMetadata::new(0, 0);
+        assert!(synchronized.push(1, validity, sample).unwrap().is_none());
+        assert!(synchronized.push(1, validity, sample).unwrap().is_none());
+        let matched = synchronized.push(0, residual, sample).unwrap().unwrap();
+        let [
+            AlgorithmInput::F32(matched_residual),
+            AlgorithmInput::Bool8(matched_validity),
+        ] = matched.inputs
+        else {
+            panic!("expected residual and validity");
+        };
+        assert_eq!(matched_residual, &[2.0, 3.0]);
+        assert_eq!(matched_validity, &[true]);
+
+        let next = SampleMetadata::new(1, 0);
+        assert!(synchronized.push(0, residual, next).unwrap().is_none());
+        assert!(synchronized.expire());
+        assert!(!synchronized.expire());
+        synchronized.reset();
+    };
+    cycle();
+    assert_eq!(
+        allocations(|| {
+            for _ in 0..256 {
+                cycle();
+            }
+        }),
+        0
+    );
 }
 
 fn assert_equivalence_port_allocations() {

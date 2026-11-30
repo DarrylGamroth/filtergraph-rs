@@ -1,8 +1,8 @@
-//! Production FGN deployment bundle for portable FilterGraph declarations.
+//! Production FGN deployment bundle for FilterGraph declarations.
 //!
 //! This crate contains no algorithm facts or adapter callbacks. Its type-only
 //! list selects which declarations are linked into one shared library; every
-//! descriptor is generated from the declaration beside the scientific code.
+//! descriptor is generated from the selected declaration.
 
 use filtergraph_algorithms::{
     ArrayStatisticsF32, PhysicalOffsetReferenceF32, PixelValidityF32,
@@ -133,6 +133,7 @@ filtergraph_fgn::export_algorithm_declarations!(
         PdmFeedbackToVdmF32,
         VdmFeedbackToControllerF32,
     ],
+    native: [filtergraph_fgn::DeclaredPlugin<filtergraph_fgn::ExposureMatchF32>],
 );
 
 /// Return immutable, NUL-terminated JSON describing the software at build time.
@@ -179,7 +180,7 @@ mod tests {
 
     #[test]
     fn production_bundle_contains_every_selected_declaration() {
-        assert_eq!(filtergraph_fgn_registered_declaration_count(), 86);
+        assert_eq!(filtergraph_fgn_registered_declaration_count(), 87);
         let plugin =
             spa_filter_graph_ndarray_plugin_get_interface(filtergraph_fgn::abi::ABI_VERSION);
         assert!(!plugin.is_null());
@@ -194,5 +195,10 @@ mod tests {
             unsafe { (*plugin).flags },
             filtergraph_fgn::abi::PLUGIN_RETAIN_LIBRARY
         );
+        // SAFETY: the generated lookup uses static descriptor and label storage.
+        let matcher = unsafe { (*plugin).find_descriptor.unwrap()(c"exposure-match-f32".as_ptr()) };
+        let matcher = unsafe { matcher.as_ref() }.unwrap();
+        assert_eq!(matcher.n_ports, 6);
+        assert!(matcher.get_port_metadata.is_some());
     }
 }
