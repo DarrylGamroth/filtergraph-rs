@@ -88,6 +88,21 @@ static void test_modal_lqg(const char *plugin)
 	assert(command[0] == 1.0f && command[1] == 1.5f);
 	assert(output.header.seq == 102);
 
+	valid = 1;
+	residual_buffer.header.seq = 103;
+	assert(spa_fgn_graph_process(graph, inputs, 4, outputs, 1) == -EINVAL);
+	assert(command[0] == 1.0f && command[1] == 1.5f);
+	assert(output.chunk.size == 0 && output.header.seq == 0);
+	residual[0] = 3.0f;
+	residual[1] = 4.0f;
+	applied[1] = -1.0f;
+	residual_buffer.header.seq = 104;
+	assert(spa_fgn_graph_process(graph, inputs, 4, outputs, 1) == 0);
+	assert(command[0] == 2.0f && command[1] == 6.0f);
+	assert(output.header.seq == 104);
+	assert(spa_fgn_graph_process(graph, inputs, 4, outputs, 1) == 0);
+	assert(command[0] == 3.0f && command[1] == 7.5f);
+
 	/* The sparse native ndarray parameter packs all eleven coefficients of
 	 * each mode together. The chosen gains distinguish layout and reset. */
 	float coefficients[22] = {
@@ -95,15 +110,11 @@ static void test_modal_lqg(const char *plugin)
 		0.25f, 0, 0, 0, 0, 0, 1, 0, -2, 0, -1,
 	};
 	init_raw_buffer(&parameter, coefficients, sizeof(coefficients));
-	residual[0] = 3.0f;
-	residual[1] = 4.0f;
-	applied[1] = -1.0f;
-	valid = 1;
-	residual_buffer.header.seq = 103;
+	residual_buffer.header.seq = 105;
 	assert(spa_fgn_graph_update_parameter(graph, 3, &parameter.buffer) == 0);
 	assert(spa_fgn_graph_process(graph, inputs, 4, outputs, 1) == SPA_FGN_PROCESS_RESULT_PROPS_CHANGED);
 	assert(command[0] == 6.0f && command[1] == -6.0f);
-	assert(output.header.seq == 103);
+	assert(output.header.seq == 105);
 
 	coefficients[21] = INFINITY;
 	assert(spa_fgn_graph_update_parameter(graph, 3, &parameter.buffer) < 0);

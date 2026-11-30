@@ -121,6 +121,7 @@ fn current_catalog_process_reject_hold_commit_discard_allocate_nothing() {
                     )
                     .is_err()
                 );
+                ModalLqgF32::process(&mut lqg, &residual, &applied, &[true], &mut command).unwrap();
                 ModalLqgF32::reset(&mut lqg);
             }
         }),

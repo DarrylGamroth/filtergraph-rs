@@ -10,7 +10,10 @@ For each mode, given committed state `x`, the controller predicts
 `innovation = residual - g * applied_command - (H prior)` and updates the
 state estimate to `posterior = prior + K * innovation`. Otherwise it uses
 the prior as the posterior and ignores the residual and applied-command
-values. The next command is `L posterior`.
+values. The first accepted valid measurement after one or more accepted
+prediction-only frames starts from a zero prior in the calibrated centered
+reference and corrects using the current measurement. Subsequent valid frames
+resume the ordinary recurrence. The next command is `L posterior`.
 
 Supply the signed applied modal command that affected the residual's
 exposure, in the same basis and mode order as the calibrated response
@@ -35,11 +38,11 @@ coefficients to zero. The Rust and FGN sparse parameter format is packed
 row-major with the eleven coefficients of each mode contiguous. Changing
 `mode_count` requires rebuilding the graph.
 
-Preparation and reset start the estimate at zero. Successful coefficient
-adoption clears the estimate and rejected replacement preserves both the
-active coefficients and estimate. A used nonfinite measurement or state,
-or a nonfinite next state or command, rejects the whole frame before copying
-any command or adopting any state. Accepted commands inherit sample metadata
+Preparation, reset, and successful coefficient adoption zero the estimate and
+clear pending reacquisition. A rejected replacement preserves the active
+coefficients, estimate, and pending reacquisition. A used nonfinite measurement
+or state, or a nonfinite next state or command, rejects the whole frame before
+copying any command or changing the estimate or reacquisition status. Accepted commands inherit sample metadata
 from `residual`, including for a prediction-only step. The prepared process
 allocates no workspace and evaluates Float32 products and sums without
 contracting them into fused multiply-adds.

@@ -72,6 +72,7 @@ pub struct ModalLqgInput<'a> {
     /// Signed applied modal command associated with the residual's exposure.
     pub applied_command: &'a [f32],
     /// Frame-wide measurement validity. False advances prediction only.
+    /// The next accepted valid measurement corrects from a zero prior.
     pub measurement_valid: bool,
 }
 
@@ -124,6 +125,7 @@ impl ModalLqgPlan {
             state: vec![0.0; 2 * self.mode_count].into_boxed_slice(),
             next_state: vec![0.0; 2 * self.mode_count].into_boxed_slice(),
             next_command: vec![0.0; self.mode_count].into_boxed_slice(),
+            reacquire: false,
         }
     }
 
@@ -141,7 +143,7 @@ impl ModalLqgPlan {
         Self::new(coefficients, self.mode_count)
     }
 
-    fn stage<const MEASUREMENT_VALID: bool>(
+    fn stage<const MEASUREMENT_VALID: bool, const REACQUIRE: bool>(
         &self,
         workspace: &mut ModalLqgWorkspace,
         input: ModalLqgInput<'_>,
@@ -154,11 +156,17 @@ impl ModalLqgPlan {
         let command = &mut workspace.next_command;
         let mut finite_input = true;
         let mut finite_output = true;
-        // The validity branch specializes once per frame. The bitwise
-        // reductions allow LLVM to evaluate independent modes in SIMD lanes.
+        // Frame-level dispatch selects the prior and measurement paths. The
+        // bitwise reductions keep independent modes available to LLVM's SIMD.
         for mode in 0..n {
-            let prior1 = a11[mode] * x1[mode] + a12[mode] * x2[mode];
-            let prior2 = a21[mode] * x1[mode] + a22[mode] * x2[mode];
+            let (prior1, prior2) = if REACQUIRE {
+                (0.0, 0.0)
+            } else {
+                (
+                    a11[mode] * x1[mode] + a12[mode] * x2[mode],
+                    a21[mode] * x1[mode] + a22[mode] * x2[mode],
+                )
+            };
             finite_input &= x1[mode].is_finite() & x2[mode].is_finite();
             let (posterior1, posterior2) = if MEASUREMENT_VALID {
                 let residual = input.residual[mode];
@@ -208,6 +216,8 @@ pub struct ModalLqgWorkspace {
     state: Box<[f32]>,
     next_state: Box<[f32]>,
     next_command: Box<[f32]>,
+    // True after an accepted prediction-only frame, until correction succeeds.
+    reacquire: bool,
 }
 
 impl ModalLqgWorkspace {
@@ -216,9 +226,10 @@ impl ModalLqgWorkspace {
         &self.state
     }
 
-    /// Clear committed state. Processing overwrites all staging before use.
+    /// Clear committed state and pending reacquisition.
     pub fn reset(&mut self) {
         self.state.fill(0.0);
+        self.reacquire = false;
     }
 }
 
@@ -250,13 +261,16 @@ impl AlgorithmPlan for ModalLqgPlan {
         if workspace.next_command.len() != expected {
             return Err(ModalLqgError::WorkspaceExtent);
         }
-        if input.measurement_valid {
-            self.stage::<true>(workspace, input)?;
+        if !input.measurement_valid {
+            self.stage::<false, false>(workspace, input)?;
+        } else if workspace.reacquire {
+            self.stage::<true, true>(workspace, input)?;
         } else {
-            self.stage::<false>(workspace, input)?;
+            self.stage::<true, false>(workspace, input)?;
         }
         output.copy_from_slice(&workspace.next_command);
         mem::swap(&mut workspace.state, &mut workspace.next_state);
+        workspace.reacquire = !input.measurement_valid;
         Ok(())
     }
 }
@@ -332,5 +346,23 @@ mod tests {
         );
         assert_eq!(workspace.state(), &[0.0, 0.0, 0.0, f32::INFINITY]);
         assert_eq!(command, [71.0; 2]);
+        assert!(!workspace.reacquire);
+        workspace.reacquire = true;
+        assert_eq!(
+            plan.process(
+                &mut command,
+                &mut workspace,
+                ModalLqgInput {
+                    residual: &[0.0; 2],
+                    applied_command: &[0.0; 2],
+                    measurement_valid: true,
+                },
+            ),
+            Err(ModalLqgError::NonFiniteInput)
+        );
+        assert!(workspace.reacquire);
+        workspace.reset();
+        assert!(!workspace.reacquire);
+        assert_eq!(workspace.state(), &[0.0; 4]);
     }
 }

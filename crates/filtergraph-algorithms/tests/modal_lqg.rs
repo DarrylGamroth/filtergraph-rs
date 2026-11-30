@@ -245,7 +245,16 @@ fn declaration_rebinds_row_major_coefficients_and_resets_only_on_adoption() {
     )
     .unwrap();
     assert_eq!(command, [-0.5625, 0.75]);
+    ModalLqgF32::process(
+        &mut prepared,
+        &[f32::NAN; 2],
+        &[f32::NAN; 2],
+        &[false],
+        &mut command,
+    )
+    .unwrap();
     let previous = prepared.workspace().state().to_vec();
+    let previous_command = command;
     let invalid = [f32::NAN; 22];
     assert_eq!(
         prepared
@@ -257,6 +266,16 @@ fn declaration_rebinds_row_major_coefficients_and_resets_only_on_adoption() {
     );
     assert_eq!(prepared.workspace().state(), previous);
     assert_eq!(prepared.plan().coefficients(), COEFFICIENTS);
+    assert_eq!(command, previous_command);
+    ModalLqgF32::process(
+        &mut prepared,
+        &[2.0, -3.0],
+        &[1.0, 2.0],
+        &[true],
+        &mut command,
+    )
+    .unwrap();
+    assert_eq!(command, [-0.5625, 0.75]);
 
     let row_major: [f32; 22] = [
         0.5, 0.25, -0.25, 0.5, 0.5, -0.25, 0.5, 0.25, 2.0, 0.5, 0.5, 0.25, -0.5, 0.5, 0.25, -0.25,
@@ -277,4 +296,65 @@ fn declaration_rebinds_row_major_coefficients_and_resets_only_on_adoption() {
     )
     .unwrap();
     assert_eq!(command, [1.6875, -1.0]);
+}
+
+#[test]
+fn periodic_measurement_loss_clears_the_prior_on_successful_reacquisition() {
+    const MODES: usize = 17;
+    // Both A and (I-KH)A are Schur stable, but (I-KH)A^4 has a real
+    // eigenvalue near -1.2624. Without reacquisition, this schedule diverges.
+    let coefficients = [
+        1.625_f32, -0.984375, 1.0, 0.0, 1.0, 0.0, 0.8125, 0.1875, -1.625, 0.9765625, 1.0,
+    ];
+    let bank: Vec<_> = coefficients
+        .into_iter()
+        .flat_map(|value| [value; MODES])
+        .collect();
+    let plan = ModalLqgPlan::new(bank, MODES).unwrap();
+    let mut workspace = plan.workspace();
+    let mut command = [71.0; MODES];
+    let applied = [0.0; MODES];
+    let missing = ModalLqgInput {
+        measurement_valid: false,
+        ..measurement(&[f32::NAN; MODES], &[f32::NAN; MODES])
+    };
+
+    plan.process(
+        &mut command,
+        &mut workspace,
+        measurement(&[1.0; MODES], &applied),
+    )
+    .unwrap();
+    for tick in 0..3 {
+        plan.process(&mut command, &mut workspace, missing).unwrap();
+        assert_ne!(command[0], 0.0, "prediction at tick {tick}");
+    }
+    let before = workspace.state().to_vec();
+    let previous_command = command;
+    let mut invalid = [0.0; MODES];
+    invalid[MODES - 1] = f32::NAN;
+    assert_eq!(
+        plan.process(
+            &mut command,
+            &mut workspace,
+            measurement(&invalid, &applied),
+        ),
+        Err(ModalLqgError::NonFiniteInput)
+    );
+    assert_eq!(workspace.state(), before);
+    assert_eq!(command, previous_command);
+
+    for _ in 0..100 {
+        plan.process(
+            &mut command,
+            &mut workspace,
+            measurement(&[0.0; MODES], &applied),
+        )
+        .unwrap();
+        assert_eq!(command, [0.0; MODES]);
+        assert_eq!(workspace.state(), &[0.0; 2 * MODES]);
+        for _ in 0..3 {
+            plan.process(&mut command, &mut workspace, missing).unwrap();
+        }
+    }
 }
