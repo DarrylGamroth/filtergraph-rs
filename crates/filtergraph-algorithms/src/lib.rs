@@ -36,7 +36,8 @@ pub use interface::{
     validate_property_info, validate_property_schema,
 };
 pub use synchronized_inputs::{
-    MatchedInputs, SynchronizedInputMatch, SynchronizedInputs, SynchronizedInputsError,
+    MatchedInputs, SynchronizedInputCounters, SynchronizedInputMatch, SynchronizedInputs,
+    SynchronizedInputsError,
 };
 
 /// Dependencies used by exported declarative macros.

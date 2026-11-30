@@ -80,9 +80,10 @@ config = {
 | `applied-command` | `mean` from `exposure-mean-f32` | `matched-applied-command` | `applied-command` |
 | `validity` | Measurement validity for that exposure | `matched-validity` | `measurement-valid` |
 
-The matcher keeps one exposure in progress. The first arrival on each port is
-retained. When the set is complete all three outputs publish together and the
-controller takes one step. A newer exposure supersedes an incomplete one.
+By default the matcher keeps one exposure in progress, and a newer exposure
+supersedes an incomplete one. It retains the first arrival on each port. When
+the set is complete all three outputs publish together and the controller
+takes one step.
 A corrupt participant discards the completed set. A missing participant leaves
 the correction held. For a known missing measurement, an explicit residual
 placeholder and false validity flag, together with the actual applied command,
@@ -109,12 +110,22 @@ One native callback can finish an older exposure and stage part of a newer
 one. Within a callback the matcher orders these arrivals by generation and
 physical exposure sequence.
 
+Set `buffer_depth = 2` or higher in that matcher configuration to allow more
+than one acquisition in progress. The default is `1`. Each port must deliver
+physical acquisition sequences in order within the generation. An advancing
+port retires older windows awaiting its contribution. If the buffer is still
+full when a new window can open, the oldest pending window is evicted.
+Completed windows publish in physical sequence order. A retired acquisition
+cannot reopen. Size the depth for the maximum expected skew between ports.
+Preparation reserves payload storage for every port at every depth, even
+when only the applied-command port usually arrives ahead of the others.
+
 The first uncorrupted participant pins the source domain. A different UUID
 closes admission until the matcher is reconstructed. Missing identity or a
-corrupt arrival from a prospective generation retires any incomplete set.
+corrupt arrival from a prospective generation retires all incomplete sets.
 Only an uncorrupted arrival from a higher generation permits the physical
 counter to restart. Older generations and backward or retired sequences are
-discarded. An explicit graph reset also retires a pending acquisition and
+discarded. An explicit graph reset also retires all pending acquisitions and
 preserves the matcher's admission history.
 
 Set `reset_on_acquisition_generation = residual` in the `modal-lqg-f32`
@@ -129,11 +140,14 @@ flags within a generation leave controller history intact.
 
 Rust callers can use `SynchronizedInputs` directly with two or more equal-rate
 ports in declaration order. Feed each arrival to `push` and call
-`PreparedAlgorithm::process_with_metadata` on its returned set. The owner
-preallocates one typed slot per port. A serialized timer can call `expire` to
-retire a pending exposure. To use acquisition identity, construct the matcher
-with `SynchronizedInputs::with_match(formats, SynchronizedInputMatch::Acquisition)`
-and feed it with `push_with_generation_change`. Reset the prepared controller
+`PreparedAlgorithm::process_with_metadata` on its returned set. A serialized
+timer can call `expire` to retire the oldest pending exposure. To prepare an
+acquisition buffer, use `SynchronizedInputs::with_buffer_depth(formats,
+SynchronizedInputMatch::Acquisition, depth)` and feed it with
+`push_with_generation_change`. Reset the prepared controller
 when the returned generation-change flag is true, even when the first arrival
-of the new generation leaves the window incomplete. Set the shared clock
-origin, shutter and actuator timing, and allowable readout delay for the deployment.
+of the new generation leaves the window incomplete. `counters()` reports
+`overflow_windows` for capacity evictions and `stale_arrivals` for rejected
+sequence or generation order. `preview_batch` uses prepared metadata scratch
+to count output sets before committing a batch. Set the shared clock origin,
+shutter and actuator timing, and allowable readout delay for the deployment.

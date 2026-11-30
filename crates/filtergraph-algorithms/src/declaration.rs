@@ -1,6 +1,7 @@
 //! Transport-neutral declarations for typed algorithm graph boundaries.
 
 use alloc::boxed::Box;
+use alloc::collections::TryReserveError;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::fmt;
@@ -56,7 +57,7 @@ pub enum ArrayLayout {
 }
 
 impl ElementType {
-    const fn size(self) -> usize {
+    pub(crate) const fn size(self) -> usize {
         match self {
             Self::Bool8 | Self::I8 | Self::U8 => 1,
             Self::I16 | Self::U16 => 2,
@@ -1181,16 +1182,20 @@ macro_rules! ndarray_elements {
         // An arrival owner keeps a typed copy after the producer recycles its buffer.
         #[derive(Debug)]
         pub(crate) enum InputStorage {
-            $($variant(Box<[$type]>)),+
+            $($variant(Vec<$type>)),+
         }
 
         impl InputStorage {
-            pub(crate) fn new(format: &AlgorithmFormat) -> Self {
-                match format.element_type() {
-                    $(ElementType::$element => Self::$variant(
-                        vec![<$type>::default(); format.elements()].into_boxed_slice()
-                    )),+
-                }
+            pub(crate) fn try_new(format: &AlgorithmFormat) -> Result<Self, TryReserveError> {
+                let elements = format.elements();
+                Ok(match format.element_type() {
+                    $(ElementType::$element => {
+                        let mut values = Vec::new();
+                        values.try_reserve_exact(elements)?;
+                        values.resize(elements, <$type>::default());
+                        Self::$variant(values)
+                    }),+
+                })
             }
 
             pub(crate) fn as_input(&self) -> AlgorithmInput<'_> {

@@ -3,8 +3,8 @@
 use filtergraph_algorithms::{
     AlgorithmFormat, AlgorithmInput, AlgorithmOutput, ExposureMeanF32,
     ExposureMeanF32Configuration, ModalLqgF32, ModalLqgF32Configuration, PortError,
-    PreparedAlgorithm, SampleAcquisitionIdentity, SampleMetadata, SynchronizedInputMatch,
-    SynchronizedInputs, SynchronizedInputsError,
+    PreparedAlgorithm, SampleAcquisitionIdentity, SampleMetadata, SynchronizedInputCounters,
+    SynchronizedInputMatch, SynchronizedInputs, SynchronizedInputsError,
 };
 
 const RESIDUAL: usize = 0;
@@ -639,4 +639,180 @@ fn acquisition_generation_and_domain_admission_survive_reset() {
     stage(&mut synchronized, 0, 1.0, acquisition_metadata(1, 5, 0));
     stage(&mut synchronized, 1, 1.0, acquisition_metadata(1, 5, 0));
     assert_eq!(synchronized.pending_metadata(), [None; 2]);
+}
+
+fn buffered_matcher<const N: usize>(depth: usize) -> SynchronizedInputs<N> {
+    let format = vector_format();
+    SynchronizedInputs::with_buffer_depth([&format; N], SynchronizedInputMatch::Acquisition, depth)
+        .unwrap()
+}
+
+#[test]
+fn acquisition_buffer_depth_admission_and_default_overflow() {
+    let format = vector_format();
+    for (mode, depth) in [
+        (SynchronizedInputMatch::Acquisition, 0),
+        (SynchronizedInputMatch::Sequence, 2),
+    ] {
+        assert_eq!(
+            SynchronizedInputs::with_buffer_depth([&format; 2], mode, depth).unwrap_err(),
+            SynchronizedInputsError::InvalidBufferDepth
+        );
+    }
+    assert_eq!(
+        SynchronizedInputs::with_buffer_depth(
+            [&format; 2],
+            SynchronizedInputMatch::Acquisition,
+            usize::MAX
+        )
+        .unwrap_err(),
+        SynchronizedInputsError::BufferCapacity
+    );
+    fn requires_sync<T: Sync>() {}
+    requires_sync::<SynchronizedInputs<2>>();
+
+    let mut matcher = acquisition_matcher();
+    let first = acquisition_metadata(1, 2, 10);
+    let second = acquisition_metadata(1, 2, 11);
+    stage(&mut matcher, 0, 1., first);
+    stage(&mut matcher, 0, 2., second);
+    stage(&mut matcher, 1, 1., first.with_discontinuity(true));
+    assert_eq!(
+        matcher.counters(),
+        SynchronizedInputCounters {
+            overflow_windows: 1,
+            stale_arrivals: 1
+        }
+    );
+    let output = matcher
+        .push(1, AlgorithmInput::F32(&[4.]), second)
+        .unwrap()
+        .unwrap();
+    assert_eq!(output.metadata, [Some(second.with_discontinuity(true)); 2]);
+}
+
+#[test]
+fn buffered_acquisition_evicts_oldest_and_preserves_fifo_payloads() {
+    let mut matcher = buffered_matcher::<2>(2);
+    let [first, second, third] = [10, 11, 12].map(|sequence| acquisition_metadata(1, 2, sequence));
+    stage(&mut matcher, 0, 1., first);
+    stage(&mut matcher, 0, 2., second);
+    stage(&mut matcher, 0, 3., third);
+    assert_eq!(matcher.pending_metadata(), [Some(second), None]);
+    stage(&mut matcher, 1, -1., first.with_discontinuity(true));
+    for (metadata, expected_value, discontinuity) in [(second, 2., true), (third, 3., false)] {
+        let received = matcher
+            .push(1, AlgorithmInput::F32(&[10.]), metadata)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            received.metadata,
+            [Some(metadata.with_discontinuity(discontinuity)); 2]
+        );
+        let [AlgorithmInput::F32(a), AlgorithmInput::F32(b)] = received.inputs else {
+            panic!("expected F32 ports");
+        };
+        assert_eq!((a[0], b[0]), (expected_value, 10.));
+    }
+    assert_eq!(
+        matcher.counters(),
+        SynchronizedInputCounters {
+            overflow_windows: 1,
+            stale_arrivals: 1
+        }
+    );
+}
+
+#[test]
+fn buffered_acquisition_keeps_viable_windows_around_a_skipped_sequence() {
+    let mut matcher = buffered_matcher::<3>(3);
+    let [first, skipped, third] = [1, 2, 3].map(|sequence| acquisition_metadata(1, 2, sequence));
+    let values = AlgorithmInput::F32(&[1.]);
+    for (port, metadata) in [(0, first), (0, skipped), (0, third), (1, first), (1, third)] {
+        assert!(matcher.push(port, values, metadata).unwrap().is_none());
+    }
+    let arrivals = [
+        (2, first),
+        (2, skipped.with_discontinuity(true)),
+        (2, third),
+    ];
+    assert_eq!(
+        matcher.preview_batch(arrivals).unwrap(),
+        (Some([Some(first); 3]), 2)
+    );
+    assert_eq!(matcher.counters(), SynchronizedInputCounters::default());
+    assert_eq!(
+        matcher.push(2, values, first).unwrap().unwrap().metadata,
+        [Some(first); 3]
+    );
+    assert!(
+        matcher
+            .push(2, values, skipped.with_discontinuity(true))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        matcher.push(2, values, third).unwrap().unwrap().metadata,
+        [Some(third.with_discontinuity(true)); 3]
+    );
+    assert_eq!(
+        matcher.counters(),
+        SynchronizedInputCounters {
+            overflow_windows: 0,
+            stale_arrivals: 1
+        }
+    );
+}
+
+#[test]
+fn buffered_expiry_generation_adoption_and_reset_keep_admission_fences() {
+    let mut matcher = buffered_matcher::<2>(2);
+    let input = AlgorithmInput::F32(&[1.]);
+    let [first, second, third, fourth] =
+        [10, 11, 12, 13].map(|sequence| acquisition_metadata(1, 2, sequence));
+    stage(&mut matcher, 0, 1., first);
+    stage(&mut matcher, 0, 1., second);
+    assert!(matcher.expire());
+    assert_eq!(matcher.pending_metadata(), [Some(second), None]);
+    assert_eq!(
+        matcher.push(1, input, second).unwrap().unwrap().metadata,
+        [Some(second.with_discontinuity(true)); 2]
+    );
+
+    stage(&mut matcher, 0, 1., third);
+    let restart = acquisition_metadata(1, 3, 0);
+    let (matched, generation_changed) = matcher
+        .push_with_generation_change(1, input, restart.with_corrupted(true))
+        .unwrap();
+    assert!(matched.is_none() && !generation_changed);
+    stage(&mut matcher, 1, 1., third);
+    stage(&mut matcher, 0, 1., fourth);
+    assert_eq!(
+        matcher.push(1, input, fourth).unwrap().unwrap().metadata,
+        [Some(fourth.with_discontinuity(true)); 2]
+    );
+    let (matched, generation_changed) = matcher
+        .push_with_generation_change(0, input, restart)
+        .unwrap();
+    assert!(matched.is_none() && generation_changed);
+    assert_eq!(
+        matcher.push(1, input, restart).unwrap().unwrap().metadata,
+        [Some(restart.with_discontinuity(true)); 2]
+    );
+
+    let next = acquisition_metadata(1, 3, 1);
+    let later = acquisition_metadata(1, 3, 2);
+    stage(&mut matcher, 0, 1., next);
+    stage(&mut matcher, 0, 1., later);
+    matcher.reset();
+    stage(&mut matcher, 1, 1., later.with_discontinuity(true));
+    stage(&mut matcher, 1, 1., next.with_discontinuity(true));
+    assert!(!matcher.expire());
+    assert_eq!(
+        matcher.counters(),
+        SynchronizedInputCounters {
+            overflow_windows: 0,
+            stale_arrivals: 3
+        }
+    );
 }
