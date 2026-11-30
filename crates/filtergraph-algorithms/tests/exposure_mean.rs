@@ -9,6 +9,35 @@ use filtergraph_algorithms::{
 use serde_json::json;
 
 #[test]
+fn camera_identity_belongs_to_the_exact_completed_shutter_window() {
+    use filtergraph_algorithms::exposure_mean_metadata;
+
+    let camera = SampleAcquisitionIdentity::new([7; 16], 3, 0).unwrap();
+    let previous = SampleAcquisitionIdentity::new([7; 16], 2, 0).unwrap();
+    let published = SampleMetadata::new(17, 0)
+        .with_terminal(true)
+        .with_timestamp_nanoseconds(Some(123))
+        .with_discontinuity(true);
+    let tagged = published.with_acquisition_identity(Some(camera));
+    assert_eq!(exposure_mean_metadata(published, 17, camera), Some(tagged));
+    assert_eq!(exposure_mean_metadata(tagged, 17, camera), Some(tagged));
+    assert_eq!(exposure_mean_metadata(tagged, 17, previous), None);
+    assert_eq!(exposure_mean_metadata(published, 16, camera), None);
+    assert_eq!(
+        exposure_mean_metadata(published.with_offset(1), 17, camera),
+        None
+    );
+    assert_eq!(
+        exposure_mean_metadata(published.with_terminal(false), 17, camera),
+        None
+    );
+    assert_eq!(
+        exposure_mean_metadata(published.with_corrupted(true), 17, camera),
+        None
+    );
+}
+
+#[test]
 fn declaration_checks_configuration_and_preserves_schema_and_shape() {
     use ExposureMeanPreparationError::{Exposure, Extent, Period, Rate};
 

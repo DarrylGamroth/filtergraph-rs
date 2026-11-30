@@ -288,7 +288,8 @@ crate::filtergraph_algorithm! {
         properties = none;
         dimensions |plan, _workspace| { mode_count = plan.mode_count(); }
         inputs {
-            residual: f32 [mode_count] = "residual", schema = crate::schemas::CONTROLLER_RESIDUAL_ERROR_V1;
+            residual: f32 [mode_count] = "residual", schema = crate::schemas::CONTROLLER_RESIDUAL_ERROR_V1,
+                optional_sample_metadata = ["acquisition_identity"];
             applied_command: f32 [mode_count] = "applied-command", schema = crate::schemas::APPLIED_MODAL_COMMAND_V1;
             measurement_valid: bool [1] = "measurement-valid", schema = crate::schemas::MODAL_MEASUREMENT_VALID_V1;
         }
@@ -318,6 +319,7 @@ crate::filtergraph_algorithm! {
         }
         process_error = ModalLqgError;
         reset |_plan, workspace| { workspace.reset(); }
+        data_loop_reset = true;
         plan_adopted |_plan, workspace| { workspace.reset(); }
     }
 }

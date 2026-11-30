@@ -1647,6 +1647,10 @@ pub trait AlgorithmDeclaration: Sized + 'static {
     const PROPERTIES: PropertyPolicy = Self::ScalarProperties::POLICY;
     /// Optional mathematical operation shape recognized by deployment adapters.
     const OPERATION: AlgorithmOperation = AlgorithmOperation::General;
+    /// Whether `reset` may run on the data loop. Opted-in resets must perform
+    /// bounded work with prepared storage and must not allocate, deallocate,
+    /// block, or unwind.
+    const DATA_LOOP_RESET: bool = false;
 
     /// Project the exact prepared plan selected by [`Self::OPERATION`].
     #[doc(hidden)]
@@ -1924,7 +1928,9 @@ macro_rules! filtergraph_algorithm {
             prepare_error = $prepare_error:ty;
             process |$process_plan:ident, $process_workspace:ident| $process:block
             process_error = $process_error:ty;
-            $(reset |$reset_plan:ident, $reset_workspace:ident| $reset:block)?
+            $(reset |$reset_plan:ident, $reset_workspace:ident| $reset:block
+                $(data_loop_reset = $data_loop_reset:literal;)?
+            )?
             $(plan_adopted |$adopted_plan:ident, $adopted_workspace:ident| $adopted:block)?
         }
     ) => {
@@ -2100,6 +2106,8 @@ macro_rules! filtergraph_algorithm {
             }
 
             $(
+                $(const DATA_LOOP_RESET: bool = $data_loop_reset;)?
+
                 fn reset(
                     $reset_plan: &Self::Plan,
                     $reset_workspace: &mut Self::Workspace,

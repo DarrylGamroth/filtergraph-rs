@@ -1,6 +1,6 @@
 //! Generated FGN adaptation for portable FilterGraph algorithm declarations.
 
-use core::cell::UnsafeCell;
+use core::cell::{Cell, UnsafeCell};
 use core::ffi::{CStr, c_void};
 use core::marker::PhantomData;
 use core::mem::{MaybeUninit, size_of};
@@ -15,7 +15,7 @@ use filtergraph_algorithms::{
     PYRAMID_PUPIL_COUNT, PortDirection, PortPublication, PortRole,
     PyramidRowReconstructionExecutionError, PyramidRowReconstructionOutput,
     PyramidRowReconstructionPlan, RowBlockInfo, RowBlockResult, RuntimeDeclaredProperties,
-    SampleMetadata, ShackHartmannImagePlan,
+    SampleAcquisitionIdentity, SampleMetadata, ShackHartmannImagePlan,
 };
 use serde::de::DeserializeOwned;
 use std::ffi::CString;
@@ -251,7 +251,7 @@ fn port_rate(
     Ok(Some((numerator, denominator)))
 }
 
-fn decode_configuration<C>(config: &CStr) -> Result<(C, DeploymentFormat), i32>
+fn decode_configuration<C>(config: &CStr) -> Result<(C, DeploymentFormat, Option<String>), i32>
 where
     C: DeserializeOwned,
 {
@@ -264,11 +264,20 @@ where
         .transpose()
         .map_err(|_| abi::EINVAL)?
         .map(|rate| (rate[0], rate[1]));
+    let reset_on_acquisition_generation = object
+        .remove("reset_on_acquisition_generation")
+        .map(serde_json::from_value::<String>)
+        .transpose()
+        .map_err(|_| abi::EINVAL)?;
     if object.remove("profiles").is_some() {
         return Err(abi::EINVAL);
     }
     let configuration = serde_json::from_value(value).map_err(|_| abi::EINVAL)?;
-    Ok((configuration, DeploymentFormat { rate }))
+    Ok((
+        configuration,
+        DeploymentFormat { rate },
+        reset_on_acquisition_generation,
+    ))
 }
 
 pub(crate) fn fgn_format(
@@ -428,10 +437,14 @@ fn invoke_declaration<D>(
     formats: &[AlgorithmFormat],
     inputs: &InputBuffers<'_>,
     outputs: &mut OutputBuffers<'_>,
+    acquisition_reset: Option<&AcquisitionReset>,
 ) -> Result<AlgorithmProcessResult, i32>
 where
     D: AlgorithmDeclaration,
 {
+    let reset = acquisition_reset
+        .map(|reset| reset.preflight::<D>(inputs, outputs))
+        .transpose()?;
     let mut input_storage: [MaybeUninit<AlgorithmInput<'_>>; MAX_DECLARED_PORTS] =
         [const { MaybeUninit::uninit() }; MAX_DECLARED_PORTS];
     let mut output_storage: [MaybeUninit<AlgorithmOutput<'_>>; MAX_DECLARED_PORTS] =
@@ -485,14 +498,16 @@ where
             data_output_count,
         )
     };
-    D::process(
-        plan,
-        workspace,
-        AlgorithmInputs::with_metadata(input_views, &input_metadata[..data_input_count])
-            .map_err(|_| abi::EINVAL)?,
-        AlgorithmOutputs::new(output_views),
-    )
-    .map_err(|_| abi::EINVAL)
+    let inputs = AlgorithmInputs::with_metadata(input_views, &input_metadata[..data_input_count])
+        .map_err(|_| abi::EINVAL)?;
+    if let (Some(reset), Some((identity, changed))) = (acquisition_reset, reset) {
+        if changed {
+            D::reset(plan, workspace);
+        }
+        reset.identity.set(Some(identity));
+    }
+    D::process(plan, workspace, inputs, AlgorithmOutputs::new(output_views))
+        .map_err(|_| abi::EINVAL)
 }
 
 #[derive(Clone, Copy)]
@@ -1425,6 +1440,51 @@ where
     None
 }
 
+struct AcquisitionReset {
+    input: usize,
+    port_index: usize,
+    identity: Cell<Option<SampleAcquisitionIdentity>>,
+}
+
+impl AcquisitionReset {
+    fn preflight<D: AlgorithmDeclaration>(
+        &self,
+        inputs: &InputBuffers<'_>,
+        outputs: &OutputBuffers<'_>,
+    ) -> Result<(SampleAcquisitionIdentity, bool), i32> {
+        // One callback may finish an older window and start a newer one.
+        // Reset according to the identity reaching this controller.
+        let sample = inputs.sample_metadata(self.input)?.ok_or(abi::EINVAL)?;
+        let identity = sample.acquisition_identity().ok_or(abi::EINVAL)?;
+        let previous = self.identity.get();
+        if sample.is_corrupted()
+            || previous.is_some_and(|previous| {
+                previous.domain() != identity.domain()
+                    || previous.generation() > identity.generation()
+            })
+        {
+            return Err(abi::EINVAL);
+        }
+        for (port, output) in D::PORTS
+            .iter()
+            .filter(|port| port.direction() == PortDirection::Output)
+            .zip(outputs.buffers.iter())
+        {
+            if let Some(source) = port.metadata_source() {
+                let index = input_index::<D>(source).ok_or(abi::EINVAL)?;
+                // SAFETY: the shared callback lends both descriptors and
+                // rejects aliasing of the nested metadata storage.
+                unsafe {
+                    crate::validate_matching_metadata(inputs.buffers[index].buffer, output.buffer)
+                }?;
+            }
+        }
+        let changed =
+            previous.is_some_and(|previous| previous.generation() < identity.generation());
+        Ok((identity, changed))
+    }
+}
+
 /// FGN-owned instance generated from one portable algorithm declaration.
 #[doc(hidden)]
 pub struct AlgorithmInstance<D>
@@ -1437,12 +1497,13 @@ where
     portable_formats: Box<[AlgorithmFormat]>,
     fgn_formats: Box<[NdarrayFormat]>,
     required_sample_metadata: Box<[u8]>,
+    acquisition_reset: Option<AcquisitionReset>,
     declaration: PhantomData<D>,
 }
 
 // SAFETY: the selected plan store owns synchronized publication. FGN provides
-// one non-reentrant data-loop owner for workspace and serializes reset against
-// processing.
+// one non-reentrant data-loop owner for workspace and acquisition identity and
+// serializes reset against processing.
 unsafe impl<D> Sync for AlgorithmInstance<D>
 where
     D: AlgorithmDeclaration + Send + Sync,
@@ -1539,6 +1600,7 @@ where
                 &self.portable_formats,
                 &inputs,
                 outputs,
+                self.acquisition_reset.as_ref(),
             )?,
         };
 
@@ -1605,9 +1667,39 @@ where
 
     fn instantiate(config: &CStr) -> Result<Self, i32> {
         validate_declaration::<D>()?;
-        let (configuration, deployment) = decode_configuration(config)?;
+        let (configuration, deployment, reset_on_acquisition_generation) =
+            decode_configuration(config)?;
         let prepared = D::prepare(configuration).map_err(|_| abi::EINVAL)?;
         let (plan, mut workspace, portable_formats) = prepared.into_parts();
+        let acquisition_reset = reset_on_acquisition_generation
+            .map(|name| {
+                let (port_index, port) = D::PORTS
+                    .iter()
+                    .enumerate()
+                    .find(|(_, port)| {
+                        port.direction() == PortDirection::Input
+                            && port.role() == PortRole::Data
+                            && port.name() == name
+                    })
+                    .ok_or(abi::EINVAL)?;
+                if !D::DATA_LOOP_RESET
+                    || D::OPERATION != AlgorithmOperation::General
+                    || !(port
+                        .optional_sample_metadata()
+                        .contains(&"acquisition_identity")
+                        || D::required_sample_metadata(&plan, port_index)
+                            .contains(&"acquisition_identity"))
+                {
+                    return Err(abi::EINVAL);
+                }
+                let input = input_index::<D>(&name).ok_or(abi::EINVAL)?;
+                Ok(AcquisitionReset {
+                    input,
+                    port_index,
+                    identity: Cell::new(None),
+                })
+            })
+            .transpose()?;
         let operation_matches_plan = matches!(
             (D::OPERATION, D::operation_plan(&plan)),
             (AlgorithmOperation::General, AlgorithmOperationPlan::General)
@@ -1676,6 +1768,7 @@ where
             .into_boxed_slice();
         Ok(Self {
             required_sample_metadata,
+            acquisition_reset,
             plans: DeclarationPlans::<D>::from_plan(plan)?,
             workspace: UnsafeCell::new(workspace),
             portable_formats,
@@ -1686,6 +1779,18 @@ where
 
     fn required_sample_metadata(&self, port: u32) -> &'static [&'static str] {
         D::required_sample_metadata(self.plans.active_plan(), port as usize)
+    }
+
+    fn deployment_required_sample_metadata(&self, port: u32) -> &'static [&'static str] {
+        if self
+            .acquisition_reset
+            .as_ref()
+            .is_some_and(|reset| reset.port_index == port as usize)
+        {
+            &["acquisition_identity"]
+        } else {
+            &[]
+        }
     }
 
     fn port_format(&self, port: u32) -> Option<&abi::Format> {

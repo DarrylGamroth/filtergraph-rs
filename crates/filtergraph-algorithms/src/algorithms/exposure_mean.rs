@@ -3,7 +3,35 @@
 use alloc::{boxed::Box, string::String, vec};
 use core::{fmt, mem::size_of, ops::Range};
 
-use crate::{AlgorithmProcessResult, ProcessError, SampleMetadata};
+use crate::{AlgorithmProcessResult, ProcessError, SampleAcquisitionIdentity, SampleMetadata};
+
+/// Tag a completed command mean with the camera identity recorded for its shutter window.
+///
+/// The shutter owner supplies the schedule window number and physical identity
+/// from the same trigger record. Window numbers belong to the exposure-mean
+/// time base and can continue across a restart of the camera's own counter.
+/// If the fast time base also restarts, drain old means and trigger records
+/// before reusing its window numbers.
+///
+/// A missing match, incomplete or corrupt mean, or conflicting prior identity
+/// returns `None`. All publication metadata and the mean values are preserved.
+pub fn exposure_mean_metadata(
+    mean: SampleMetadata,
+    exposure_window: u64,
+    camera_identity: SampleAcquisitionIdentity,
+) -> Option<SampleMetadata> {
+    if mean.sequence() != exposure_window
+        || mean.offset() != 0
+        || !mean.is_terminal()
+        || mean.is_corrupted()
+        || mean
+            .acquisition_identity()
+            .is_some_and(|id| id != camera_identity)
+    {
+        return None;
+    }
+    Some(mean.with_acquisition_identity(Some(camera_identity)))
+}
 
 /// Invalid construction parameters for an exposure mean.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

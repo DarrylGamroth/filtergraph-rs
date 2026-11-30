@@ -31,17 +31,34 @@ a valid command. Its sequence is the slow exposure number. A gap or corrupt
 command overlapping an exposure suppresses its mean. A nonfinite overlapping
 command rejects the tick and allows a corrected retry. Reset starts a new epoch.
 
+When the camera has its own acquisition counter, retain the shutter scheduler's
+record of which physical exposure belongs to each planned slow window. After a
+mean publishes, its Header sequence identifies that window. The host can call
+`exposure_mean_metadata(mean, window, camera_identity)` with the corresponding
+record and forward the returned metadata alongside the unchanged mean. The
+function leaves the Header sequence intact. It withholds a tag if the window
+differs, the mean is incomplete or corrupt, or an existing tag conflicts.
+Withhold the applied-command input until the corresponding shutter record is
+available. An actuator tick spanning two exposures can have a different
+identity from either camera exposure.
+
+Keep the window counter running across camera restarts. For example, schedule
+windows 17 and 18 can belong to camera generation 3 exposure 41 and generation
+4 exposure 0. If the fast schedule itself restarts too, drain the old means and
+shutter records before reusing its window numbers.
+
 ## Match independently arriving slow inputs
 
 Use two graphs when the sensor and actuator arrive independently. Publish
 `exposure-mean-f32:mean` from the fast graph and pass that buffer, including
 its slow sequence, to a separate slow graph. There, `exposure-match-f32` joins
 the measurement, the exposure-averaged applied command and the validity flag.
-Give each input the same slow exposure number in its Header sequence. Each
-producer can deliver its buffer as soon as it is ready. Arrival order and
-readout timestamps may differ. For a PipeWire filter chain, enable
-`pipewireao.fifo-inputs=true` to consume queued buffers oldest first. The
-default dequeue policy can skip older queued buffers before the matcher sees them.
+With the default `match = sequence`, give each input the same slow exposure
+number in its Header sequence. Each producer can deliver its buffer as soon
+as it is ready. Arrival order and readout timestamps may differ. For a PipeWire
+filter chain, enable `pipewireao.fifo-inputs=true` to consume queued buffers
+oldest first. The default dequeue policy can skip older queued buffers before
+the matcher sees them.
 
 For example, a two-mode modal LQG controller uses this matcher configuration
 
@@ -80,17 +97,43 @@ flags and opaque records fall outside this mapping. A downstream processing
 error consumes the matched exposure. Resubmitting its data cannot take another
 controller step.
 
-Each exposure number can step the controller once per stream epoch. The SPA
-`DISCONT` flag marks a break in continuity on an accepted exposure. Replaying
-a retired exposure, even with this flag, leaves the controller unchanged. When
-a producer restarts its counter, drain old arrivals and reset the graph before
-admitting the new stream. Julia's plain `match=:sequence` can reopen a window
-on a flagged rewind. Its acquisition-identity mode distinguishes generations.
-For the transport definition see the [PipeWire buffer flags](https://pipewire.pages.freedesktop.org/pipewire/devel/group__spa__buffer.html).
+The SPA `DISCONT` flag marks a break in continuity on an accepted exposure.
+Replaying a retired exposure with this flag leaves the Rust controller
+unchanged. In sequence mode, drain old arrivals and reset the graph when a
+producer restarts its counter. [PipeWire buffer flags](https://pipewire.pages.freedesktop.org/pipewire/devel/group__spa__buffer.html).
+
+Set `match = acquisition` on `exposure-match-f32` to use a shared camera
+domain UUID, generation, and physical exposure sequence. Supply that identity
+on all three inputs. Their Header sequences and timestamps can differ.
+One native callback can finish an older exposure and stage part of a newer
+one. Within a callback the matcher orders these arrivals by generation and
+physical exposure sequence.
+
+The first uncorrupted participant pins the source domain. A different UUID
+closes admission until the matcher is reconstructed. Missing identity or a
+corrupt arrival from a prospective generation retires any incomplete set.
+Only an uncorrupted arrival from a higher generation permits the physical
+counter to restart. Older generations and backward or retired sequences are
+discarded. An explicit graph reset also retires a pending acquisition and
+preserves the matcher's admission history.
+
+Set `reset_on_acquisition_generation = residual` in the `modal-lqg-f32`
+configuration. The native host delivers only matched sets to the controller.
+It resets once immediately before processing the first admitted set it sees
+from a higher generation. If the first set expires, is corrupt, or fails
+metadata or buffer validation, the reset still occurs before the next
+admitted set in that generation. A scientific rejection after reset leaves
+the reset in effect. The command inherits the residual's acquisition identity
+and needs storage for it even when it is the only exported port. Continuity
+flags within a generation leave controller history intact.
 
 Rust callers can use `SynchronizedInputs` directly with two or more equal-rate
 ports in declaration order. Feed each arrival to `push` and call
 `PreparedAlgorithm::process_with_metadata` on its returned set. The owner
 preallocates one typed slot per port. A serialized timer can call `expire` to
-retire a pending exposure. Set the shared clock origin, shutter and actuator
-timing, and allowable readout delay for the deployment.
+retire a pending exposure. To use acquisition identity, construct the matcher
+with `SynchronizedInputs::with_match(formats, SynchronizedInputMatch::Acquisition)`
+and feed it with `push_with_generation_change`. Reset the prepared controller
+when the returned generation-change flag is true, even when the first arrival
+of the new generation leaves the window incomplete. Set the shared clock
+origin, shutter and actuator timing, and allowable readout delay for the deployment.

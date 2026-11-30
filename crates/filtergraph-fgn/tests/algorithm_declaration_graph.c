@@ -1353,6 +1353,7 @@ int main(int argc, char *argv[])
 	test_streaming_metadata_declarations(argv[1]);
 	test_exposure_mean(argv[1]);
 	test_exposure_match(argv[1]);
+	test_acquisition_exposure_match(argv[1]);
 	test_multirate_exposure_controller(argv[1]);
 	test_command_conditioning_dac_configuration(argv[1]);
 	test_conditioning_feedback_overflow(argv[1]);

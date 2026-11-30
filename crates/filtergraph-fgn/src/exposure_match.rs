@@ -3,7 +3,8 @@
 use core::ffi::CStr;
 
 use filtergraph_algorithms::{
-    AlgorithmFormat, AlgorithmInput, MatchedInputs, SampleMetadata, SynchronizedInputs,
+    AlgorithmFormat, AlgorithmInput, MatchedInputs, SampleMetadata, SynchronizedInputMatch,
+    SynchronizedInputs,
 };
 use serde::Deserialize;
 
@@ -50,6 +51,8 @@ pub struct ExposureMatchConfiguration {
     validity_extent: usize,
     validity_schema: String,
     rate: Option<(u32, u32)>,
+    #[serde(rename = "match")]
+    matching: Option<String>,
 }
 
 /// FGN deployment of an exposure matcher for residuals, applied commands, and validity.
@@ -109,7 +112,13 @@ impl PluginDeclaration for ExposureMatchF32 {
             .chain(&plan)
             .map(|format| fgn_format(format, &deployment))
             .collect::<Result<Box<[_]>, _>>()?;
-        let workspace = SynchronizedInputs::new(plan.each_ref()).map_err(|_| abi::EINVAL)?;
+        let matching = match config.matching.as_deref() {
+            None | Some("sequence") => SynchronizedInputMatch::Sequence,
+            Some("acquisition") => SynchronizedInputMatch::Acquisition,
+            Some(_) => return Err(abi::EINVAL),
+        };
+        let workspace =
+            SynchronizedInputs::with_match(plan.each_ref(), matching).map_err(|_| abi::EINVAL)?;
         Ok(PreparedInstance::new(plan, workspace, formats))
     }
 
@@ -131,10 +140,19 @@ impl PluginDeclaration for ExposureMatchF32 {
             *arrival = Some((port, values, sample));
         }
 
-        // Complete the oldest finishable exposure before admitting newer ones.
-        // A discontinuity is applied before the other arrivals for its sequence.
+        // Finish an older window before admitting newer exposures in the same
+        // callback. Publication sequence orders only plain matching mode.
+        let matching = workspace.matching();
         arrivals.sort_unstable_by_key(|arrival| {
-            arrival.map(|(port, _, sample)| (sample.sequence(), !sample.is_discontinuous(), port))
+            arrival.map(|(port, _, sample)| {
+                let key = match matching {
+                    SynchronizedInputMatch::Sequence => Some((0, sample.sequence())),
+                    SynchronizedInputMatch::Acquisition => sample
+                        .acquisition_identity()
+                        .map(|identity| (identity.generation(), identity.sequence())),
+                };
+                (key, !sample.is_discontinuous(), port)
+            })
         });
 
         let published = workspace
