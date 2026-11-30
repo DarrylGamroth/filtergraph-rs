@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use filtergraph_algorithms::{
     AlgorithmPlan, AlgorithmProperties, ClosedLoopCorrectionF32, ClosedLoopCorrectionInput,
-    ClosedLoopCorrectionPlan, IncrementalDenseReconstructorF32,
+    ClosedLoopCorrectionPlan, ExposureMeanF32, IncrementalDenseReconstructorF32,
     IncrementalDenseReconstructorF32Configuration, LeakyIntegratorF32, NdarrayCopyF32,
     OpticalGainCorrectionF32, PdmCommandF32, PdmEngineeringOffsetF32, PreparedGemv,
     PropertyAssignment, PropertyValue, PyramidPupilImageF32, PyramidRowReconstructorF32,
@@ -2254,6 +2254,103 @@ fn generated_vdm_projection_preserves_prior_parameter_and_realtime_boundary() {
         assert_eq!(output, input);
         assert_eq!(roles, [1, 1]);
 
+        (descriptor.cleanup.unwrap())(instance);
+    }
+}
+
+#[test]
+fn generated_exposure_mean_processes_conditional_calls_without_allocating() {
+    let descriptor = AlgorithmDescriptor::new::<ExposureMeanF32>().unwrap();
+    let descriptor = descriptor.as_abi();
+    let mut instance = core::ptr::null_mut();
+    let configuration = c"{\"extent\":2,\"schema\":\"test.vector/1\",\"fast_period_ns\":4,\"slow_period_ns\":10,\"exposure_ns\":10,\"rate\":[1,1]}";
+    let mut values = [[3.0_f32, -7.0], [71.0; 2]];
+    let mut chunks = [const {
+        abi::SpaChunk {
+            offset: 0,
+            size: 0,
+            stride: 0,
+            flags: 0,
+        }
+    }; 2];
+    let mut headers = [const {
+        abi::SpaMetaHeader {
+            flags: 0,
+            offset: 0,
+            pts: abi::TIME_INVALID,
+            dts_offset: 0,
+            seq: 0,
+        }
+    }; 2];
+    let [input_values, output_values] = &mut values;
+    let [input_chunk, output_chunk] = &mut chunks;
+    let mut data = [
+        spa_data(input_values, input_chunk),
+        spa_data(output_values, output_chunk),
+    ];
+    let mut metas = headers.each_mut().map(|header| abi::SpaMeta {
+        type_: abi::META_HEADER,
+        size: size_of::<abi::SpaMetaHeader>() as u32,
+        data: core::ptr::from_mut(header).cast(),
+    });
+    let mut buffers = [0, 1].map(|port| abi::SpaBuffer {
+        n_metas: 1,
+        n_datas: 1,
+        metas: &mut metas[port],
+        datas: &mut data[port],
+    });
+
+    // SAFETY: the descriptor and disjoint buffers outlive every callback,
+    // and the sole instance is used and cleaned up on the calling thread.
+    unsafe {
+        assert_eq!(
+            (descriptor.instantiate.unwrap())(
+                descriptor,
+                configuration.as_ptr(),
+                &TEST_EXECUTOR.0,
+                &mut instance,
+            ),
+            0
+        );
+        let process = descriptor.process.unwrap();
+        let mut formats = [core::ptr::null(); 2];
+        for (port, format) in formats.iter_mut().enumerate() {
+            assert_eq!(
+                (descriptor.get_port_format.unwrap())(instance, port as u32, format),
+                0
+            );
+        }
+        let [input_buffer, output_buffer] = &mut buffers;
+        let [input_format, output_format] = formats;
+        let input = abi::Buffer {
+            buffer: input_buffer,
+            format: input_format,
+        };
+        let mut output = abi::Buffer {
+            buffer: output_buffer,
+            format: output_format,
+        };
+        assert_eq!(process(instance, &input, 1, &mut output, 1), 0);
+        assert_eq!(
+            allocations(|| {
+                let mut publications = 0;
+                for tick in 1..100 {
+                    (*metas[0].data.cast::<abi::SpaMetaHeader>()).seq = tick;
+                    assert_eq!(process(instance, &input, 1, &mut output, 1), 0);
+                    if tick % 5 == 2 || tick % 5 == 4 {
+                        assert_eq!(chunks[1].size, 8);
+                        assert_eq!(headers[1].seq, publications);
+                        assert_eq!(values[1], [3.0, -7.0]);
+                        publications += 1;
+                    } else {
+                        assert_eq!(chunks[1].size, 0);
+                    }
+                }
+                assert_eq!(publications, 40);
+                assert_eq!((descriptor.reset.unwrap())(instance), 0);
+            }),
+            (0, 0)
+        );
         (descriptor.cleanup.unwrap())(instance);
     }
 }
