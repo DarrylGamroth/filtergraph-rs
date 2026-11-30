@@ -82,7 +82,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         for (mode, (&actual, &expected)) in command.iter().zip(expected).enumerate() {
             let reference = f64::from(expected);
             let error = (f64::from(actual) - reference).abs();
-            if !reference.is_finite() || error > ATOL + RTOL * reference.abs() {
+            if !actual.is_finite()
+                || !reference.is_finite()
+                || error > ATOL + RTOL * reference.abs()
+            {
                 return Err(format!(
                     "frame {frame_count}, mode {}: expected {expected}, got {actual} (absolute error {error})",
                     mode + 1
