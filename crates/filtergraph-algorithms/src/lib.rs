@@ -11,6 +11,7 @@ pub mod composites;
 mod declaration;
 mod interface;
 pub mod schemas;
+mod synchronized_inputs;
 
 pub use algorithms::*;
 pub use composites::*;
@@ -34,6 +35,7 @@ pub use interface::{
     PropertyType, PropertyUpdate, PropertyValue, property_value_satisfies, property_values_equal,
     validate_property_info, validate_property_schema,
 };
+pub use synchronized_inputs::{MatchedInputs, SynchronizedInputs, SynchronizedInputsError};
 
 /// Dependencies used by exported declarative macros.
 #[doc(hidden)]

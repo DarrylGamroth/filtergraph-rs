@@ -37,8 +37,9 @@ an operation. Applications supply their graph, calibrations, and device plugins
 and can pin a FilterGraph release for deployment qualification. The
 [modal LQG guide](docs/modal-lqg.md) describes the vibration controller's
 coefficients and exposure-associated inputs.
-The [multi-rate guide](docs/exposure-mean.md) shows how to average a faster
-applied command over each slow sensor exposure.
+The [multi-rate guide](docs/exposure-mean.md) shows how to average a fast
+applied command over each slow sensor exposure and pair it with a delayed
+measurement before updating a controller.
 
 ## License
 

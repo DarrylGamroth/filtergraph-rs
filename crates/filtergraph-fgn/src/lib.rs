@@ -13,6 +13,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 pub mod abi;
 mod algorithm;
 mod declaration;
+mod exposure_match;
 mod metadata;
 mod parameter;
 mod ports;
@@ -27,6 +28,8 @@ pub use algorithm::{
     AlgorithmDescriptor, AlgorithmInstance, AlgorithmRegistry, FgnDeclarationProperties,
 };
 pub use declaration::{DeclaredPlugin, ParameterBuffer, PluginDeclaration, PreparedInstance};
+#[doc(hidden)]
+pub use exposure_match::ExposureMatchF32;
 pub use parameter::{
     ACTIVE_PARAMETER_SEQUENCE_ID, ParameterRuntime, REQUESTED_PARAMETER_SEQUENCE_ID,
 };

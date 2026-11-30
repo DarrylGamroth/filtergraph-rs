@@ -31,9 +31,66 @@ a valid command. Its sequence is the slow exposure number. A gap or corrupt
 command overlapping an exposure suppresses its mean. A nonfinite overlapping
 command rejects the tick and allows a corrected retry. Reset starts a new epoch.
 
-A downstream node connected to the conditional output runs only when the
-mean is ready. When the sensor arrives independently, the application must
-match the measurement and its validity flag to the same slow exposure number
-before stepping its controller. Hold the latest correction between slow
-updates. Set the shared time origin, measured shutter and actuator timing,
-readout delay and missing-frame policy for the deployment.
+## Match independently arriving slow inputs
+
+Use two graphs when the sensor and actuator arrive independently. Publish
+`exposure-mean-f32:mean` from the fast graph and pass that buffer, including
+its slow sequence, to a separate slow graph. There, `exposure-match-f32` joins
+the measurement, the exposure-averaged applied command and the validity flag.
+Give each input the same slow exposure number in its Header sequence. Each
+producer can deliver its buffer as soon as it is ready. Arrival order and
+readout timestamps may differ. For a PipeWire filter chain, enable
+`pipewireao.fifo-inputs=true` to consume queued buffers oldest first. The
+default dequeue policy can skip older queued buffers before the matcher sees them.
+
+For example, a two-mode modal LQG controller uses this matcher configuration
+
+```text
+config = {
+    rate = [ 1000 1 ]
+    residual_extent = 2
+    residual_schema = pipewireao/controller-residual-error-f32/1
+    command_extent = 2
+    command_schema = pipewireao/applied-modal-command-f32/1
+    validity_extent = 1
+    validity_schema = pipewireao/modal-measurement-valid-bool/1
+}
+```
+
+| Matcher input | Source | Matcher output | Controller input |
+| --- | --- | --- | --- |
+| `residual` | Slow sensor measurement | `matched-residual` | `residual` |
+| `applied-command` | `mean` from `exposure-mean-f32` | `matched-applied-command` | `applied-command` |
+| `validity` | Measurement validity for that exposure | `matched-validity` | `measurement-valid` |
+
+The matcher keeps one exposure in progress. The first arrival on each port is
+retained. When the set is complete all three outputs publish together and the
+controller takes one step. A newer exposure supersedes an incomplete one.
+A corrupt participant discards the completed set. A missing participant leaves
+the correction held. For a known missing measurement, an explicit residual
+placeholder and false validity flag, together with the actual applied command,
+give the LQG controller one predict-only step. A host can implement a different
+missing-frame policy.
+
+Each matched port keeps its own Header sequence, offset, presentation timestamp
+and modeled flags. The native node also preserves supported acquisition identity,
+exposure timing, reference timestamp, chopping and trigger records. External
+outputs need storage for the facts being published. DTS offsets, other Header
+flags and opaque records fall outside this mapping. A downstream processing
+error consumes the matched exposure. Resubmitting its data cannot take another
+controller step.
+
+Each exposure number can step the controller once per stream epoch. The SPA
+`DISCONT` flag marks a break in continuity on an accepted exposure. Replaying
+a retired exposure, even with this flag, leaves the controller unchanged. When
+a producer restarts its counter, drain old arrivals and reset the graph before
+admitting the new stream. Julia's plain `match=:sequence` can reopen a window
+on a flagged rewind. Its acquisition-identity mode distinguishes generations.
+For the transport definition see the [PipeWire buffer flags](https://pipewire.pages.freedesktop.org/pipewire/devel/group__spa__buffer.html).
+
+Rust callers can use `SynchronizedInputs` directly with two or more equal-rate
+ports in declaration order. Feed each arrival to `push` and call
+`PreparedAlgorithm::process_with_metadata` on its returned set. The owner
+preallocates one typed slot per port. A serialized timer can call `expire` to
+retire a pending exposure. Set the shared clock origin, shutter and actuator
+timing, and allowable readout delay for the deployment.

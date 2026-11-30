@@ -211,8 +211,8 @@ where
     Ok(())
 }
 
-struct DeploymentFormat {
-    rate: Option<(u32, u32)>,
+pub(crate) struct DeploymentFormat {
+    pub(crate) rate: Option<(u32, u32)>,
 }
 
 fn greatest_common_divisor(mut left: u64, mut right: u64) -> u64 {
@@ -271,7 +271,7 @@ where
     Ok((configuration, DeploymentFormat { rate }))
 }
 
-fn fgn_format(
+pub(crate) fn fgn_format(
     format: &AlgorithmFormat,
     deployment: &DeploymentFormat,
 ) -> Result<NdarrayFormat, i32> {
@@ -340,7 +340,7 @@ unsafe fn bool8_output(buffer: &mut abi::Buffer, elements: usize) -> Result<&mut
     Ok(unsafe { core::slice::from_raw_parts_mut(values.as_mut_ptr().cast::<bool>(), elements) })
 }
 
-unsafe fn input_view<'a>(
+pub(crate) unsafe fn input_view<'a>(
     buffer: &'a abi::Buffer,
     format: &AlgorithmFormat,
 ) -> Result<AlgorithmInput<'a>, i32> {
@@ -1818,7 +1818,7 @@ where
     }
 }
 
-/// Owned ABI descriptor derived solely from one portable declaration.
+/// Owned ABI descriptor for a portable declaration or a native plugin.
 #[doc(hidden)]
 pub struct AlgorithmDescriptor {
     descriptor: abi::Descriptor,
@@ -1828,12 +1828,26 @@ pub struct AlgorithmDescriptor {
     _metas: Box<[Box<[abi::SpaMetaRequirement]>]>,
 }
 
-// SAFETY: every raw pointer targets immutable heap storage owned by this value.
+// SAFETY: all raw pointers target static or instance-owned immutable storage.
 unsafe impl Send for AlgorithmDescriptor {}
 // SAFETY: descriptor storage is immutable after construction.
 unsafe impl Sync for AlgorithmDescriptor {}
 
 impl AlgorithmDescriptor {
+    /// Register a native deployment declaration alongside portable declarations.
+    pub fn from_plugin<I: PluginInstance>() -> Result<Self, i32> {
+        if I::NAME.is_empty() || I::NAME.to_bytes().len() > abi::LOCAL_NAME_MAX {
+            return Err(abi::EINVAL);
+        }
+        Ok(Self {
+            descriptor: crate::descriptor::<I>(),
+            name: I::NAME.to_owned(),
+            _port_names: Box::default(),
+            _ports: Box::default(),
+            _metas: Box::default(),
+        })
+    }
+
     /// Derive one FGN descriptor from a portable declaration.
     pub fn new<D>() -> Result<Self, i32>
     where
@@ -2111,14 +2125,14 @@ impl AlgorithmRegistry {
     }
 }
 
-/// Export selected portable declarations as one FGN shared-library registry.
+/// Export selected portable and optional native declarations in one FGN registry.
 ///
 /// The list is a build-time deployment selection only. Every descriptor, port,
 /// configuration decoder, format, property surface, and callback is derived
-/// from the declaration beside the scientific algorithm.
+/// from its declaration.
 #[macro_export]
 macro_rules! export_algorithm_declarations {
-    ($plugin_name:literal, [$($declaration:ty),+ $(,)?] $(,)?) => {
+    ($plugin_name:literal, [$($declaration:ty),+ $(,)?] $(, native: [$($native:ty),+ $(,)?])? $(,)?) => {
         static FILTERGRAPH_ALGORITHM_REGISTRY: std::sync::OnceLock<
             Result<$crate::AlgorithmRegistry, i32>,
         > = std::sync::OnceLock::new();
@@ -2127,7 +2141,8 @@ macro_rules! export_algorithm_declarations {
             FILTERGRAPH_ALGORITHM_REGISTRY
                 .get_or_init(|| {
                     let descriptors = vec![
-                        $($crate::AlgorithmDescriptor::new::<$declaration>()?),+
+                        $($crate::AlgorithmDescriptor::new::<$declaration>()?,)+
+                        $($($crate::AlgorithmDescriptor::from_plugin::<$native>()?,)+)?
                     ];
                     $crate::AlgorithmRegistry::new(
                         $plugin_name,
@@ -2155,7 +2170,7 @@ macro_rules! export_algorithm_declarations {
             .unwrap_or(core::ptr::null())
         }
 
-        #[doc = "Return the number of portable declarations in this registry."]
+        #[doc = "Return the number of declarations in this registry."]
         #[allow(dead_code)]
         pub fn filtergraph_fgn_registered_declaration_count() -> usize {
             filtergraph_algorithm_registry().map_or(0, $crate::AlgorithmRegistry::len)

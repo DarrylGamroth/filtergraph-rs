@@ -1178,6 +1178,43 @@ pub trait NdarrayElement: sealed::NdarrayElement + Copy + Sized + 'static {
 
 macro_rules! ndarray_elements {
     ($($type:ty => $variant:ident, $element:ident);+ $(;)?) => {
+        // An arrival owner keeps a typed copy after the producer recycles its buffer.
+        #[derive(Debug)]
+        pub(crate) enum InputStorage {
+            $($variant(Box<[$type]>)),+
+        }
+
+        impl InputStorage {
+            pub(crate) fn new(format: &AlgorithmFormat) -> Self {
+                match format.element_type() {
+                    $(ElementType::$element => Self::$variant(
+                        vec![<$type>::default(); format.elements()].into_boxed_slice()
+                    )),+
+                }
+            }
+
+            pub(crate) fn as_input(&self) -> AlgorithmInput<'_> {
+                match self {
+                    $(Self::$variant(values) => AlgorithmInput::$variant(values)),+
+                }
+            }
+
+            pub(crate) fn stage(&mut self, input: AlgorithmInput<'_>, copy: bool) -> Result<(), PortError> {
+                match (self, input) {
+                    $((Self::$variant(slot), AlgorithmInput::$variant(values)) => {
+                        if slot.len() != values.len() {
+                            return Err(PortError::Extent { expected: slot.len(), actual: values.len() });
+                        }
+                        if copy {
+                            slot.copy_from_slice(values);
+                        }
+                        Ok(())
+                    }),+,
+                    _ => Err(PortError::ElementType),
+                }
+            }
+        }
+
         $(
             impl NdarrayElement for $type {
                 const ELEMENT_TYPE: ElementType = ElementType::$element;
