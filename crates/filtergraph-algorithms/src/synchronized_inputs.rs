@@ -277,6 +277,8 @@ impl<const N: usize> SynchronizedInputs<N> {
     /// reset. In acquisition mode, only adopting a strictly newer generation
     /// permits the physical counter to restart. Missing identity and a corrupt
     /// arrival from a prospective generation retire an incomplete window.
+    /// Use [`Self::push_with_generation_change`] to reset a downstream
+    /// controller when the matcher adopts a newer acquisition generation.
     ///
     /// A malformed port, element type or extent leaves the window intact,
     /// even when the arrival would otherwise start a newer window.
