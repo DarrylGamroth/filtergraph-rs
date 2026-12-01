@@ -4,8 +4,10 @@ Use `ScheduledInputs<N>` when the shutter scheduler supplies each exposure's
 contributors and timing in advance. It works with any nonempty set of required
 ports. The host calls `schedule`, `push`, and `poll` from one serialized owner
 with times from the same monotonic nanosecond clock. The arrival-driven
-`SynchronizedInputs` and `exposure-match-f32` continue to run from buffer
-arrivals. The scheduled owner and its timer integration are portable Rust APIs.
+`SynchronizedInputs` and its three-input FGN adapter `exposure-match-f32` run
+from buffer arrivals. `ScheduledInputs<N>` exposes polling in portable Rust.
+The live host supplies the clock, wakeups and actuator publication. A simulator
+can supply model time and advance directly to the next event.
 
 1. Book each `ScheduledExposure` before delivering its inputs. Supply its
    logical identity, the expected physical identity for each port, shutter
@@ -16,9 +18,11 @@ arrivals. The scheduled owner and its timer integration are portable Rust APIs.
    `push`. The owner copies the first valid contribution for that port. The
    physical identity has to match the schedule exactly, independently of the
    sample's Header sequence and presentation timestamp.
-3. Poll after arrivals and at timer wakes, even during complete input silence.
-   `next_poll_ns` gives the oldest exposure's timer due time. Pass the current
-   monotonic time to `poll`, since the callback may run after its due time.
+3. Poll after arrivals and when the oldest exposure is due, even during complete
+   input silence. `next_poll_ns` returns that due time. Use the existing PipeWire
+   driver cycle when it continues through silence and meets the control budget.
+   Otherwise the host can arrange a one-shot wake and update it as inputs arrive.
+   Pass the actual monotonic time to `poll`, since the host can wake late.
    Each poll retires at most one logical exposure. Multiple exposures may
    overlap, and the owner decides them in the order they were booked. A later
    exposure with a shorter deadline can expire while it waits behind the
@@ -65,7 +69,7 @@ using actual actuation time and owns the policy for commands produced after
 a delayed poll. Use prediction only when the calibrated controller expects
 one model step per scheduled exposure.
 
-When a timer wakes late, poll until the oldest remaining exposure needs more
+When the host wakes late, poll until the oldest remaining exposure needs more
 time or input. Use the current monotonic time on each poll. The controller
 still advances each due prediction in order. The host can record every
 decision and consider only the latest decision for an actuator write. A

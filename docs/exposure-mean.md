@@ -105,7 +105,9 @@ producer restarts its counter. [PipeWire buffer flags](https://pipewire.pages.fr
 
 Set `match = acquisition` on `exposure-match-f32` to use a shared camera
 domain UUID, generation, and physical exposure sequence. Supply that identity
-on all three inputs. Their Header sequences and timestamps can differ.
+on all three inputs. Their Header sequences and timestamps can differ. The FGN
+adapter declares optional record storage so a delivered sample without an
+identity reaches the matcher and retires pending exposures.
 One native callback can finish an older exposure and stage part of a newer
 one. Within a callback the matcher orders these arrivals by generation and
 physical exposure sequence.
