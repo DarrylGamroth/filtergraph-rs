@@ -10,6 +10,7 @@ pub mod algorithms;
 pub mod composites;
 mod declaration;
 mod interface;
+mod scheduled_inputs;
 pub mod schemas;
 mod synchronized_inputs;
 
@@ -34,6 +35,11 @@ pub use interface::{
     PropertyChoice, PropertyConstraint, PropertyError, PropertyInfo, PropertySchemaError,
     PropertyType, PropertyUpdate, PropertyValue, property_value_satisfies, property_values_equal,
     validate_property_info, validate_property_schema,
+};
+pub use scheduled_inputs::{
+    ArrivalStatus, DeadlineOutcome, DeadlinePolicy, ScheduleStatus, ScheduledDecision,
+    ScheduledExposure, ScheduledInputError, ScheduledInputs, ScheduledModalLqg,
+    ScheduledModalLqgDecision, ScheduledModalLqgError, ScheduledOutcome,
 };
 pub use synchronized_inputs::{
     MatchedInputs, SynchronizedInputCounters, SynchronizedInputMatch, SynchronizedInputs,

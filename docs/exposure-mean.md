@@ -151,3 +151,6 @@ of the new generation leaves the window incomplete. `counters()` reports
 sequence or generation order. `preview_batch` uses prepared metadata scratch
 to count output sets before committing a batch. Set the shared clock origin,
 shutter and actuator timing, and allowable readout delay for the deployment.
+
+For deadlines driven by a trusted shutter schedule and an independent timer,
+use the portable [scheduled exposure owner](scheduled-inputs.md).
