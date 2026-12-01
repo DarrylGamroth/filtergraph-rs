@@ -62,8 +62,9 @@ pub struct MatchedInputs<'a, const N: usize> {
     /// The first valid arrival from each participant within the matched window.
     pub inputs: [AlgorithmInput<'a>; N],
     /// Per-port metadata for `PreparedAlgorithm::process_with_metadata`.
-    /// All entries are present and share the selected match identity. Each port
-    /// keeps its own publication sequence and timestamp in acquisition mode.
+    /// All entries are present. Each port keeps its publication metadata in
+    /// acquisition matching. For a scheduled match, the enclosing decision
+    /// supplies the logical identity and each port keeps its physical identity.
     pub metadata: [Option<SampleMetadata>; N],
 }
 

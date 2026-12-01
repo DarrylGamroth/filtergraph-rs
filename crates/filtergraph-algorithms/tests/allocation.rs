@@ -2344,6 +2344,72 @@ fn warmed_cpu_processing_paths_allocate_no_heap_storage() {
     assert_pyramid_pupil_flux_allocations();
     assert_scientific_contract_allocations();
     assert_synchronized_input_allocations();
+    assert_scheduled_input_allocations();
+}
+
+fn assert_scheduled_input_allocations() {
+    use filtergraph_algorithms::{
+        ArrivalStatus, DeadlineOutcome, DeadlinePolicy, ModalLqgF32, ModalLqgF32Configuration,
+        SampleAcquisitionIdentity, SampleMetadata, ScheduleStatus, ScheduledExposure,
+        ScheduledModalLqg,
+    };
+
+    let controller = ModalLqgF32::prepare(ModalLqgF32Configuration {
+        mode_count: 1,
+        initial_coefficients: None,
+    })
+    .unwrap();
+    let mut owner = ScheduledModalLqg::new(controller, 2, DeadlinePolicy::PredictOnly).unwrap();
+    let mut command = [0.];
+    let mut cycle = |generation| {
+        let first = SampleAcquisitionIdentity::new([1; 16], generation, 0).unwrap();
+        let second = SampleAcquisitionIdentity::new([1; 16], generation, 1).unwrap();
+        let now = generation * 10;
+        assert_eq!(
+            owner
+                .schedule(now, ScheduledExposure::shared(first, now + 1, now + 3))
+                .unwrap(),
+            ScheduleStatus::Scheduled
+        );
+        assert_eq!(
+            owner
+                .schedule(now, ScheduledExposure::shared(second, now + 2, now + 4))
+                .unwrap(),
+            ScheduleStatus::Scheduled
+        );
+        let metadata = SampleMetadata::new(1, 0).with_acquisition_identity(Some(first));
+        for (port, input) in [
+            AlgorithmInput::F32(&[1.]),
+            AlgorithmInput::F32(&[0.]),
+            AlgorithmInput::Bool8(&[true]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                owner.push(now + 1, first, port, input, metadata).unwrap(),
+                ArrivalStatus::Accepted
+            );
+        }
+        assert_eq!(
+            owner.poll(now + 1, &mut command).unwrap().unwrap().outcome,
+            DeadlineOutcome::Measured
+        );
+        assert_eq!(
+            owner.poll(now + 4, &mut command).unwrap().unwrap().outcome,
+            DeadlineOutcome::Predicted
+        );
+        owner.reset();
+    };
+    cycle(0);
+    assert_eq!(
+        allocations(|| {
+            for generation in 1..100 {
+                cycle(generation);
+            }
+        }),
+        0
+    );
 }
 
 fn assert_synchronized_input_allocations() {

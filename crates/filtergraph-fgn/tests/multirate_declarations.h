@@ -295,6 +295,19 @@ static void test_acquisition_exposure_match(const char *plugin)
 	struct spa_fgn_graph *graph = new_exposure_controller(plugin,
 			"0.5 0 0 0 0 0 1 0 1 0 1", "\"lqg:command\"", "match = acquisition buffer_depth = 2",
 			"reset_on_acquisition_generation = residual");
+	for (uint32_t port = 0; port < 3; port++) {
+		const char *node_name;
+		const struct spa_fgn_port_info *info;
+		bool supports_identity = false;
+		assert(spa_fgn_graph_get_port_info(graph, SPA_DIRECTION_INPUT, port, &node_name, &info) == 0);
+		for (uint32_t i = 0; i < info->n_metas; i++) {
+			if (info->metas[i].type == SPA_META_AcquisitionIdentity) {
+				assert(!(info->metas[i].flags & SPA_META_REQUIREMENT_REQUIRED));
+				supports_identity = true;
+			}
+		}
+		assert(supports_identity);
+	}
 	float residual = 10.0f, applied = 2.0f, command = 71.0f;
 	uint8_t valid = 1;
 	struct raw_test_buffer residual_in, applied_in, valid_in, command_out;
@@ -431,6 +444,29 @@ static void test_acquisition_exposure_match(const char *plugin)
 		assert(command == (sequence == 6 ? 25.0f : 40.5f));
 		assert(command_out.header.seq == 400 + sequence && identities[3].sequence == sequence);
 	}
+
+	/* An unidentified arrival must reach the matcher and retire the staged exposure. */
+	identities[0].sequence = 8;
+	inputs[0] = &residual_in.buffer;
+	inputs[1] = inputs[2] = NULL;
+	assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 1) == 0);
+	assert(command_out.chunk.size == 0);
+	inputs[0] = NULL;
+	inputs[1] = &applied_in.buffer;
+	applied_in.buffer.n_metas = 1;
+	assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 1) == 0);
+	assert(command_out.chunk.size == 0);
+	inputs[2] = &valid_in.buffer;
+	applied_in.buffer.n_metas = 2;
+	identities[1].sequence = identities[2].sequence = 8;
+	assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 1) == 0);
+	assert(command_out.chunk.size == 0 && command == 40.5f);
+
+	inputs[0] = &residual_in.buffer;
+	for (uint32_t port = 0; port < 3; port++)
+		identities[port].sequence = 9;
+	assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 1) == 0);
+	assert(command_out.chunk.size == sizeof(command) && identities[3].sequence == 9);
 	assert(spa_fgn_graph_deactivate(graph) == 0);
 	spa_fgn_graph_free(graph);
 }

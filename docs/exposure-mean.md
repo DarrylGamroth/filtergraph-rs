@@ -105,7 +105,9 @@ producer restarts its counter. [PipeWire buffer flags](https://pipewire.pages.fr
 
 Set `match = acquisition` on `exposure-match-f32` to use a shared camera
 domain UUID, generation, and physical exposure sequence. Supply that identity
-on all three inputs. Their Header sequences and timestamps can differ.
+on all three inputs. Their Header sequences and timestamps can differ. The FGN
+adapter declares optional record storage so a delivered sample without an
+identity reaches the matcher and retires pending exposures.
 One native callback can finish an older exposure and stage part of a newer
 one. Within a callback the matcher orders these arrivals by generation and
 physical exposure sequence.
@@ -151,3 +153,6 @@ of the new generation leaves the window incomplete. `counters()` reports
 sequence or generation order. `preview_batch` uses prepared metadata scratch
 to count output sets before committing a batch. Set the shared clock origin,
 shutter and actuator timing, and allowable readout delay for the deployment.
+
+For deadlines driven by a trusted shutter schedule and an independent timer,
+use the portable [scheduled exposure owner](scheduled-inputs.md).
