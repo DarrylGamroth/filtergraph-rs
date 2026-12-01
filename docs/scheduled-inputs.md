@@ -46,14 +46,21 @@ uses `reset_required` to reset its scientific state for the new lifecycle.
 ## Modal LQG
 
 `ScheduledModalLqg` consumes the existing `modal-lqg-f32` residual, applied
-command, and validity inputs. It resets the controller on an accepted higher
-logical generation. `DeadlinePolicy::HoldLast` is the default policy and
+command, and validity inputs. With four or more raw sensors, pass each
+`ScheduledInputs<N>` decision to `ModalLqgDeadline`. Bind the caller's
+calibrated sensor reduction to the residual, applied command and validity.
+The binding runs only for a complete, timely input set. `try_process` lets
+the reduction refuse a measurement before any controller step or command
+publication. A trusted logical generation change resets the controller.
+`DeadlinePolicy::HoldLast` is the default policy and
 yields a `Held` decision with no publication. `DeadlinePolicy::PredictOnly`
 uses the controller's existing `measurement-valid = false` step once for
 the expired scheduled exposure. It takes that step even if all required
 inputs were silent. Its output uses the scheduled logical identity and
 sequence. A measured command retains the residual's Header sequence and
-timestamp with the scheduled logical identity. The host applies commands
+timestamp when supplied and carries the scheduled logical identity. A full,
+timely set with false bound validity also yields `Predicted`, including
+when the expiry policy is hold-last. The host applies commands
 using actual actuation time and owns the policy for commands produced after
 a delayed poll. Use prediction only when the calibrated controller expects
 one model step per scheduled exposure.
@@ -82,7 +89,10 @@ if let Some(decision) = latest {
 }
 ```
 
-Run the four-port and silent-controller example in both modes.
+Run the four-sensor example in both modes. It uses four independently
+identified scalar sensor streams that contribute to one calibrated mode.
+The second exposure omits one sensor. The third resumes measurement after
+one physical sensor restarts under the same logical generation.
 
 ```sh
 cargo run --locked -p filtergraph-algorithms --example scheduled_exposure

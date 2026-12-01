@@ -37,9 +37,9 @@ pub use interface::{
     validate_property_info, validate_property_schema,
 };
 pub use scheduled_inputs::{
-    ArrivalStatus, DeadlineOutcome, DeadlinePolicy, ScheduleStatus, ScheduledDecision,
-    ScheduledExposure, ScheduledInputError, ScheduledInputs, ScheduledModalLqg,
-    ScheduledModalLqgDecision, ScheduledModalLqgError, ScheduledOutcome,
+    ArrivalStatus, DeadlineOutcome, DeadlinePolicy, ModalLqgDeadline, ModalLqgDeadlineError,
+    ScheduleStatus, ScheduledDecision, ScheduledExposure, ScheduledInputError, ScheduledInputs,
+    ScheduledModalLqg, ScheduledModalLqgDecision, ScheduledModalLqgError, ScheduledOutcome,
 };
 pub use synchronized_inputs::{
     MatchedInputs, SynchronizedInputCounters, SynchronizedInputMatch, SynchronizedInputs,

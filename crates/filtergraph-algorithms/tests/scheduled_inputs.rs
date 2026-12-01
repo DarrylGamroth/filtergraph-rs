@@ -1,8 +1,9 @@
 //! Timed exposure admission, ordered retirement and controller policies.
 
 use filtergraph_algorithms::{
-    AlgorithmFormat, AlgorithmInput, ArrivalStatus, DeadlineOutcome, DeadlinePolicy, ModalLqgF32,
-    ModalLqgF32Configuration, PortError, SampleAcquisitionIdentity, SampleMetadata, ScheduleStatus,
+    AlgorithmFormat, AlgorithmInput, ArrivalStatus, DeadlineOutcome, DeadlinePolicy, MatchedInputs,
+    ModalLqgDeadline, ModalLqgDeadlineError, ModalLqgF32, ModalLqgF32Configuration, ModalLqgInput,
+    PortError, PreparedAlgorithm, SampleAcquisitionIdentity, SampleMetadata, ScheduleStatus,
     ScheduledExposure, ScheduledInputError, ScheduledInputs, ScheduledModalLqg,
     ScheduledModalLqgError, ScheduledOutcome,
 };
@@ -269,15 +270,14 @@ fn only_a_valid_trusted_new_generation_cancels_existing_plans() {
 }
 
 fn controller(policy: DeadlinePolicy) -> ScheduledModalLqg {
-    ScheduledModalLqg::new(
-        ModalLqgF32::prepare(ModalLqgF32Configuration {
-            mode_count: 1,
-            initial_coefficients: Some(vec![0.5, 0., 0., 0., 0., 0., 1., 0., 1., 0., 1.]),
-        })
-        .unwrap(),
-        2,
-        policy,
-    )
+    ScheduledModalLqg::new(calibrated_controller(), 2, policy).unwrap()
+}
+
+fn calibrated_controller() -> PreparedAlgorithm<ModalLqgF32> {
+    ModalLqgF32::prepare(ModalLqgF32Configuration {
+        mode_count: 1,
+        initial_coefficients: Some(vec![0.5, 0., 0., 0., 0., 0., 1., 0., 1., 0., 1.]),
+    })
     .unwrap()
 }
 
@@ -488,4 +488,241 @@ fn shorter_deadline_behind_the_head_retires_in_order_with_its_own_model_step() {
         assert_eq!(command, [expected]);
     }
     assert!(controller.poll(21, &mut command).unwrap().is_none());
+}
+
+#[test]
+fn four_independent_sensors_use_one_lqg_for_measurement_and_deadline_actions() {
+    for policy in [DeadlinePolicy::HoldLast, DeadlinePolicy::PredictOnly] {
+        let predict = policy == DeadlinePolicy::PredictOnly;
+        let format = f32_format();
+        let mut owner = ScheduledInputs::new([&format; 4], 2).unwrap();
+        let prepared = ModalLqgF32::prepare(ModalLqgF32Configuration {
+            mode_count: 1,
+            initial_coefficients: Some(vec![0.5, 0., 0., 0., 1., 0., 0.5, 0., -1., 0., 1.]),
+        })
+        .unwrap();
+        let mut controller = ModalLqgDeadline::new(prepared, policy).unwrap();
+        let mut residual = [0.];
+        let mut command = [0.];
+        let mut reductions = 0;
+        let mut previous = None;
+        for sequence in 1..=4 {
+            let start = sequence * 10;
+            let plan = ScheduledExposure {
+                identity: identity(1, 0, sequence),
+                contributors: core::array::from_fn(|port| {
+                    let domain = port as u8 + 2;
+                    if port == 2 && sequence >= 3 {
+                        identity(domain, 9, sequence - 3)
+                    } else {
+                        identity(domain, port as u64, sequence + 50)
+                    }
+                }),
+                close_ns: start + 1,
+                deadline_ns: start + 3,
+            };
+            assert_eq!(
+                owner.schedule(start, plan).unwrap(),
+                ScheduleStatus::Scheduled
+            );
+            if sequence == 3 {
+                let old = previous.unwrap();
+                assert_eq!(
+                    owner
+                        .push(
+                            start,
+                            plan.identity,
+                            2,
+                            AlgorithmInput::F32(&[99.]),
+                            sample(old, 99)
+                        )
+                        .unwrap(),
+                    ArrivalStatus::WrongIdentity
+                );
+            }
+            previous = Some(plan.contributors[2]);
+
+            for port in 0..if sequence == 2 { 3 } else { 4 } {
+                let report = sample(plan.contributors[port], sequence);
+                let values = [port as f32 + 1.];
+                assert_eq!(
+                    owner
+                        .push(
+                            start + 1,
+                            plan.identity,
+                            port,
+                            AlgorithmInput::F32(&values),
+                            report
+                        )
+                        .unwrap(),
+                    ArrivalStatus::Accepted
+                );
+            }
+            let now = if sequence == 2 {
+                plan.deadline_ns
+            } else {
+                plan.close_ns
+            };
+            let decision = owner.poll(now).unwrap().unwrap();
+            let residual = &mut residual;
+            let reductions = &mut reductions;
+            let decision = controller
+                .process(decision, &mut command, move |matched| {
+                    *reductions += 1;
+                    residual[0] = matched
+                        .inputs
+                        .iter()
+                        .map(|sensor| {
+                            let AlgorithmInput::F32(values) = sensor else {
+                                unreachable!("four scalar F32 sensors");
+                            };
+                            values[0]
+                        })
+                        .sum();
+                    (
+                        ModalLqgInput {
+                            residual,
+                            applied_command: &[0.],
+                            measurement_valid: sequence != 4,
+                        },
+                        [None; 3],
+                    )
+                })
+                .unwrap();
+
+            let (outcome, expected_command) = match sequence {
+                1 => (DeadlineOutcome::Measured, -5.),
+                2 if !predict => (DeadlineOutcome::Held, -5.),
+                2 => (DeadlineOutcome::Predicted, -2.5),
+                3 if !predict => (DeadlineOutcome::Measured, -6.25),
+                3 => (DeadlineOutcome::Measured, -5.),
+                4 if !predict => (DeadlineOutcome::Predicted, -3.125),
+                4 => (DeadlineOutcome::Predicted, -2.5),
+                _ => unreachable!(),
+            };
+            assert_eq!(decision.outcome, outcome);
+            assert_eq!(command, [expected_command]);
+            assert_eq!(decision.missing_ports, [false, false, false, sequence == 2]);
+            assert_eq!(
+                decision
+                    .metadata
+                    .and_then(SampleMetadata::acquisition_identity),
+                (outcome != DeadlineOutcome::Held).then_some(plan.identity)
+            );
+        }
+        assert_eq!(reductions, 3);
+    }
+}
+
+fn book_scalar(
+    owner: &mut ScheduledInputs<1>,
+    id: SampleAcquisitionIdentity,
+    now: u64,
+    values: Option<&[f32]>,
+) {
+    let plan = ScheduledExposure::shared(id, now, now + 2);
+    assert_eq!(
+        owner.schedule(now, plan).unwrap(),
+        ScheduleStatus::Scheduled
+    );
+    if let Some(values) = values {
+        assert_eq!(
+            owner
+                .push(
+                    now,
+                    id,
+                    0,
+                    AlgorithmInput::F32(values),
+                    sample(id, id.sequence())
+                )
+                .unwrap(),
+            ArrivalStatus::Accepted
+        );
+    }
+}
+
+fn bind_scalar(matched: MatchedInputs<'_, 1>) -> (ModalLqgInput<'_>, [Option<SampleMetadata>; 3]) {
+    let [AlgorithmInput::F32(residual)] = matched.inputs else {
+        unreachable!("scalar F32 inputs");
+    };
+    (
+        ModalLqgInput {
+            residual,
+            applied_command: &[2.],
+            measurement_valid: true,
+        },
+        [matched.metadata[0], None, None],
+    )
+}
+
+#[test]
+fn generic_lqg_resets_on_a_held_or_malformed_first_decision_of_a_new_generation() {
+    let format = f32_format();
+    for held in [true, false] {
+        let mut owner = ScheduledInputs::new([&format], 1).unwrap();
+        let mut controller =
+            ModalLqgDeadline::new(calibrated_controller(), DeadlinePolicy::HoldLast).unwrap();
+        let mut command = [0.];
+        book_scalar(&mut owner, identity(1, 0, 10), 0, Some(&[10.]));
+        controller
+            .process(owner.poll(0).unwrap().unwrap(), &mut command, bind_scalar)
+            .unwrap();
+        assert_eq!(command, [8.]);
+
+        let restarted = identity(1, 1, 0);
+        if held {
+            book_scalar(&mut owner, restarted, 4, None);
+            let held = controller
+                .process(owner.poll(6).unwrap().unwrap(), &mut command, |_| {
+                    unreachable!("expired binding")
+                })
+                .unwrap();
+            assert_eq!(held.outcome, DeadlineOutcome::Held);
+            assert_eq!(held.metadata, None);
+        } else {
+            book_scalar(&mut owner, restarted, 4, Some(&[10.]));
+            assert!(matches!(
+                controller.process(owner.poll(4).unwrap().unwrap(), &mut [], bind_scalar),
+                Err(ScheduledModalLqgError::Input(ScheduledInputError::Port(_)))
+            ));
+        }
+        assert_eq!(controller.controller().workspace().state(), &[0.; 2]);
+        assert_eq!(command, [8.]);
+
+        book_scalar(&mut owner, identity(1, 1, 1), 7, Some(&[10.]));
+        let resumed = controller
+            .process(owner.poll(7).unwrap().unwrap(), &mut command, bind_scalar)
+            .unwrap();
+        assert_eq!(command, [8.]);
+        assert!(resumed.metadata.unwrap().is_discontinuous());
+    }
+}
+
+#[test]
+fn calibrated_reduction_failure_consumes_the_decision_without_a_controller_step() {
+    let format = f32_format();
+    let mut owner = ScheduledInputs::new([&format], 1).unwrap();
+    let mut controller =
+        ModalLqgDeadline::new(calibrated_controller(), DeadlinePolicy::PredictOnly).unwrap();
+    let mut command = [0.];
+    book_scalar(&mut owner, identity(1, 0, 10), 0, Some(&[10.]));
+    controller
+        .process(owner.poll(0).unwrap().unwrap(), &mut command, bind_scalar)
+        .unwrap();
+    let rejected = identity(1, 0, 11);
+    book_scalar(&mut owner, rejected, 3, Some(&[99.]));
+    let refusal = controller.try_process(owner.poll(3).unwrap().unwrap(), &mut command, |_| {
+        Err("calibration rejected this input")
+    });
+    assert!(
+        matches!(refusal, Err(ModalLqgDeadlineError::Reduction { identity, error: "calibration rejected this input" }) if identity == rejected)
+    );
+    assert_eq!(command, [8.]);
+    assert_eq!(controller.controller().workspace().state(), &[8., 0.]);
+    assert!(owner.poll(5).unwrap().is_none());
+    book_scalar(&mut owner, identity(1, 0, 12), 6, Some(&[10.]));
+    controller
+        .process(owner.poll(6).unwrap().unwrap(), &mut command, bind_scalar)
+        .unwrap();
+    assert_eq!(command, [12.]);
 }

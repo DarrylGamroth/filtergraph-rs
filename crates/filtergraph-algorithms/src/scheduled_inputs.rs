@@ -11,8 +11,8 @@ use core::fmt;
 
 mod modal_lqg;
 pub use modal_lqg::{
-    DeadlineOutcome, DeadlinePolicy, ScheduledModalLqg, ScheduledModalLqgDecision,
-    ScheduledModalLqgError,
+    DeadlineOutcome, DeadlinePolicy, ModalLqgDeadline, ModalLqgDeadlineError, ScheduledModalLqg,
+    ScheduledModalLqgDecision, ScheduledModalLqgError,
 };
 
 /// The expected contributors and timing of one logical exposure.

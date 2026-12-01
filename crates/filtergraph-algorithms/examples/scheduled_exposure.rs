@@ -1,85 +1,91 @@
-//! Drive a scheduled exposure owner from synthetic arrival and timer events.
+//! Drive one modal LQG controller from four scheduled sensor streams.
 
 use filtergraph_algorithms::{
-    AlgorithmFormat, AlgorithmInput, ArrivalStatus, DeadlineOutcome, DeadlinePolicy, ModalLqgF32,
-    ModalLqgF32Configuration, SampleAcquisitionIdentity, SampleMetadata, ScheduleStatus,
-    ScheduledExposure, ScheduledInputs, ScheduledModalLqg, ScheduledOutcome,
+    AlgorithmFormat, AlgorithmInput, ArrivalStatus, DeadlinePolicy, ModalLqgDeadline, ModalLqgF32,
+    ModalLqgF32Configuration, ModalLqgInput, SampleAcquisitionIdentity, SampleMetadata,
+    ScheduleStatus, ScheduledExposure, ScheduledInputs,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let format = AlgorithmFormat::packed::<f32>(&[1], "example/scheduled-f32/1")?;
-    let logical = SampleAcquisitionIdentity::new([1; 16], 0, 1)?;
-    let sources =
-        [2, 3, 4, 5].map(|domain| SampleAcquisitionIdentity::new([domain; 16], 0, 100).unwrap());
-    let plan = ScheduledExposure {
-        identity: logical,
-        contributors: sources,
-        close_ns: 10_000,
-        deadline_ns: 18_000,
-    };
-    let mut owner = ScheduledInputs::new([&format; 4], 2)?;
-    assert_eq!(owner.schedule(0, plan)?, ScheduleStatus::Scheduled);
-    for (port, physical) in sources.into_iter().enumerate() {
-        let values = [port as f32 + 1.0];
-        let metadata =
-            SampleMetadata::new(port as u64, 0).with_acquisition_identity(Some(physical));
-        assert_eq!(
-            owner.push(
-                11_000,
-                logical,
-                port,
-                AlgorithmInput::F32(&values),
-                metadata
-            )?,
-            ArrivalStatus::Accepted
-        );
-    }
-    let decision = owner.poll(11_000)?.expect("all four inputs arrived");
-    if let ScheduledOutcome::Measured(matched) = decision.outcome {
-        let sum = matched
-            .inputs
-            .iter()
-            .map(|input| {
-                let AlgorithmInput::F32(values) = input else {
-                    unreachable!("all formats prepared as F32");
-                };
-                values[0]
-            })
-            .sum::<f32>();
-        assert_eq!(sum, 10.0);
-        println!(
-            "Exposure {} used all four input ports, sum {sum}",
-            decision.exposure.identity.sequence()
-        );
-    }
-
     let policy = if std::env::args().any(|argument| argument == "--predict-only") {
         DeadlinePolicy::PredictOnly
     } else {
         DeadlinePolicy::default()
     };
+    let format = AlgorithmFormat::packed::<f32>(&[1], "example/sensor-scalar-f32/1")?;
+    let mut owner = ScheduledInputs::new([&format; 4], 2)?;
     let controller = ModalLqgF32::prepare(ModalLqgF32Configuration {
         mode_count: 1,
-        initial_coefficients: None,
+        initial_coefficients: Some(vec![0.5, 0., 0., 0., 1., 0., 0.5, 0., -1., 0., 1.]),
     })?;
-    let mut deadline = ScheduledModalLqg::new(controller, 2, policy)?;
-    let plan = ScheduledExposure::shared(logical, 10_000, 18_000);
-    assert_eq!(deadline.schedule(0, plan)?, ScheduleStatus::Scheduled);
-    let mut command = [2.0];
-    let now_ns = deadline
-        .next_poll_ns()
-        .expect("timer wake for the silent exposure");
-    let decision = deadline
-        .poll(now_ns, &mut command)?
-        .expect("the exposure expired");
-    match decision.outcome {
-        DeadlineOutcome::Held => println!("Hold the existing command {}", command[0]),
-        DeadlineOutcome::Predicted => println!(
-            "Exposure {} produced prediction {}",
-            decision.exposure.identity.sequence(),
-            command[0]
-        ),
-        DeadlineOutcome::Measured => unreachable!("no inputs were delivered"),
+    let mut deadline = ModalLqgDeadline::new(controller, policy)?;
+    let mut residual = [0.];
+    let mut command = [0.];
+
+    for sequence in 1..=3 {
+        let logical = SampleAcquisitionIdentity::new([1; 16], 0, sequence)?;
+        let sources = core::array::from_fn(|port| {
+            let restarted = port == 2 && sequence == 3;
+            let generation = if restarted { 9 } else { port as u64 };
+            let physical = if restarted { 0 } else { 50 + sequence };
+            SampleAcquisitionIdentity::new([port as u8 + 2; 16], generation, physical).unwrap()
+        });
+        let start = sequence * 10_000;
+        let plan = ScheduledExposure {
+            identity: logical,
+            contributors: sources,
+            close_ns: start + 1_000,
+            deadline_ns: start + 3_000,
+        };
+        assert_eq!(owner.schedule(start, plan)?, ScheduleStatus::Scheduled);
+        for (port, physical) in sources.into_iter().enumerate() {
+            if sequence == 2 && port == 3 {
+                continue;
+            }
+            let values = [port as f32 + 1.];
+            let metadata =
+                SampleMetadata::new(sequence, 0).with_acquisition_identity(Some(physical));
+            assert_eq!(
+                owner.push(
+                    plan.close_ns,
+                    logical,
+                    port,
+                    AlgorithmInput::F32(&values),
+                    metadata
+                )?,
+                ArrivalStatus::Accepted
+            );
+        }
+
+        let now = owner.next_poll_ns().expect("next scheduled timer wake");
+        let decision = owner.poll(now)?.expect("the oldest exposure is due");
+        let residual = &mut residual;
+        let decision = deadline.process(decision, &mut command, move |matched| {
+            // The example's four scalar channels are already calibrated as
+            // additive contributions to one mode. The applied command is zero.
+            residual[0] = matched
+                .inputs
+                .iter()
+                .map(|input| {
+                    let AlgorithmInput::F32(values) = input else {
+                        unreachable!("scalar F32 port");
+                    };
+                    values[0]
+                })
+                .sum();
+            (
+                ModalLqgInput {
+                    residual,
+                    applied_command: &[0.],
+                    measurement_valid: true,
+                },
+                [None; 3],
+            )
+        })?;
+        println!(
+            "Exposure {sequence} {:?}, command {}",
+            decision.outcome, command[0]
+        );
     }
     Ok(())
 }
