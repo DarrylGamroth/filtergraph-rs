@@ -2358,6 +2358,12 @@ fn assert_synchronized_input_allocations() {
     let mut acquisition =
         SynchronizedInputs::with_match([&residual, &validity], SynchronizedInputMatch::Acquisition)
             .unwrap();
+    let mut buffered = SynchronizedInputs::with_buffer_depth(
+        [&residual, &validity],
+        SynchronizedInputMatch::Acquisition,
+        2,
+    )
+    .unwrap();
     let residual = AlgorithmInput::F32(&[2.0, 3.0]);
     let validity = AlgorithmInput::Bool8(&[true]);
 
@@ -2403,6 +2409,26 @@ fn assert_synchronized_input_allocations() {
                 assert!(pending.is_none());
                 assert_eq!(reset, generation > 0);
                 assert!(acquisition.push(1, validity, sensor).unwrap().is_some());
+
+                let metadata = [0, 1, 2].map(|sequence| {
+                    SampleMetadata::new(sequence, 0).with_acquisition_identity(Some(
+                        SampleAcquisitionIdentity::new([1; 16], generation, sequence).unwrap(),
+                    ))
+                });
+                for sample in metadata {
+                    assert!(buffered.push(0, residual, sample).unwrap().is_none());
+                }
+                let (first, count) = buffered
+                    .preview_batch(metadata.map(|sample| (1, sample)))
+                    .unwrap();
+                assert_eq!(
+                    (first, count),
+                    (Some([Some(metadata[1].with_discontinuity(true)); 2]), 2)
+                );
+                assert!(buffered.push(1, validity, metadata[0]).unwrap().is_none());
+                assert!(buffered.push(1, validity, metadata[1]).unwrap().is_some());
+                assert!(buffered.expire());
+                buffered.reset();
             }
         }),
         0

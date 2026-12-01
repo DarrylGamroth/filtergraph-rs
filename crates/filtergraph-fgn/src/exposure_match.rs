@@ -4,7 +4,7 @@ use core::ffi::CStr;
 
 use filtergraph_algorithms::{
     AlgorithmFormat, AlgorithmInput, MatchedInputs, SampleMetadata, SynchronizedInputMatch,
-    SynchronizedInputs,
+    SynchronizedInputs, SynchronizedInputsError,
 };
 use serde::Deserialize;
 
@@ -53,6 +53,7 @@ pub struct ExposureMatchConfiguration {
     rate: Option<(u32, u32)>,
     #[serde(rename = "match")]
     matching: Option<String>,
+    buffer_depth: Option<usize>,
 }
 
 /// FGN deployment of an exposure matcher for residuals, applied commands, and validity.
@@ -117,8 +118,15 @@ impl PluginDeclaration for ExposureMatchF32 {
             Some("acquisition") => SynchronizedInputMatch::Acquisition,
             Some(_) => return Err(abi::EINVAL),
         };
-        let workspace =
-            SynchronizedInputs::with_match(plan.each_ref(), matching).map_err(|_| abi::EINVAL)?;
+        let workspace = SynchronizedInputs::with_buffer_depth(
+            plan.each_ref(),
+            matching,
+            config.buffer_depth.unwrap_or(1),
+        )
+        .map_err(|error| match error {
+            SynchronizedInputsError::BufferCapacity => abi::ENOMEM,
+            _ => abi::EINVAL,
+        })?;
         Ok(PreparedInstance::new(plan, workspace, formats))
     }
 
@@ -155,15 +163,18 @@ impl PluginDeclaration for ExposureMatchF32 {
             })
         });
 
-        let published = workspace
-            .preview(
+        let (published, completions) = workspace
+            .preview_batch(
                 arrivals
                     .iter()
                     .flatten()
                     .map(|&(port, _, sample)| (port, sample)),
             )
-            .map_err(|_| abi::EINVAL)?
-            .unwrap_or([None; N_INPUTS]);
+            .map_err(|_| abi::EINVAL)?;
+        if completions > 1 {
+            return Err(abi::EINVAL);
+        }
+        let published = published.unwrap_or([None; N_INPUTS]);
         for (port, buffer) in outputs.buffers.iter().enumerate() {
             match port {
                 0 | 1 => validate_output::<f32>(buffer, plan[port].elements(), published[port]),
@@ -172,8 +183,8 @@ impl PluginDeclaration for ExposureMatchF32 {
             }?;
         }
 
-        // With at most one arrival per port, completing a window leaves fewer
-        // than three unused arrivals. They can only begin the next window.
+        // Any input missing from an older viable window is also absent from
+        // newer windows. Each callback has at most one buffer on that port.
         for (port, values, sample) in arrivals.into_iter().flatten() {
             if let Some(matched) = workspace
                 .push(port, values, sample)

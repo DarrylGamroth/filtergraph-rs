@@ -293,7 +293,7 @@ static void test_acquisition_exposure_match(const char *plugin)
 	/* Matcher outputs are internal. The controller must receive acquisition
 	 * identity across the links even when only its command is exposed. */
 	struct spa_fgn_graph *graph = new_exposure_controller(plugin,
-			"0.5 0 0 0 0 0 1 0 1 0 1", "\"lqg:command\"", "match = acquisition",
+			"0.5 0 0 0 0 0 1 0 1 0 1", "\"lqg:command\"", "match = acquisition buffer_depth = 2",
 			"reset_on_acquisition_generation = residual");
 	float residual = 10.0f, applied = 2.0f, command = 71.0f;
 	uint8_t valid = 1;
@@ -403,6 +403,34 @@ static void test_acquisition_exposure_match(const char *plugin)
 		identities[port].sequence = 4;
 	assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 1) == 0);
 	assert(command_out.chunk.size == sizeof(command) && command == 12.0f);
+
+	/* Two residuals can lead the other ports. A single callback supplies the
+	 * oldest one's missing contributors and begins another later exposure. */
+	inputs[1] = inputs[2] = NULL;
+	for (uint64_t sequence = 5; sequence <= 6; sequence++) {
+		identities[0].sequence = sequence;
+		residual_in.header.seq = 400 + sequence;
+		residual = 10.0f * (sequence - 4);
+		assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 1) == 0);
+		assert(command_out.chunk.size == 0 && command == 12.0f);
+	}
+	identities[0].sequence = 7;
+	residual_in.header.seq = 407;
+	residual = 30.0f;
+	identities[1].sequence = identities[2].sequence = 5;
+	inputs[1] = &applied_in.buffer;
+	inputs[2] = &valid_in.buffer;
+	assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 1) == 0);
+	assert(command_out.chunk.size == sizeof(command) && command == 14.0f);
+	assert(command_out.header.seq == 405 && identities[3].sequence == 5);
+	inputs[0] = NULL;
+	for (uint64_t sequence = 6; sequence <= 7; sequence++) {
+		identities[1].sequence = identities[2].sequence = sequence;
+		assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 1) == 0);
+		assert(command_out.chunk.size == sizeof(command));
+		assert(command == (sequence == 6 ? 25.0f : 40.5f));
+		assert(command_out.header.seq == 400 + sequence && identities[3].sequence == sequence);
+	}
 	assert(spa_fgn_graph_deactivate(graph) == 0);
 	spa_fgn_graph_free(graph);
 }
