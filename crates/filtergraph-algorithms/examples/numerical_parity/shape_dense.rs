@@ -121,6 +121,7 @@ pub(super) fn run(source: &str, results: &mut Vec<Record>) -> Result<(), Box<dyn
         );
     }
     let mut d = D::prepare(DenseVectorReconstructorF32Configuration {
+        coefficient_storage: "fp32".into(),
         input_count: f.dense_input.len(),
         output_count: 2,
         initial_reconstructor: None,

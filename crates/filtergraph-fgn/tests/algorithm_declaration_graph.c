@@ -1345,6 +1345,7 @@ int main(int argc, char *argv[])
 	test_acquisition_chopped_declaration(argv[1]);
 	test_vector_arithmetic(argv[1]);
 	test_shape_dense_ml_declarations(argv[1]);
+	test_dense_fp16_declaration(argv[1]);
 	test_shack_streaming_declarations(argv[1]);
 	test_pupil_signal_declarations(argv[1]);
 	test_scc_processing_declarations(argv[1]);

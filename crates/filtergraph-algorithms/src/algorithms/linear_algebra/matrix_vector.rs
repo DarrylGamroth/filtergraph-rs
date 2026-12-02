@@ -16,6 +16,8 @@ pub enum PreparedGemvError {
     ExtentOverflow,
     /// The matrix does not contain `rows * columns` coefficients.
     MatrixExtent,
+    /// The requested coefficient storage is unsupported.
+    InvalidCoefficientStorage,
     /// A matrix coefficient is not finite.
     NonFiniteMatrix,
 }
@@ -26,6 +28,9 @@ impl fmt::Display for PreparedGemvError {
             Self::EmptyDimension => formatter.write_str("matrix dimensions must be nonzero"),
             Self::ExtentOverflow => formatter.write_str("matrix extent overflow"),
             Self::MatrixExtent => formatter.write_str("matrix extent is invalid"),
+            Self::InvalidCoefficientStorage => {
+                formatter.write_str("coefficient storage must be fp32 or fp16")
+            }
             Self::NonFiniteMatrix => formatter.write_str("matrix coefficients must be finite"),
         }
     }
@@ -149,21 +154,35 @@ where
         input: &[T],
         multiply: impl FnOnce(&mut [T], &[T]),
     ) -> Result<(), GemvError> {
-        if input.len() != self.columns {
-            return Err(GemvError::InputExtent);
-        }
-        if output.len() != self.rows {
-            return Err(GemvError::OutputExtent);
-        }
-        if input.iter().any(|value| !value.is_finite()) {
-            return Err(GemvError::NonFiniteInput);
-        }
+        validate_vectors(self.rows, self.columns, output, input)?;
         multiply(output, input);
-        if output.iter().any(|value| !value.is_finite()) {
-            return Err(GemvError::NonFiniteOutput);
-        }
-        Ok(())
+        validate_result(output)
     }
+}
+
+pub(super) fn validate_vectors<T: MatrixElement>(
+    rows: usize,
+    columns: usize,
+    output: &[T],
+    input: &[T],
+) -> Result<(), GemvError> {
+    if input.len() != columns {
+        return Err(GemvError::InputExtent);
+    }
+    if output.len() != rows {
+        return Err(GemvError::OutputExtent);
+    }
+    if input.iter().any(|value| !value.is_finite()) {
+        return Err(GemvError::NonFiniteInput);
+    }
+    Ok(())
+}
+
+pub(super) fn validate_result<T: MatrixElement>(output: &[T]) -> Result<(), GemvError> {
+    if output.iter().any(|value| !value.is_finite()) {
+        return Err(GemvError::NonFiniteOutput);
+    }
+    Ok(())
 }
 
 #[cfg(feature = "blas")]
@@ -174,7 +193,7 @@ struct PupilRows {
 }
 
 #[cfg(feature = "blas")]
-fn max_abs_row_sum(matrix: &[f32], columns: usize) -> f64 {
+pub(super) fn max_abs_row_sum(matrix: &[f32], columns: usize) -> f64 {
     matrix
         .chunks_exact(columns)
         .map(|row| row.iter().map(|value| f64::from(value.abs())).sum::<f64>())

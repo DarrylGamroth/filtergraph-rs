@@ -1,6 +1,89 @@
 //! Explicitly ordered dense reconstruction with caller-supplied scientific schemas.
-use crate::{GemvError, PreparedGemv, PreparedGemvError};
+use super::matrix_vector::{validate_result, validate_vectors};
+use crate::{AlgorithmOperationPlan, GemvError, PreparedGemv, PreparedGemvError};
 use alloc::{string::String, sync::Arc, vec, vec::Vec};
+
+#[cfg(feature = "blas")]
+mod active_rows;
+mod scaled_half;
+use scaled_half::ScaledHalf;
+
+/// A prepared projection with FP32 input, output and accumulation.
+#[derive(Clone, Debug)]
+pub struct DenseVectorReconstructorPlan {
+    rows: usize,
+    columns: usize,
+    coefficients: Coefficients,
+}
+
+#[derive(Clone, Debug)]
+enum Coefficients {
+    F32 {
+        dense: PreparedGemv<f32>,
+        #[cfg(feature = "blas")]
+        active: Option<active_rows::ActiveRows>,
+    },
+    ScaledHalf(ScaledHalf),
+}
+
+impl DenseVectorReconstructorPlan {
+    fn new(
+        rows: usize,
+        columns: usize,
+        storage: &str,
+        matrix: impl AsRef<[f32]> + Into<Arc<[f32]>>,
+    ) -> Result<Self, PreparedGemvError> {
+        let coefficients = match storage {
+            "fp32" => {
+                let dense = PreparedGemv::new(rows, columns, matrix.into())?;
+                Coefficients::F32 {
+                    #[cfg(feature = "blas")]
+                    active: active_rows::ActiveRows::prepare(&dense),
+                    dense,
+                }
+            }
+            "fp16" => {
+                if rows.checked_mul(columns) != Some(matrix.as_ref().len()) {
+                    return Err(PreparedGemvError::MatrixExtent);
+                }
+                Coefficients::ScaledHalf(ScaledHalf::new(rows, columns, matrix.as_ref())?)
+            }
+            _ => return Err(PreparedGemvError::InvalidCoefficientStorage),
+        };
+        Ok(Self {
+            rows,
+            columns,
+            coefficients,
+        })
+    }
+
+    fn replace(&self, values: &[f32]) -> Result<Self, PreparedGemvError> {
+        let storage = match self.coefficients {
+            Coefficients::F32 { .. } => "fp32",
+            Coefficients::ScaledHalf(_) => "fp16",
+        };
+        Self::new(self.rows, self.columns, storage, values)
+    }
+
+    /// Number of output coordinates.
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+    /// Number of ordered input samples.
+    pub fn columns(&self) -> usize {
+        self.columns
+    }
+}
+
+impl<'a> From<&'a DenseVectorReconstructorPlan> for AlgorithmOperationPlan<'a> {
+    fn from(plan: &'a DenseVectorReconstructorPlan) -> Self {
+        match &plan.coefficients {
+            Coefficients::F32 { dense, .. } => Self::DenseF32(dense),
+            Coefficients::ScaledHalf(_) => Self::StoredDenseF32,
+        }
+    }
+}
+
 /// Execution scratch for a prepared Float32 dense reconstructor.
 pub struct DenseVectorReconstructorWorkspace {
     #[cfg(feature = "blas")]
@@ -8,26 +91,56 @@ pub struct DenseVectorReconstructorWorkspace {
 }
 
 impl DenseVectorReconstructorWorkspace {
-    fn new(_plan: &PreparedGemv<f32>) -> Self {
+    fn new(_plan: &DenseVectorReconstructorPlan) -> Self {
         Self {
             #[cfg(feature = "blas")]
-            wide: filtergraph_blas::SgemvWorkspace::for_wide_matrix(_plan.rows(), _plan.columns()),
+            wide: match _plan.coefficients {
+                Coefficients::F32 { .. } => {
+                    filtergraph_blas::SgemvWorkspace::for_wide_matrix(_plan.rows, _plan.columns)
+                }
+                Coefficients::ScaledHalf(_) => None,
+            },
         }
+    }
+
+    fn product(&mut self, matrix: &[f32], input: &[f32], output: &mut [f32]) {
+        #[cfg(feature = "blas")]
+        if let Some(wide) = &mut self.wide {
+            wide.multiply_rows(matrix, input, output);
+            return;
+        }
+        super::multiply_row_major(matrix, output.len(), input.len(), input, output);
     }
 
     fn multiply(
         &mut self,
-        plan: &PreparedGemv<f32>,
+        plan: &DenseVectorReconstructorPlan,
         output: &mut [f32],
         input: &[f32],
     ) -> Result<(), GemvError> {
-        #[cfg(feature = "blas")]
-        if let Some(workspace) = &mut self.wide {
-            return plan.multiply_with(output, input, |output, input| {
-                workspace.multiply(plan.matrix(), input, output);
-            });
+        match &plan.coefficients {
+            Coefficients::F32 {
+                dense,
+                #[cfg(feature = "blas")]
+                active,
+            } => {
+                #[cfg(feature = "blas")]
+                if let Some(rows) = active
+                    && input.len() == plan.columns
+                    && output.len() == plan.rows
+                    && rows.accepts(input)
+                {
+                    rows.multiply(self, dense, output, input);
+                    return validate_result(output);
+                }
+                dense.multiply_with(output, input, |out, x| self.product(dense.matrix(), x, out))
+            }
+            Coefficients::ScaledHalf(matrix) => {
+                validate_vectors(plan.rows, plan.columns, output, input)?;
+                matrix.multiply(output, input);
+                validate_result(output)
+            }
         }
-        plan.multiply(output, input)
     }
 }
 
@@ -42,19 +155,20 @@ crate::filtergraph_algorithm! {
             input_schema:String=GraphRebuild;
             output_schema:String=GraphRebuild;
             reconstructor_schema:String=GraphRebuild;
+            coefficient_storage:String=GraphRebuild, default=String::from("fp32");
         }
-        plan=PreparedGemv<f32>;operation=DenseF32;workspace=DenseVectorReconstructorWorkspace;properties=none;
+        plan=DenseVectorReconstructorPlan;operation=DenseF32;workspace=DenseVectorReconstructorWorkspace;properties=none;
         dimensions|plan,_workspace|{inputs_count=plan.columns();outputs_count=plan.rows();}
         inputs{ordered_input:f32[inputs_count]="ordered-input",schema=configuration.input_schema.as_str(), optional_sample_metadata = ["chopped_image_kind", "trigger_state", "acquisition_identity", "exposure_duration_nanoseconds"];}
         outputs{output:f32[outputs_count]="output",schema=configuration.output_schema.as_str(),metadata_from="ordered-input";}
-        parameters{reconstructor:f32[outputs_count,inputs_count]="reconstructor",schema=configuration.reconstructor_schema.as_str(),replace|plan,values|{PreparedGemv::new(plan.rows(),plan.columns(),Arc::from(values))};}
+        parameters{reconstructor:f32[outputs_count,inputs_count]="reconstructor",schema=configuration.reconstructor_schema.as_str(),replace|plan,values|{plan.replace(values)};}
         parameter_error=PreparedGemvError;
         prepare|configuration|{
             let rows=configuration.output_count;let columns=configuration.input_count;
             if rows==0||columns==0{return Err(PreparedGemvError::EmptyDimension);}
             let count=rows.checked_mul(columns).filter(|&n|n<=u32::MAX as usize/core::mem::size_of::<f32>()).ok_or(PreparedGemvError::ExtentOverflow)?;
             let matrix=configuration.initial_reconstructor.unwrap_or_else(||vec![0.0;count]);
-            let plan = PreparedGemv::new(rows, columns, Arc::from(matrix))?;
+            let plan = DenseVectorReconstructorPlan::new(rows, columns, &configuration.coefficient_storage, matrix)?;
             let workspace = DenseVectorReconstructorWorkspace::new(&plan);
             Ok((plan, workspace))
         }

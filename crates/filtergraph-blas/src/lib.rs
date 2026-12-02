@@ -112,17 +112,24 @@ impl SgemvWorkspace {
 
     /// Overwrite the output with the prepared shape's matrix-vector product.
     pub fn multiply(&mut self, matrix: &[f32], input: &[f32], output: &mut [f32]) {
-        let (rows, columns) = (self.rows as usize, self.columns as usize);
+        assert_eq!(output.len(), self.rows as usize);
+        self.multiply_rows(matrix, input, output);
+    }
+
+    /// Multiply a row block with the prepared column count using the same scratch.
+    pub fn multiply_rows(&mut self, matrix: &[f32], input: &[f32], output: &mut [f32]) {
+        let rows = output.len();
+        let columns = self.columns as usize;
+        assert!((1..=self.rows as usize).contains(&rows));
         assert_eq!(matrix.len(), rows * columns);
         assert_eq!(input.len(), columns);
-        assert_eq!(output.len(), rows);
         output.fill(0.0);
         // SAFETY: shape and LP64 extents were checked at construction, lengths
         // match, and the kernel borrows disjoint slices and aligned private
         // scratch for this synchronous call. It reads matrix and input only.
         unsafe {
             filtergraph_sgemv_with_workspace(
-                self.rows,
+                rows as c_int,
                 self.columns,
                 matrix.as_ptr(),
                 input.as_ptr(),

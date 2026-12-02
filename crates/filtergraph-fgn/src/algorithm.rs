@@ -1548,7 +1548,12 @@ where
             // Mixing its reduction order with host row kernels would violate
             // worker-count invariance and bypass the selected backend.
             (AlgorithmOperation::DenseF32, Some(executor))
-                if !cfg!(feature = "blas") && executor.run_dense_f32.is_some() =>
+                if !cfg!(feature = "blas")
+                    && executor.run_dense_f32.is_some()
+                    && matches!(
+                        D::operation_plan(self.plans.active_plan()),
+                        AlgorithmOperationPlan::DenseF32(_)
+                    ) =>
             {
                 invoke_dense_f32::<D>(
                     executor,
@@ -1705,7 +1710,7 @@ where
             (AlgorithmOperation::General, AlgorithmOperationPlan::General)
                 | (
                     AlgorithmOperation::DenseF32,
-                    AlgorithmOperationPlan::DenseF32(_)
+                    AlgorithmOperationPlan::DenseF32(_) | AlgorithmOperationPlan::StoredDenseF32
                 )
                 | (
                     AlgorithmOperation::ShackHartmannImageF32,
