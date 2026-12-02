@@ -6,7 +6,9 @@ use alloc::{string::String, sync::Arc, vec, vec::Vec};
 #[cfg(feature = "blas")]
 mod active_rows;
 mod scaled_half;
+mod structured;
 use scaled_half::ScaledHalf;
+use structured::Structured;
 
 /// A prepared projection with FP32 input, output and accumulation.
 #[derive(Clone, Debug)]
@@ -20,9 +22,11 @@ pub struct DenseVectorReconstructorPlan {
 enum Coefficients {
     F32 {
         dense: PreparedGemv<f32>,
+        detect_structure: bool,
         #[cfg(feature = "blas")]
         active: Option<active_rows::ActiveRows>,
     },
+    Structured(Structured),
     ScaledHalf(ScaledHalf),
 }
 
@@ -34,12 +38,20 @@ impl DenseVectorReconstructorPlan {
         matrix: impl AsRef<[f32]> + Into<Arc<[f32]>>,
     ) -> Result<Self, PreparedGemvError> {
         let coefficients = match storage {
-            "fp32" => {
-                let dense = PreparedGemv::new(rows, columns, matrix.into())?;
-                Coefficients::F32 {
-                    #[cfg(feature = "blas")]
-                    active: active_rows::ActiveRows::prepare(&dense),
-                    dense,
+            "fp32" | "structured-fp32" => {
+                let detect_structure = storage == "structured-fp32";
+                if detect_structure
+                    && let Some(prepared) = Structured::prepare(rows, columns, matrix.as_ref())
+                {
+                    Coefficients::Structured(prepared)
+                } else {
+                    let dense = PreparedGemv::new(rows, columns, matrix.into())?;
+                    Coefficients::F32 {
+                        #[cfg(feature = "blas")]
+                        active: active_rows::ActiveRows::prepare(&dense),
+                        dense,
+                        detect_structure,
+                    }
                 }
             }
             "fp16" => {
@@ -59,6 +71,11 @@ impl DenseVectorReconstructorPlan {
 
     fn replace(&self, values: &[f32]) -> Result<Self, PreparedGemvError> {
         let storage = match self.coefficients {
+            Coefficients::F32 {
+                detect_structure: true,
+                ..
+            }
+            | Coefficients::Structured(_) => "structured-fp32",
             Coefficients::F32 { .. } => "fp32",
             Coefficients::ScaledHalf(_) => "fp16",
         };
@@ -79,7 +96,7 @@ impl<'a> From<&'a DenseVectorReconstructorPlan> for AlgorithmOperationPlan<'a> {
     fn from(plan: &'a DenseVectorReconstructorPlan) -> Self {
         match &plan.coefficients {
             Coefficients::F32 { dense, .. } => Self::DenseF32(dense),
-            Coefficients::ScaledHalf(_) => Self::StoredDenseF32,
+            Coefficients::Structured(_) | Coefficients::ScaledHalf(_) => Self::StoredDenseF32,
         }
     }
 }
@@ -95,7 +112,8 @@ impl DenseVectorReconstructorWorkspace {
         Self {
             #[cfg(feature = "blas")]
             wide: match _plan.coefficients {
-                Coefficients::F32 { .. } => {
+                Coefficients::F32 { .. } | Coefficients::Structured(_) => {
+                    // A subsequent parameter may require dense scratch.
                     filtergraph_blas::SgemvWorkspace::for_wide_matrix(_plan.rows, _plan.columns)
                 }
                 Coefficients::ScaledHalf(_) => None,
@@ -123,6 +141,7 @@ impl DenseVectorReconstructorWorkspace {
                 dense,
                 #[cfg(feature = "blas")]
                 active,
+                ..
             } => {
                 #[cfg(feature = "blas")]
                 if let Some(rows) = active
@@ -134,6 +153,11 @@ impl DenseVectorReconstructorWorkspace {
                     return validate_result(output);
                 }
                 dense.multiply_with(output, input, |out, x| self.product(dense.matrix(), x, out))
+            }
+            Coefficients::Structured(matrix) => {
+                validate_vectors(plan.rows, plan.columns, output, input)?;
+                matrix.multiply(output, input);
+                validate_result(output)
             }
             Coefficients::ScaledHalf(matrix) => {
                 validate_vectors(plan.rows, plan.columns, output, input)?;
