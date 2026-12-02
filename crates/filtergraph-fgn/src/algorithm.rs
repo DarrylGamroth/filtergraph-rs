@@ -22,8 +22,9 @@ use std::ffi::CString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::{
-    Bool8, FixedPlan, InputBuffers, NdarrayFormat, OutputBuffers, ParameterRuntime, PlanStore,
-    PluginInstance, PropertyParameterRuntime, PropertyRuntime, abi,
+    Bool8, FgnProperties, FixedPlan, InputBuffers, NdarrayFormat, OutputBuffers, ParameterRuntime,
+    PlanStore, PluginInstance, PropertyParameterRuntime, PropertyRuntime, abi,
+    priming::{PRIMED_ID, Priming, primed_info},
 };
 
 /// Generated declarations use fixed stack storage for typed borrowed views.
@@ -251,7 +252,9 @@ fn port_rate(
     Ok(Some((numerator, denominator)))
 }
 
-fn decode_configuration<C>(config: &CStr) -> Result<(C, DeploymentFormat, Option<String>), i32>
+fn decode_configuration<C>(
+    config: &CStr,
+) -> Result<(C, DeploymentFormat, Option<String>, Option<String>), i32>
 where
     C: DeserializeOwned,
 {
@@ -269,6 +272,11 @@ where
         .map(serde_json::from_value::<String>)
         .transpose()
         .map_err(|_| abi::EINVAL)?;
+    let prime_on_input = object
+        .remove("prime_on_input")
+        .map(serde_json::from_value::<String>)
+        .transpose()
+        .map_err(|_| abi::EINVAL)?;
     if object.remove("profiles").is_some() {
         return Err(abi::EINVAL);
     }
@@ -277,6 +285,7 @@ where
         configuration,
         DeploymentFormat { rate },
         reset_on_acquisition_generation,
+        prime_on_input,
     ))
 }
 
@@ -1498,6 +1507,7 @@ where
     fgn_formats: Box<[NdarrayFormat]>,
     required_sample_metadata: Box<[u8]>,
     acquisition_reset: Option<AcquisitionReset>,
+    priming: Option<Priming>,
     declaration: PhantomData<D>,
 }
 
@@ -1528,7 +1538,11 @@ where
     ) -> Result<(), i32> {
         // SAFETY: FGN serializes the data-loop call and reset for this instance.
         let workspace = unsafe { &mut *self.workspace.get() };
-        if self.plans.adopt() {
+        let adopted = self.plans.adopt();
+        if let Some(priming) = &self.priming {
+            priming.check_initial_plan(&self.plans)?;
+        }
+        if adopted {
             D::plan_adopted(self.plans.active_plan(), workspace);
         }
         let mut required_input_index = 0;
@@ -1616,6 +1630,9 @@ where
             }) {
                 return Err(abi::EINVAL);
             }
+            if let Some(priming) = &self.priming {
+                priming.clear();
+            }
             return Ok(());
         }
 
@@ -1637,7 +1654,92 @@ where
             finish_output(outputs, output_index, format)?;
             output_index += 1;
         }
+        if let Some(priming) = &self.priming {
+            priming.observe(&inputs, &self.plans);
+        }
         Ok(())
+    }
+}
+
+impl<D> FgnProperties for AlgorithmInstance<D>
+where
+    D: AlgorithmDeclaration + Send + Sync,
+    D::Plan: Send + Sync,
+    D::Workspace: Send,
+    D::ScalarProperties: FgnDeclarationProperties<D::Plan, D::Parameters>,
+{
+    fn property_info(&self, index: usize) -> Option<abi::PropertyInfo> {
+        if let Some(info) = self.plans.property_info(index) {
+            Some(info)
+        } else {
+            self.priming
+                .as_ref()
+                .map(|_| primed_info())
+                .filter(|_| index > 0 && self.plans.property_info(index - 1).is_some())
+        }
+    }
+
+    fn property(&self, id: u32) -> Result<abi::Value, i32> {
+        if let Some(priming) = self.priming.as_ref().filter(|_| id == PRIMED_ID) {
+            return Ok(priming.property());
+        }
+        self.plans.property(id)
+    }
+
+    fn revision(&self) -> u64 {
+        let priming_revision = self.priming.as_ref().map_or(0, Priming::revision);
+        self.plans.revision().wrapping_add(priming_revision)
+    }
+
+    unsafe fn prepare(
+        &self,
+        assignments: *const abi::Property,
+        count: u32,
+        result: *mut *mut c_void,
+    ) -> i32 {
+        let initial_open = if let Some(priming) = &self.priming
+            && count != 0
+            && !assignments.is_null()
+        {
+            // SAFETY: the caller lends exactly count initialized property assignments.
+            let properties = unsafe { core::slice::from_raw_parts(assignments, count as usize) };
+            match priming.prepare_initial_open(properties) {
+                Ok(true) => Some(priming),
+                Ok(false) => None,
+                Err(error) => {
+                    if !result.is_null() {
+                        // SAFETY: the caller lends writable storage for the token.
+                        unsafe { *result = ptr::null_mut() };
+                    }
+                    return -error;
+                }
+            }
+        } else {
+            None
+        };
+        // SAFETY: the caller lends the complete property transaction and result pointer.
+        let status = unsafe { self.plans.prepare(assignments, count, result) };
+        if status == 0
+            && let Some(priming) = initial_open
+        {
+            priming.open_prepared();
+        }
+        status
+    }
+
+    unsafe fn commit(&self, prepared: *mut c_void) {
+        // SAFETY: the caller supplies the token returned by this plan owner exactly once.
+        unsafe { self.plans.commit(prepared) }
+    }
+
+    unsafe fn discard(&self, prepared: *mut c_void) {
+        // SAFETY: the caller supplies the unpublished token from this plan owner exactly once.
+        unsafe { self.plans.discard(prepared) };
+        if let Some(priming) = &self.priming
+            && !prepared.is_null()
+        {
+            priming.discard_initial_open();
+        }
     }
 }
 
@@ -1649,7 +1751,7 @@ where
     D::Workspace: Send,
     D::ScalarProperties: FgnDeclarationProperties<D::Plan, D::Parameters>,
 {
-    type Properties = DeclarationPlans<D>;
+    type Properties = Self;
 
     // Dynamic declaration descriptors supply the actual name and port table.
     const NAME: &'static CStr = c"";
@@ -1672,7 +1774,7 @@ where
 
     fn instantiate(config: &CStr) -> Result<Self, i32> {
         validate_declaration::<D>()?;
-        let (configuration, deployment, reset_on_acquisition_generation) =
+        let (configuration, deployment, reset_on_acquisition_generation, prime_on_input) =
             decode_configuration(config)?;
         let prepared = D::prepare(configuration).map_err(|_| abi::EINVAL)?;
         let (plan, mut workspace, portable_formats) = prepared.into_parts();
@@ -1771,10 +1873,36 @@ where
             })
             .collect::<Result<Vec<u8>, i32>>()?
             .into_boxed_slice();
+        let plans = DeclarationPlans::<D>::from_plan(plan)?;
+        let priming = prime_on_input
+            .map(|name| {
+                let mut data_inputs = D::PORTS.iter().zip(&portable_formats).filter(|(port, _)| {
+                    port.direction() == PortDirection::Input && port.role() == PortRole::Data
+                });
+                let (port, format) = data_inputs.next().ok_or(abi::EINVAL)?;
+                if port.name() != name
+                    || data_inputs.next().is_some()
+                    || format.element_type() != ElementType::F32
+                    || format.schema()
+                        != filtergraph_algorithms::schemas::CONTROLLER_RESIDUAL_ERROR_V1
+                    || !["acquisition_identity", "exposure_duration_nanoseconds"]
+                        .iter()
+                        .all(|fact| port.optional_sample_metadata().contains(fact))
+                {
+                    return Err(abi::EINVAL);
+                }
+                Priming::new(
+                    input_index::<D>(&name).ok_or(abi::EINVAL)?,
+                    format.elements(),
+                    &plans,
+                )
+            })
+            .transpose()?;
         Ok(Self {
             required_sample_metadata,
             acquisition_reset,
-            plans: DeclarationPlans::<D>::from_plan(plan)?,
+            plans,
+            priming,
             workspace: UnsafeCell::new(workspace),
             portable_formats,
             fgn_formats: fgn_formats.into_boxed_slice(),
@@ -1805,7 +1933,7 @@ where
     }
 
     fn properties(&self) -> &Self::Properties {
-        &self.plans
+        self
     }
 
     fn process(
@@ -1825,10 +1953,33 @@ where
         self.process_impl(Some(executor), inputs, outputs)
     }
 
+    fn process_rejected(&self) {
+        if let Some(priming) = &self.priming {
+            priming.clear();
+        }
+    }
+
+    fn activate(&self) -> Result<(), i32> {
+        if let Some(priming) = &self.priming {
+            priming.activate(&self.plans)?;
+        }
+        Ok(())
+    }
+
     fn reset(&self) -> Result<(), i32> {
         // SAFETY: the lifecycle serializes reset outside processing.
         let workspace = unsafe { &mut *self.workspace.get() };
         D::reset(self.plans.active_plan(), workspace);
+        if let Some(priming) = &self.priming {
+            priming.clear();
+        }
+        Ok(())
+    }
+
+    fn deactivate(&self) -> Result<(), i32> {
+        if let Some(priming) = &self.priming {
+            priming.clear();
+        }
         Ok(())
     }
 

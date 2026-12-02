@@ -17,6 +17,7 @@ mod exposure_match;
 mod metadata;
 mod parameter;
 mod ports;
+mod priming;
 mod properties;
 mod property_parameter;
 mod publication;
@@ -663,6 +664,10 @@ pub unsafe trait PluginInstance: Send + Sync + Sized + 'static {
     ) -> Result<(), i32> {
         self.process(inputs, outputs)
     }
+
+    /// Withdraw observations after an ABI process call rejects a frame.
+    #[doc(hidden)]
+    fn process_rejected(&self) {}
 
     /// Activate the instance after graph admission.
     fn activate(&self) -> Result<(), i32> {
@@ -1330,7 +1335,7 @@ unsafe extern "C" fn process<I: PluginInstance>(
     outputs: *mut abi::Buffer,
     n_outputs: u32,
 ) -> i32 {
-    contained(|| {
+    let result = contained(|| {
         let Some(adapter) = (unsafe { adapter_instance::<I>(data) }) else {
             return -abi::EINVAL;
         };
@@ -1461,7 +1466,17 @@ unsafe extern "C" fn process<I: PluginInstance>(
             }
             Err(error) => negative_errno(error),
         }
-    })
+    });
+    if result < 0 {
+        contained(|| {
+            // SAFETY: the process callback owns this live instance until return.
+            if let Some(instance) = unsafe { instance::<I>(data) } {
+                instance.process_rejected();
+            }
+            0
+        });
+    }
+    result
 }
 
 unsafe fn typed_slice<T: NdarrayElement>(
