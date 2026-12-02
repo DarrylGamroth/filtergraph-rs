@@ -1317,6 +1317,7 @@ static void test_pdm_system_flat(const char *plugin)
 #include "pyramid_composite_declarations.h"
 #include "dm_failure_declarations.h"
 #include "streaming_metadata_declarations.h"
+#include "controller_priming.h"
 #include "multirate_declarations.h"
 
 int main(int argc, char *argv[])
@@ -1369,6 +1370,7 @@ int main(int argc, char *argv[])
 	test_frame_delay_and_vector_conditioning(argv[1]);
 	test_pdm_engineering_offset(argv[1]);
 	test_leaky_rejection_and_reset(argv[1]);
+	test_controller_priming(argv[1]);
 	test_modal_lqg(argv[1]);
 	test_pyramid_pupil_flux(argv[1]);
 	res = snprintf(config, sizeof(config),

@@ -2,7 +2,8 @@
 use core::ffi::{CStr, c_void};
 use filtergraph_algorithms::{
     AlgorithmConfiguration, AlgorithmDeclaration, AlgorithmInputs, AlgorithmOutputs, AlgorithmPort,
-    AlgorithmProcessResult, ChoppedImageDifferenceF32 as Chopped, PreparedAlgorithm,
+    AlgorithmProcessResult, ChoppedImageDifferenceF32 as Chopped, LeakyIntegratorF32,
+    PreparedAlgorithm,
 };
 use filtergraph_fgn::{AlgorithmDescriptor, abi};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -80,8 +81,8 @@ impl<'a> Instance<'a> {
             _executor: executor,
         })
     }
-    fn formats(&self) -> [*const abi::Format; 5] {
-        let mut formats = [core::ptr::null(); 5];
+    fn formats<const N: usize>(&self) -> [*const abi::Format; N] {
+        let mut formats = [core::ptr::null(); N];
         for (port, format) in formats.iter_mut().enumerate() {
             // SAFETY: this instance and each writable format pointer remain live.
             assert_eq!(
@@ -330,7 +331,7 @@ impl Frames {
         self.status.payload.fill(99);
     }
     fn process(&mut self, instance: &Instance<'_>) -> i32 {
-        let formats = instance.formats();
+        let formats = instance.formats::<5>();
         let inputs = [self.image.abi(formats[0]), self.valid.abi(formats[1])];
         let mut outputs = [
             self.difference.abi(formats[2]),
@@ -362,6 +363,93 @@ impl Frames {
             (0, 0, 0)
         );
     }
+}
+
+#[test]
+fn a_rejected_native_residual_withdraws_previous_priming() {
+    let owned = AlgorithmDescriptor::new::<LeakyIntegratorF32>().unwrap();
+    let descriptor = owned.as_abi();
+    let instance = Instance::new(
+        descriptor,
+        c"{\"extent\":2,\"initial_state\":0.0,\"prime_on_input\":\"input\",\
+          \"input_schema\":\"pipewireao/controller-residual-error-f32/1\",\
+          \"output_schema\":\"pipewireao/controller-command-f32/1\"}",
+    )
+    .unwrap();
+    let property_id = |name: &CStr| {
+        for index in 0.. {
+            let mut info = core::mem::MaybeUninit::<abi::PropertyInfo>::uninit();
+            // SAFETY: the live instance lends a complete descriptor into writable storage.
+            assert_eq!(
+                unsafe {
+                    descriptor.enum_prop_info.unwrap()(instance.data, index, info.as_mut_ptr())
+                },
+                1
+            );
+            let info = unsafe { info.assume_init() };
+            // SAFETY: admitted property names are retained by the instance.
+            if unsafe { CStr::from_ptr(info.name) } == name {
+                return info.id;
+            }
+        }
+        unreachable!()
+    };
+    let primed = property_id(c"closed.primed");
+    // SAFETY: the live instance is inactive and has no prepared open transaction yet.
+    assert_eq!(
+        unsafe { descriptor.activate.unwrap()(instance.data) },
+        -abi::EINVAL
+    );
+    let read_primed = || {
+        let mut value = abi::Value::NONE;
+        // SAFETY: the live instance lends exactly one value into writable storage.
+        assert_eq!(
+            unsafe { descriptor.get_prop.unwrap()(instance.data, primed, &mut value) },
+            0
+        );
+        assert_eq!(value.type_, abi::TYPE_BOOL);
+        unsafe { value.value.boolean != 0 }
+    };
+    let open = abi::Property {
+        id: property_id(c"closed"),
+        reserved: 0,
+        value: abi::Value {
+            type_: abi::TYPE_BOOL,
+            reserved: 0,
+            value: abi::ValueBody { boolean: 0 },
+        },
+    };
+    let mut prepared = core::ptr::null_mut();
+    // SAFETY: the complete assignment lives through preparation and the token is committed once.
+    unsafe {
+        assert_eq!(
+            descriptor.prepare_props.unwrap()(instance.data, &open, 1, &mut prepared),
+            0
+        );
+        descriptor.commit_props.unwrap()(instance.data, prepared);
+        assert_eq!(descriptor.activate.unwrap()(instance.data), 0);
+    }
+    let formats = instance.formats::<2>();
+    let mut residual = Packet::new(vec![3.0f32, -2.0], ALL);
+    let mut command = Packet::new(vec![0.0f32, 0.0], ALL);
+    let mut process = |residual: &mut Packet<f32>| {
+        // SAFETY: each packet owns distinct, live ABI records for this synchronous call.
+        unsafe {
+            descriptor.process.unwrap()(
+                instance.data,
+                &residual.abi(formats[0]),
+                1,
+                &mut command.abi(formats[1]),
+                1,
+            )
+        }
+    };
+    residual.acquisition(1, 1, 2);
+    assert_eq!(process(&mut residual), 0);
+    assert!(read_primed());
+    residual.identity.flags = u32::MAX;
+    assert_eq!(process(&mut residual), -abi::EINVAL);
+    assert!(!read_primed());
 }
 
 #[test]

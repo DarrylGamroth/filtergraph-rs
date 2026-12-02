@@ -75,6 +75,25 @@ acquisition identity to a node. Nodes that declare a bounded, allocation-free
 data-loop reset can enable it. The modal LQG configuration is described in
 [Pair a slow exposure with a fast applied command](exposure-mean.md).
 
+Set `prime_on_input = input` in a `leaky-integrator-f32` configuration to
+publish `<node>:closed.primed` as a read-only Boolean in native `PropInfo` and
+`Props`. The named input must be the controller's sole data input, use the
+`pipewireao/controller-residual-error-f32/1` schema, and carry acquisition
+identity and exposure duration. Set `props = { closed = false }` to start
+this controller open. Initial activation requires an open plan, and the first
+cycle verifies the applied value before executing the integrator. Feed this
+input from a measurement path that establishes usable residuals. For a chopped
+measurement, that path must
+establish a valid pair before delivering a residual to the integrator.
+
+The value starts false and follows the latest residual processed with `closed`
+false. It requires finite data, a positive acquisition sequence and exposure
+duration, and an uncorrupted sample. Rejection, closure, deactivation and reset
+clear the observation. Deactivation and reset preserve the applied closure
+setting. Changes to the observation trigger native property publication while
+leaving the requested and active property generations unchanged. Session
+admission and authorization of Close belong to the client that manages the session.
+
 ## Software identity
 
 `const char *filtergraph_software_version(void)` returns immutable,
