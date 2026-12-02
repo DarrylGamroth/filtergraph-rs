@@ -84,6 +84,22 @@ behavior; independent native instrumentation and source review qualify the
 private interface. These checks do not establish physical timing or arbitrary
 application thread-stack suitability.
 
+## Sparse actuator feedback
+
+`pdm-feedback-to-vdm-f32` can select the bounded sparse-input product with
+`sparse_feedback = true`. Feedback and matrix coefficients stay in FP32.
+The active calibration sets the input bounds using its smallest nonzero
+coefficient and its largest absolute row sum. For a multi-term sum, the
+allowed difference from dense FP32 is 1e-11 µm of wavefront plus 2e-4
+times the absolute dense coordinate. The reduction checks its error bound
+against this tolerance for every output and falls back near cancellation.
+Rust reads the original row-major matrix and keeps up to 64 column indices
+and weights on the stack. When it declines a frame, the dense operation overwrites every
+candidate coordinate. The separate `experimental-compact-projection`
+feature skips unused calibration columns and can run under the default
+`sparse_feedback = false` setting. Native Rust configuration literals
+must supply the Boolean field.
+
 ## Dense vector coefficient storage
 
 The `dense-vector-reconstructor-f32` configuration accepts
