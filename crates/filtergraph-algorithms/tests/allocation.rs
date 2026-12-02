@@ -2513,6 +2513,44 @@ fn assert_equivalence_port_allocations() {
         }),
         0
     );
+    let model = MlLlowfsModel::new(
+        [5, 7],
+        &[
+            MlLlowfsLayer::Convolution {
+                window: [2, 3],
+                channels: 2,
+                activation: MlLlowfsActivation::Tanh,
+            },
+            MlLlowfsLayer::MaxPool { window: [2, 3] },
+            MlLlowfsLayer::Flatten,
+            MlLlowfsLayer::Dense {
+                outputs: 2,
+                activation: MlLlowfsActivation::Identity,
+            },
+        ],
+    )
+    .unwrap();
+    let topology = MlLlowfsPlan::from_model(model)
+        .with_parameters(&[0.0; 24])
+        .unwrap();
+    let mut workspace = topology.workspace();
+    let mut modes = [0.0; 2];
+    topology
+        .process(&mut modes, &mut workspace, &input[..35])
+        .unwrap();
+    assert_eq!(
+        allocations(|| {
+            topology
+                .process(&mut modes, &mut workspace, &input[..35])
+                .unwrap();
+            assert_eq!(
+                topology.process(&mut modes, &mut workspace, &[0.0; 35]),
+                Err(MlLlowfsError::InvalidFlux),
+            );
+            workspace.reset();
+        }),
+        0
+    );
     let shape = VdmShapeOffsetPlan::new(
         2,
         2,

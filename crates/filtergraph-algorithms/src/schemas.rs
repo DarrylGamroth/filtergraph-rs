@@ -4,6 +4,14 @@
 //! the structural element type, shape, layout, and rate fields that carry a
 //! schema.
 
+// The shared schema catalog fixes the element type of these exact identifiers.
+// A scientist may bind other versioned identifiers to a Float32 port.
+pub(crate) fn admits_f32_binding(schema: &str) -> bool {
+    !include_str!("schemas/non_f32.txt")
+        .lines()
+        .any(|known| known == schema)
+}
+
 /// F32 calibrated detector pixels in PDE, in detector row-major order.
 pub const CALIBRATED_PIXELS_V1: &str = "pipewireao/calibrated-pixels-f32/1";
 

@@ -4,6 +4,13 @@ using TOML
 const FGA = FilterGraphAlgorithms
 realpath(pkgdir(FGA)) == realpath(only(ARGS)) || error("Julia loaded a different FilterGraphAlgorithms checkout")
 
+# Validate Rust's compact list against the published Julia schema catalog.
+# Use the registered constants so custom identifiers remain opaque.
+schemas = TOML.parsefile(joinpath(pkgdir(FGA), "..", "..", "schemas", "catalog.toml"))["schemas"]
+non_f32 = sort!([getproperty(FGA, Symbol(s["constant"])) for s in schemas if s["element_type"] != "Float32"])
+rust_schema_file = joinpath(@__DIR__, "..", "..", "crates", "filtergraph-algorithms", "src", "schemas", "non_f32.txt")
+readlines(rust_schema_file) == non_f32 || error("Update $rust_schema_file to match the shared non-Float32 schema IDs:\n", join(non_f32, '\n'))
+
 # Omit the value for an explicit null default. The required flag distinguishes
 # that case from a field which the graph author must supply.
 function configuration(field)
@@ -24,4 +31,7 @@ function describe(entry)
         "runtime_properties" => entry.property_policy isa FGA.RuntimeDeclaredProperties)
 end
 
-TOML.print(stdout, Dict(entry.label => describe(entry) for entry in FGA.algorithm_catalog()))
+include("ml_llowfs_topology.jl")
+catalog = Dict(entry.label => describe(entry) for entry in FGA.algorithm_catalog())
+catalog["ml_llowfs_topology"] = ml_llowfs_topology_results(joinpath(@__DIR__, "ml_llowfs_topology.toml"))
+TOML.print(stdout, catalog)

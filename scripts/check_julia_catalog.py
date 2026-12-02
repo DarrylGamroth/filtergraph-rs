@@ -3,6 +3,7 @@
 
 import argparse
 import json
+from math import isclose
 from pathlib import Path
 import shutil
 import subprocess
@@ -22,7 +23,6 @@ JULIA_FIELDS = {
     "shwfs-reconstructor-f32": {"coefficient_storage"},
     "scc-reconstructor-f32": {"coefficient_storage"},
     "pdm-feedback-to-vdm-f32": {"sparse_feedback"},
-    "ml-llowfs-f32": {"modes_schema", "parameters_schema"},
 }
 
 HERE = Path(__file__).resolve().parent
@@ -38,20 +38,43 @@ def rust_catalog():
         (project / "Cargo.toml").write_text(
             '[package]\nname = "catalog-check"\nversion = "0.0.0"\nedition = "2024"\n'
             f'[dependencies]\nfiltergraph-algorithms = {{path = {algorithms}, default-features = false}}\n'
-            'serde_json = "1"\n'
+            'serde_json = "1"\ntoml = "1"\n'
         )
         shutil.copyfile(ROOT / "Cargo.lock", project / "Cargo.lock")
         source = (HERE / "catalog/rust.rs").read_text()
+        for name in ("ml_llowfs_topology.rs", "ml_llowfs_topology.toml"):
+            shutil.copyfile(HERE / "catalog" / name, project / "src" / name)
         # Use the compiler-reported label for every type selected by the bundle.
         calls = [f'({name}::NAME, describe::<{name}>()),' for name in selected]
-        source += '\nfn main() { let rows = vec![\n' + '\n'.join(calls) + '\n]; println!("{}", json!(rows)); }\n'
+        source += (
+            '\nmod ml_llowfs_topology;\nfn main() { let rows = vec![\n'
+            + '\n'.join(calls)
+            + '\n]; println!("{}", json!([rows, ml_llowfs_topology::run()])); }\n'
+        )
         (project / "src/main.rs").write_text(source)
-        rows = json.loads(subprocess.check_output(
+        rows, topology = json.loads(subprocess.check_output(
             ["cargo", "run", "--quiet", "--manifest-path", str(project / "Cargo.toml")], cwd=ROOT))
     entries = dict(rows)
     if len(rows) != len(entries):
         raise ValueError("duplicate Rust graph label")
-    return entries
+    return entries, topology
+
+
+def compare_ml_llowfs_topology(rust, julia):
+    if rust["formats"] != julia["formats"]:
+        raise SystemExit(
+            f"ML LLOWFS topology formats: {rust['formats']!r} (expected {julia['formats']!r})"
+        )
+    actual, expected = rust["outputs"], julia["outputs"]
+    if actual.keys() != expected.keys():
+        raise SystemExit(f"ML LLOWFS topology cases: {sorted(actual)} (expected {sorted(expected)})")
+    for case, reference in expected.items():
+        modes = actual[case]
+        if len(modes) != len(reference) or not all(
+            isclose(a, b, rel_tol=2e-5, abs_tol=2e-6) for a, b in zip(modes, reference)
+        ):
+            raise SystemExit(f"ML LLOWFS topology {case}: {modes!r} (expected {reference!r})")
+    print(f"ML LLOWFS asymmetric topology matches SimpleChains for {len(expected)} publications")
 
 
 def compare(rust, julia):
@@ -81,9 +104,10 @@ def compare(rust, julia):
         field_count += len(common)
         for name in sorted(common):
             a, b = rf[name].copy(), jf[name].copy()
-            if (label, name) == ("ml-llowfs-f32", "model"):
-                # Fixed preset in Rust; Julia's model topology determines port extents.
-                check(f"{label} model lifecycle", (a.pop("rebuild"), b.pop("rebuild")), (False, True))
+            if label == "ml-llowfs-f32" and name in ("modes_schema", "parameters_schema"):
+                # Rust also decodes the original preset with its implicit schemas.
+                # A model topology in either language requires both explicit bindings.
+                check(f"{label}.{name} preset omission", (a.pop("required"), b.pop("required")), (False, True))
             check(f"{label}.{name}", a, b)
     if problems:
         raise SystemExit("\n".join(problems))
@@ -99,7 +123,10 @@ def main():
     command = ["julia", "--startup-file=no", f"--project={args.project or package}",
                str(HERE / "catalog/julia.jl"), str(package)]
     catalog = tomllib.loads(subprocess.check_output(command, text=True))
-    compare(rust_catalog(), catalog)
+    rust, rust_topology = rust_catalog()
+    julia_topology = catalog.pop("ml_llowfs_topology")
+    compare(rust, catalog)
+    compare_ml_llowfs_topology(rust_topology, julia_topology)
 
 
 if __name__ == "__main__":

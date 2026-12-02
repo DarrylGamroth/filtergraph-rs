@@ -122,6 +122,93 @@ fn ml_model_readiness_parameter_validation_and_reset_keep_output_atomic() {
 }
 
 #[test]
+fn ml_topology_requires_both_schemas_and_strict_layer_fields() {
+    use serde_json::{from_value, json};
+
+    let config = json!({
+        "model": { "image_size": [2, 3], "layers": [
+            { "type": "flatten" },
+            { "type": "dense", "outputs": 2, "activation": "identity" }
+        ] },
+        "modes_schema": "test/llowfs-modes-f32/1",
+        "parameters_schema": "test/llowfs-parameters-f32/1"
+    });
+    let prepared = MlLlowfsF32::prepare(from_value(config.clone()).unwrap()).unwrap();
+    let formats = prepared.formats();
+    assert_eq!(formats[0].shape(), &[1, 2, 3]);
+    assert_eq!(formats[0].layout(), ArrayLayout::RowMajor);
+    assert_eq!(formats[0].schema(), schemas::REGION_PIXELS_V1);
+    assert_eq!(formats[1].shape(), &[2]);
+    assert_eq!(formats[1].schema(), "test/llowfs-modes-f32/1");
+    assert_eq!(formats[2].shape(), &[14]);
+    assert_eq!(formats[2].schema(), "test/llowfs-parameters-f32/1");
+
+    for field in ["modes_schema", "parameters_schema"] {
+        let mut missing = config.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        assert!(matches!(
+            MlLlowfsF32::prepare(from_value(missing).unwrap()),
+            Err(DeclarationPreparationError::Algorithm(
+                MlLlowfsError::Schemas
+            ))
+        ));
+        let mut null = config.clone();
+        null[field] = serde_json::Value::Null;
+        assert!(MlLlowfsF32::prepare(from_value(null).unwrap()).is_err());
+        let mut malformed = config.clone();
+        malformed[field] = json!("no-version");
+        assert!(matches!(
+            MlLlowfsF32::prepare(from_value(malformed).unwrap()),
+            Err(DeclarationPreparationError::Format(FormatError::Schema))
+        ));
+        let mut incompatible = config.clone();
+        incompatible[field] = json!(schemas::CALIBRATED_PIXEL_VALIDITY_V1);
+        assert!(matches!(
+            MlLlowfsF32::prepare(from_value(incompatible).unwrap()),
+            Err(DeclarationPreparationError::Algorithm(
+                MlLlowfsError::Schemas
+            ))
+        ));
+    }
+    for (index, malformed) in [
+        (0, json!({ "type": "flatten", "unexpected": 1 })),
+        (
+            0,
+            json!({ "type": "max-pool", "window": [2, 1], "unexpected": 1 }),
+        ),
+        (
+            0,
+            json!({ "type": "convolution", "window": [1, 1], "channels": 2,
+                    "activation": "identity", "unexpected": 1 }),
+        ),
+        (
+            1,
+            json!({ "type": "dense", "outputs": 2, "activation": "abs" }),
+        ),
+        (
+            1,
+            json!({ "type": "dense", "outputs": 2, "activation": "identity", "unexpected": 1 }),
+        ),
+    ] {
+        let mut invalid = config.clone();
+        invalid["model"]["layers"][index] = malformed;
+        assert!(from_value::<MlLlowfsF32Configuration>(invalid).is_err());
+    }
+    let mut invalid = config;
+    invalid["model"]["unexpected"] = json!(1);
+    assert!(from_value::<MlLlowfsF32Configuration>(invalid).is_err());
+
+    let legacy =
+        MlLlowfsF32::prepare(from_value(json!({ "model": ML_LLOWFS_MODEL })).unwrap()).unwrap();
+    assert_eq!(legacy.formats()[0].shape(), &[1, 20, 20]);
+    assert_eq!(legacy.formats()[1].schema(), schemas::LLOWFS_MODES_V1);
+    assert_eq!(
+        legacy.formats()[2].schema(),
+        schemas::ML_LLOWFS_PARAMETERS_V1
+    );
+}
+
+#[test]
 fn dense_declaration_preserves_computed_overflow_and_recovers() {
     let mut d = DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
         coefficient_storage: "fp32".into(),
@@ -342,4 +429,270 @@ fn compact_metadata_preserves_unsigned_reference_and_independent_classifications
         ],
         [1, 2, 3, 4]
     );
+}
+
+#[test]
+fn ml_topology_validates_layer_sequence_and_storage_bounds() {
+    use MlLlowfsActivation::Identity;
+    use MlLlowfsLayer::{Convolution, Dense, Flatten, MaxPool};
+
+    let dense = Dense {
+        outputs: 2,
+        activation: Identity,
+    };
+    let convolution = Convolution {
+        window: [3, 2],
+        channels: 2,
+        activation: Identity,
+    };
+    for (image, layers) in [
+        ([0, 2], vec![Flatten, dense]),
+        ([1, 1], vec![Flatten, dense]),
+        ([2, 3], vec![]),
+        ([2, 3], vec![dense]),
+        ([2, 3], vec![Flatten, Flatten, dense]),
+        ([2, 3], vec![Flatten]),
+        (
+            [2, 3],
+            vec![
+                Flatten,
+                Dense {
+                    outputs: 0,
+                    activation: Identity,
+                },
+            ],
+        ),
+        ([2, 3], vec![convolution, Flatten, dense]),
+        (
+            [2, 3],
+            vec![
+                Convolution {
+                    window: [2, 2],
+                    channels: 0,
+                    activation: Identity,
+                },
+                Flatten,
+                dense,
+            ],
+        ),
+        ([2, 3], vec![MaxPool { window: [0, 1] }, Flatten, dense]),
+    ] {
+        assert_eq!(
+            MlLlowfsModel::new(image, &layers),
+            Err(MlLlowfsError::Model)
+        );
+    }
+    for (image, layers) in [
+        ([usize::MAX, 2], vec![Flatten, dense]),
+        (
+            [2, 3],
+            vec![
+                Flatten,
+                Dense {
+                    outputs: usize::MAX,
+                    activation: Identity,
+                },
+            ],
+        ),
+        (
+            [2, 3],
+            vec![
+                Convolution {
+                    window: [1, 1],
+                    channels: usize::MAX,
+                    activation: Identity,
+                },
+                Flatten,
+                dense,
+            ],
+        ),
+        (
+            [2, 3],
+            vec![
+                Flatten,
+                Dense {
+                    outputs: u32::MAX as usize / 4,
+                    activation: Identity,
+                },
+            ],
+        ),
+    ] {
+        assert_eq!(
+            MlLlowfsModel::new(image, &layers),
+            Err(MlLlowfsError::Extent)
+        );
+    }
+}
+
+#[test]
+fn ml_rectangular_topology_infers_with_column_major_weights() {
+    use MlLlowfsActivation::{Identity, Relu, Tanh};
+    use MlLlowfsLayer::{Convolution, Dense, Flatten, MaxPool};
+
+    let model = MlLlowfsModel::new(
+        [5, 7],
+        &[
+            Convolution {
+                window: [2, 3],
+                channels: 2,
+                activation: Identity,
+            },
+            Convolution {
+                window: [1, 1],
+                channels: 2,
+                activation: Tanh,
+            },
+            MaxPool { window: [3, 2] },
+            Flatten,
+            Dense {
+                outputs: 2,
+                activation: Relu,
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!(model.mode_count(), 2);
+    let mut parameters = [
+        // Two 2×3 kernels and their biases.
+        1.0, 0.0, 0.0, 0.0, 0.0, 0.25, 0.0, -0.5, 0.75, 0.0, 0.0, 0.0, 0.1, -0.3,
+        // Two channel-mixing 1×1 kernels and their biases.
+        0.8, -0.5, -0.4, 0.9, 0.2, -0.1,
+        // The 1×2×2 pooled tensor feeds two dense outputs and biases.
+        0.2, -1.0, 0.7, -0.5, -0.3, 0.25, 1.0, -0.7, 1.0, -1.0,
+    ];
+    assert_eq!(model.parameter_count(), parameters.len());
+    let plan = MlLlowfsPlan::from_model(model);
+    let mut workspace = plan.workspace();
+    let pixels: [f32; 35] = core::array::from_fn(|i| (i + 1) as f32);
+    let mut modes = [71.0; 2];
+    assert_eq!(
+        plan.process(&mut modes, &mut workspace, &pixels),
+        Err(MlLlowfsError::ParametersMissing)
+    );
+    assert_eq!(modes, [71.0; 2]);
+
+    let plan = plan.with_parameters(&parameters).unwrap();
+    parameters.fill(f32::NAN);
+    assert!(matches!(
+        plan.with_parameters(&parameters[..13]),
+        Err(MlLlowfsError::Parameters)
+    ));
+    assert!(matches!(
+        plan.with_parameters(&parameters),
+        Err(MlLlowfsError::Parameters)
+    ));
+
+    let deviation = (pixels
+        .iter()
+        .map(|&x| (f64::from(x) - 18.0).powi(2))
+        .sum::<f64>()
+        / 34.0)
+        .sqrt();
+    let pixel = |row: usize, col: usize| (f64::from(pixels[row * 7 + col]) - 18.0) / deviation;
+    let mut pooled = [[f64::NEG_INFINITY; 2]; 2];
+    // Stride matches the window, so the final convolution row and column are dropped.
+    for row in 0..3 {
+        for col in 0..4 {
+            let left = pixel(row, col) + 0.25 * pixel(row + 1, col + 2) + 0.1;
+            let right = -0.5 * pixel(row + 1, col) + 0.75 * pixel(row, col + 1) - 0.3;
+            pooled[0][col / 2] = pooled[0][col / 2].max((0.8 * left - 0.5 * right + 0.2).tanh());
+            pooled[1][col / 2] = pooled[1][col / 2].max((-0.4 * left + 0.9 * right - 0.1).tanh());
+        }
+    }
+    let [[a, b], [c, d]] = pooled;
+    let expected = [
+        (0.2 * a + 0.7 * b - 0.3 * c + d + 1.0).max(0.0),
+        (-a - 0.5 * b + 0.25 * c - 0.7 * d - 1.0).max(0.0),
+    ];
+    assert!(expected[0] > 0.0);
+    assert_eq!(expected[1], 0.0);
+    for (pixels, failure) in [
+        ([f32::NAN; 35], MlLlowfsError::NonFiniteInput),
+        ([0.0; 35], MlLlowfsError::InvalidFlux),
+        ([1.0; 35], MlLlowfsError::InvalidStandardDeviation),
+    ] {
+        assert_eq!(
+            plan.process(&mut modes, &mut workspace, &pixels),
+            Err(failure)
+        );
+        assert_eq!(modes, [71.0; 2]);
+    }
+    for _ in 0..2 {
+        plan.process(&mut modes, &mut workspace, &pixels).unwrap();
+        for (actual, expected) in modes.into_iter().zip(expected) {
+            assert!(
+                (f64::from(actual) - expected).abs() <= 3e-7,
+                "{actual} vs {expected}"
+            );
+        }
+        workspace.reset();
+    }
+    let other = MlLlowfsPlan::new(ML_LLOWFS_MODEL).unwrap();
+    assert_eq!(
+        plan.process(&mut modes, &mut other.workspace(), &pixels),
+        Err(MlLlowfsError::Extent)
+    );
+}
+
+#[test]
+fn ml_topology_rejects_nonfinite_modes_and_compensates_signed_flux() {
+    use MlLlowfsActivation::{Identity, Relu};
+    use MlLlowfsLayer::{Convolution, Dense, Flatten, MaxPool};
+
+    let plan = |size, layers: &[MlLlowfsLayer], parameters| {
+        MlLlowfsPlan::from_model(MlLlowfsModel::new(size, layers).unwrap())
+            .with_parameters(parameters)
+            .unwrap()
+    };
+    let dense = |activation| Dense {
+        outputs: 1,
+        activation,
+    };
+    let cancellation = plan(
+        [2, 3],
+        &[Flatten, dense(Identity)],
+        &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    );
+    // Column-major normalization visits [1e8, 1, -1e8, 0, 0, 0].
+    let mut modes = [71.0];
+    cancellation
+        .process(
+            &mut modes,
+            &mut cancellation.workspace(),
+            &[1e8, -1e8, 0.0, 1.0, 0.0, 0.0],
+        )
+        .unwrap();
+    assert!(modes[0] > 0.0);
+
+    let relu = plan(
+        [1, 2],
+        &[Flatten, dense(Identity), dense(Relu)],
+        &[-f32::MAX, f32::MAX, 0.0, 0.0, 1.0],
+    );
+    modes.fill(71.0);
+    assert_eq!(
+        relu.process(&mut modes, &mut relu.workspace(), &[1.0, 2.0]),
+        Err(MlLlowfsError::NonFiniteOutput)
+    );
+    assert_eq!(modes, [71.0]);
+
+    let conv = Convolution {
+        window: [1, 1],
+        channels: 1,
+        activation: Identity,
+    };
+    let pool = plan(
+        [1, 3],
+        &[conv, conv, MaxPool { window: [1, 3] }, Flatten],
+        &[f32::MAX, f32::MAX, 0.0, 2.0],
+    );
+    let mut workspace = pool.workspace();
+    assert_eq!(
+        pool.process(&mut modes, &mut workspace, &[1.0, 2.0, 3.0]),
+        Err(MlLlowfsError::NonFiniteOutput)
+    );
+    assert_eq!(modes, [71.0]);
+    pool.process(&mut modes, &mut workspace, &[1.0, 3.0, 2.0])
+        .unwrap();
+    assert_eq!(modes, [2.0]);
 }

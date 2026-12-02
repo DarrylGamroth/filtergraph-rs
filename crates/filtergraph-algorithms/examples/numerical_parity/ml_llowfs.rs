@@ -2,7 +2,7 @@
 use super::{Record, record};
 use filtergraph_algorithms::{
     AlgorithmInput, DeclarationProcessError, ML_LLOWFS_MODEL, ML_LLOWFS_PARAMETER_COUNT,
-    MlLlowfsError as E, MlLlowfsF32 as D, MlLlowfsF32Configuration,
+    MlLlowfsError as E, MlLlowfsF32 as D,
 };
 use serde::Deserialize;
 use std::error::Error;
@@ -27,9 +27,7 @@ fn reason(outcome: Result<(), DeclarationProcessError<E>>) -> Result<u8, Box<dyn
 }
 pub(super) fn run(source: &str, results: &mut Vec<Record>) -> Result<(), Box<dyn Error>> {
     let f: Fixture = toml::from_str(source)?;
-    let mut prepared = D::prepare(MlLlowfsF32Configuration {
-        model: ML_LLOWFS_MODEL.into(),
-    })?;
+    let mut prepared = D::prepare(toml::from_str(&format!("model = '{ML_LLOWFS_MODEL}'"))?)?;
     let parameters: Vec<_> = (0..ML_LLOWFS_PARAMETER_COUNT)
         .map(|i| ((i % f.parameter_period) as i32 - f.parameter_shift) as f32 * f.parameter_scale)
         .collect();

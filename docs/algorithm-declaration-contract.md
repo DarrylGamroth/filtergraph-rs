@@ -25,7 +25,7 @@ an instantiated Julia environment, run:
 python3 scripts/check_julia_catalog.py ../JuliaFilterGraph --project /path/to/julia-environment
 ```
 
-The two catalogs share 85 labels, 424 data and parameter ports, and 478
+The two catalogs share 85 labels, 424 data and parameter ports, and 480
 configuration field names after adding `tip-tilt-command-f32` to Rust. The 10
 shared declarations with runtime scalar properties were also prepared and
 compared. All 37 property names, IDs, units, defaults and bounds matched.
@@ -40,13 +40,44 @@ for the particular algorithm and configuration.
 | Julia | `chopped-detector-difference-f32` | A detector-image operation with strict acquisition metadata, image-shaped output and NaNs for invalid pixels. The shared `chopped-image-difference-f32` publishes a flat difference with separate validity. Julia reuses the chop-pair state and differencing logic. |
 | Julia | `coefficient_storage` on incremental dense, pyramid pupil, Shack–Hartmann and SCC reconstructors | These four named paths expose additional coefficient representations. Both languages support the storage setting on `dense-vector-reconstructor-f32`. |
 | Julia | `sparse_feedback` on `pdm-feedback-to-vdm-f32` | Selects bounded sparse feedback projection. Rust's compiled experimental projection has a different contract. |
-| Both, with different model support | `ml-llowfs-f32` | Rust accepts a fixed 20 × 20 model identifier with 14 outputs and fixed schemas. Julia accepts a model topology and requires `modes_schema` and `parameters_schema`. The same label describes the estimator, but its model configuration is not interchangeable. |
+| Rust compatibility | `ml-llowfs-f32` | The original string preset `legacy-simplechains-llowfs-v1` can omit its schema bindings. Both graph runtimes accept the topology and explicit bindings described below. |
 
 Other shared scientific labels distinguish input layout, measurement order or
 publication behavior. In particular, an ordered-vector reconstruction, a
 Shack–Hartmann reconstruction and a progressive detector readout can share
 matrix arithmetic while accepting different measurements. Retain their graph
 contracts when sharing a numerical kernel.
+
+### ML LLOWFS model configuration
+
+The `model` table declares `image_size = [rows, columns]`, followed by an
+ordered `layers` array. Include both `modes_schema` (the calibrated modal
+basis and order) and `parameters_schema` (the calibration's flat weight
+layout). A changed topology or schema requires graph preparation. Replacing
+weights of the same format uses the `model-parameters` parameter port.
+
+| Layer `type` | Other fields | Operation |
+| --- | --- | --- |
+| `convolution` | `window = [rows, columns]`, `channels`, `activation` | Valid 2D convolution with bias, stride one |
+| `max-pool` | `window = [rows, columns]` | Non-overlapping pooling, discarding incomplete windows |
+| `flatten` | | Flatten the three image axes in SimpleChains order |
+| `dense` | `outputs`, `activation` | Fully connected layer with bias |
+
+Extents are positive integer counts. The crop has one input channel and at
+least two pixels. The final output is a vector. Activations are `identity`,
+`relu`, and `tanh`. Pass the SimpleChains parameter vector unchanged between
+runtimes. The `region-pixels` port has logical shape
+`(1, rows, columns)`; its declared array layout determines the byte order. The Rust port is
+row-major. Converting between Julia arrays and that packed buffer preserves
+the same logical pixel coordinates.
+
+Existing Rust graph files may continue to use
+`model = "legacy-simplechains-llowfs-v1"`. That form supplies the historical
+schemas and preserves the preset's Float32 reduction order. The shared table
+form uses compensated sums in normalization, including for signed detector
+crops. Native Rust callers may continue to use `MlLlowfsPlan::new(ML_LLOWFS_MODEL)`.
+Code that constructs `MlLlowfsF32Configuration` as a struct literal must now
+supply the parsed model and its two schema fields.
 
 ## Authority and scope
 
