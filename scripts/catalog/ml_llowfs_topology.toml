@@ -1,0 +1,37 @@
+# Convolution gives 7×11×2 then 5×10×3. Pooling drops the trailing row
+# and column, leaving 2×3×3 before flattening.
+[configuration]
+modes_schema = "test/llowfs-asymmetric-modes-f32/1"
+parameters_schema = "test/llowfs-asymmetric-parameters-f32/1"
+
+[configuration.model]
+image_size = [8, 13]
+
+[[configuration.model.layers]]
+type = "convolution"
+window = [2, 3]
+channels = 2
+activation = "tanh"
+
+[[configuration.model.layers]]
+type = "convolution"
+window = [3, 2]
+channels = 3
+activation = "identity"
+
+[[configuration.model.layers]]
+type = "max-pool"
+window = [2, 3]
+
+[[configuration.model.layers]]
+type = "flatten"
+
+[[configuration.model.layers]]
+type = "dense"
+outputs = 4
+activation = "relu"
+
+[[configuration.model.layers]]
+type = "dense"
+outputs = 3
+activation = "identity"

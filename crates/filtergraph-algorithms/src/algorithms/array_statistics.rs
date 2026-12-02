@@ -118,7 +118,7 @@ pub type ArrayStatisticsOutput<'a> = (
     &'a mut [bool],
     &'a mut [bool],
 );
-fn add(total: f64, correction: f64, x: f64) -> (f64, f64) {
+pub(super) fn compensated_add(total: f64, correction: f64, x: f64) -> (f64, f64) {
     let next = total + x;
     let error = if total.abs() >= x.abs() {
         (total - next) + x
@@ -272,7 +272,7 @@ impl ArrayStatisticsPlan {
                 let old = (count - 1) as f64;
                 for (i, &x) in sample.iter().enumerate() {
                     let x = x as f64;
-                    let (total, correction) = add(c.sum[i], c.correction[i], x);
+                    let (total, correction) = compensated_add(c.sum[i], c.correction[i], x);
                     let next_mean = total / n + correction / n;
                     let old_mean = c.sum[i] / old + c.correction[i] / old;
                     k.sum[i] = total;
@@ -292,7 +292,7 @@ impl ArrayStatisticsPlan {
                     );
                     let term = alpha * x;
                     correction += num_traits::Float::mul_add(alpha, x, -term);
-                    let (total, correction) = add(scaled, correction, term);
+                    let (total, correction) = compensated_add(scaled, correction, term);
                     let delta = x - (c.sum[i] + c.correction[i]);
                     k.sum[i] = total;
                     k.correction[i] = correction;
@@ -309,7 +309,7 @@ impl ArrayStatisticsPlan {
                         continue;
                     }
                     for i in 0..self.elements {
-                        (k.sum[i], k.correction[i]) = add(
+                        (k.sum[i], k.correction[i]) = compensated_add(
                             k.sum[i],
                             k.correction[i],
                             w.history[column * self.elements + i] as f64,
@@ -317,7 +317,7 @@ impl ArrayStatisticsPlan {
                     }
                 }
                 for (i, &x) in sample.iter().enumerate() {
-                    let (total, correction) = add(k.sum[i], k.correction[i], x as f64);
+                    let (total, correction) = compensated_add(k.sum[i], k.correction[i], x as f64);
                     k.sum[i] = total;
                     k.correction[i] = correction;
                     w.mean[i] = total / n + correction / n;
@@ -331,12 +331,13 @@ impl ArrayStatisticsPlan {
                     for i in 0..self.elements {
                         let delta = w.history[column * self.elements + i] as f64 - w.mean[i];
                         (k.m2[i], w.variance_correction[i]) =
-                            add(k.m2[i], w.variance_correction[i], delta * delta);
+                            compensated_add(k.m2[i], w.variance_correction[i], delta * delta);
                     }
                 }
                 for (i, &x) in sample.iter().enumerate() {
                     let delta = x as f64 - w.mean[i];
-                    let (m2, correction) = add(k.m2[i], w.variance_correction[i], delta * delta);
+                    let (m2, correction) =
+                        compensated_add(k.m2[i], w.variance_correction[i], delta * delta);
                     k.m2[i] = m2 + correction;
                 }
             }

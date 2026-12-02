@@ -197,3 +197,49 @@ static void test_shape_dense_ml_declarations(const char *plugin)
 	assert(output.header.seq == 222);
 	assert(spa_fgn_graph_deactivate(graph) == 0); spa_fgn_graph_free(graph); free(parameters);
 }
+
+static void test_ml_topology_declaration(const char *plugin)
+{
+	struct spa_fgn_graph *graph = NULL;
+	const struct spa_fgn_format *format;
+	char config[1800];
+	int res = snprintf(config, sizeof(config),
+		"{ nodes = [ { type = ndarray name = model plugin = \"%s\" label = ml-llowfs-f32"
+		" config = { model = { image_size = [ 2 3 ] layers = ["
+		" { type = flatten } { type = dense outputs = 2 activation = identity } ] }"
+		" modes_schema = org.example.llowfs-modes/1 parameters_schema = org.example.llowfs-parameters/1 } } ]"
+		" inputs = [ \"model:region-pixels\" \"model:model-parameters\" ] outputs = [ \"model:modes\" ] }", plugin);
+	assert(res > 0 && (size_t)res < sizeof(config));
+	assert(spa_fgn_graph_new(config, &graph) == 0);
+	assert(spa_fgn_graph_get_port_format(graph, SPA_DIRECTION_INPUT, 0, &format) == 0);
+	assert(format->n_dimensions == 3 && format->shape[0] == 1 && format->shape[1] == 2 && format->shape[2] == 3);
+	assert(strcmp(format->schema, "pipewireao/region-pixels-f32/1") == 0);
+	assert(spa_fgn_graph_get_port_format(graph, SPA_DIRECTION_INPUT, 1, &format) == 0);
+	assert(format->n_dimensions == 1 && format->shape[0] == 14);
+	assert(strcmp(format->schema, "org.example.llowfs-parameters/1") == 0);
+	assert(spa_fgn_graph_get_port_format(graph, SPA_DIRECTION_OUTPUT, 0, &format) == 0);
+	assert(format->n_dimensions == 1 && format->shape[0] == 2);
+	assert(strcmp(format->schema, "org.example.llowfs-modes/1") == 0);
+
+	float pixels[6] = { 1, 4, 16, 2, 8, 32 }, modes[2] = { 71, 71 };
+	float parameters[14] = { [2] = 1, [9] = -2, [12] = 0.125f, [13] = -0.5f };
+	struct raw_test_buffer input, output, parameter;
+	struct spa_buffer *inputs[] = { &input.buffer, NULL };
+	struct spa_buffer *outputs[] = { &output.buffer };
+	init_raw_buffer(&input, pixels, sizeof(pixels));
+	init_raw_buffer(&output, modes, sizeof(modes));
+	init_raw_buffer(&parameter, parameters, sizeof(parameters));
+	assert(spa_fgn_graph_activate(graph) == 0);
+	input.header.seq = 223;
+	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) < 0);
+	assert(modes[0] == 71 && modes[1] == 71 && output.header.seq == 0);
+	assert(spa_fgn_graph_update_parameter(graph, 1, &parameter.buffer) == 0);
+	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == SPA_FGN_PROCESS_RESULT_PROPS_CHANGED);
+	const float mean = 10.5f;
+	const float deviation = sqrtf((1365 - 6 * mean * mean) / 5);
+	assert(fabsf(modes[0] - ((2 - mean) / deviation + 0.125f)) < 1e-6f);
+	assert(fabsf(modes[1] - (-2 * (16 - mean) / deviation - 0.5f)) < 1e-6f);
+	assert(output.header.seq == 223);
+	assert(spa_fgn_graph_deactivate(graph) == 0);
+	spa_fgn_graph_free(graph);
+}
