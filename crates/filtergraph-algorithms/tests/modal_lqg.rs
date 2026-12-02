@@ -181,6 +181,33 @@ fn configuration_and_process_reject_incorrect_extents() {
 }
 
 #[test]
+fn omitted_initial_coefficients_prepare_the_same_zero_controller_as_null() {
+    let field = &ModalLqgF32::CONFIGURATION[1];
+    assert!(!field.required());
+    assert_eq!(
+        field.default_value(),
+        Some(filtergraph_algorithms::ConfigurationValue::None)
+    );
+    for json in [
+        r#"{"mode_count":2}"#,
+        r#"{"mode_count":2,"initial_coefficients":null}"#,
+    ] {
+        let config: ModalLqgF32Configuration = serde_json::from_str(json).unwrap();
+        let mut prepared = ModalLqgF32::prepare(config).unwrap();
+        let mut command = [71.0; 2];
+        ModalLqgF32::process(
+            &mut prepared,
+            &[1.0, -2.0],
+            &[3.0, -4.0],
+            &[true],
+            &mut command,
+        )
+        .unwrap();
+        assert_eq!(command, [0.0; 2]);
+    }
+}
+
+#[test]
 fn declaration_rebinds_row_major_coefficients_and_resets_only_on_adoption() {
     assert_eq!(ModalLqgF32::NAME, "modal-lqg-f32");
     assert_eq!(ModalLqgF32::CONFIGURATION[0].name(), "mode_count");

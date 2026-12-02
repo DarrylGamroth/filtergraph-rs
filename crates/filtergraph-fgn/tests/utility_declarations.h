@@ -168,6 +168,69 @@ static void test_frame_delay_and_vector_conditioning(const char *plugin)
 	assert(spa_fgn_graph_deactivate(graph) == 0); spa_fgn_graph_free(graph);
 }
 
+static void test_tip_tilt_command(const char *plugin)
+{
+	struct spa_fgn_graph *graph = NULL;
+	const struct spa_fgn_format *format;
+	char config[1400];
+	const float unit = 0x1p-20f;
+	float values[2] = { 2 * unit, -2 * unit }, demanded[2] = { 0 }, feedback[2] = { 0 };
+	struct raw_test_buffer input, output, telemetry;
+	struct spa_buffer *inputs[] = { &input.buffer };
+	struct spa_buffer *outputs[] = { &output.buffer, &telemetry.buffer };
+	int res = snprintf(config, sizeof(config),
+		"{ nodes = [ { type = ndarray name = command plugin = \"%s\""
+		" label = tip-tilt-command-f32 config = { command_limits = [ %.9g [ %.9g %.9g ] ]"
+		" slew_limit = [ %.9g %.9g ] initial_current = [ 0 %.9g ] } } ]"
+		" inputs = [ \"command:requested\" ]"
+		" outputs = [ \"command:demanded\" \"command:constraint-feedback\" ] }",
+		plugin, -unit, unit, 2 * unit, 0.5f * unit, 0.25f * unit, -0.25f * unit);
+	assert(res > 0 && (size_t)res < sizeof(config));
+	assert(spa_fgn_graph_new(config, &graph) == 0);
+	const enum spa_direction directions[] = {
+		SPA_DIRECTION_INPUT, SPA_DIRECTION_OUTPUT, SPA_DIRECTION_OUTPUT
+	};
+	const uint32_t ports[] = { 0, 0, 1 };
+	for (size_t i = 0; i < SPA_N_ELEMENTS(ports); ++i) {
+		assert(spa_fgn_graph_get_port_format(graph, directions[i], ports[i], &format) == 0);
+		assert(format->element_type == SPA_ELEMENT_TYPE_F32_LE &&
+			format->n_dimensions == 1 && format->shape[0] == 2);
+		assert(strcmp(format->schema, "pipewireao/tip-tilt-opd-coefficients-m-f32/1") == 0);
+	}
+	init_raw_buffer(&input, values, sizeof(values));
+	init_raw_buffer(&output, demanded, sizeof(demanded));
+	init_raw_buffer(&telemetry, feedback, sizeof(feedback));
+	input.header.seq = 41;
+	input.header.pts = 100000;
+	assert(spa_fgn_graph_activate(graph) == 0);
+	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 2) == 0);
+	assert(demanded[0] == 0.5f * unit && demanded[1] == -0.5f * unit);
+	assert(feedback[0] == 1.5f * unit && feedback[1] == -1.5f * unit);
+	assert(output.header.seq == 41 && telemetry.header.seq == 41);
+	assert(output.header.pts == 100000 && telemetry.header.pts == 100000);
+
+	input.header.seq = 42;
+	values[1] = INFINITY;
+	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 2) == -EINVAL);
+	assert(demanded[0] == 0.5f * unit && demanded[1] == -0.5f * unit);
+	assert(feedback[0] == 1.5f * unit && feedback[1] == -1.5f * unit);
+	assert(output.chunk.size == 0 && telemetry.chunk.size == 0);
+	assert(output.header.seq == 0 && telemetry.header.seq == 0);
+
+	input.header.seq = 43;
+	values[1] = -2 * unit;
+	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 2) == 0);
+	assert(demanded[0] == unit && demanded[1] == -0.75f * unit);
+	assert(feedback[0] == unit && feedback[1] == -1.25f * unit);
+	assert(output.header.seq == 43 && telemetry.header.seq == 43);
+
+	assert(spa_fgn_graph_reset(graph) == 0);
+	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 2) == 0);
+	assert(demanded[0] == 0.5f * unit && demanded[1] == -0.5f * unit);
+	assert(spa_fgn_graph_deactivate(graph) == 0);
+	spa_fgn_graph_free(graph);
+}
+
 static void test_command_conditioning_dac_configuration(const char *plugin)
 {
 	static const struct {

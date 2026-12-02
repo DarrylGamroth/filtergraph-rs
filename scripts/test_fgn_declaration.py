@@ -38,7 +38,7 @@ def run(command: list[str], cwd: Path, *, env: dict[str, str] | None = None) -> 
     subprocess.run(command, cwd=cwd, check=True, env=env)
 
 
-def verify_production_selection(repository: Path) -> None:
+def production_declarations(repository: Path) -> dict[str, str]:
     declarations: dict[str, str] = {}
     algorithm_source = repository / "crates/filtergraph-algorithms/src"
     declaration_start = re.compile(r"crate::filtergraph_algorithm!\s*\{")
@@ -52,7 +52,10 @@ def verify_production_selection(repository: Path) -> None:
             label = declaration_label.search(source, start.end(), end)
             if name is None or label is None:
                 raise RuntimeError(f"cannot identify portable declaration in {path}")
-            declarations[name.group(1)] = label.group(1)
+            name, label = name.group(1), label.group(1)
+            if name in declarations or label in declarations.values():
+                raise RuntimeError(f"duplicate portable declaration {name}: {label}")
+            declarations[name] = label
 
     bundle_source = (
         repository / "crates/filtergraph-fgn-bundle/src/lib.rs"
@@ -71,6 +74,11 @@ def verify_production_selection(repository: Path) -> None:
             f"production declaration selection mismatch: missing={missing}, unknown={unknown}"
         )
 
+    return {name: declarations[name] for name in selected}
+
+
+def verify_production_selection(repository: Path) -> None:
+    declarations = production_declarations(repository)
     graph_path = repository / "crates/filtergraph-fgn/tests/algorithm_declaration_graph.c"
     graph_test = graph_path.read_text()
     for include in re.findall(r'^#include "([^"]+)"', graph_test, re.MULTILINE):
@@ -82,7 +90,7 @@ def verify_production_selection(repository: Path) -> None:
     if untested:
         raise RuntimeError(f"production declarations without C-host cases: {untested}")
     print(
-        f"production bundle selects all {len(selected)} portable declarations "
+        f"production bundle selects all {len(declarations)} portable declarations "
         "and the C graph names every selected label"
     )
 

@@ -542,7 +542,7 @@ macro_rules! impl_closed_loop_correction_properties {
                     }
                     POLE_PROPERTY => pole: $value {
                         name = "pole";
-                        description = "Discrete-time integrator pole p";
+                        description = "Retained correction per update p; 1 means no leak. Opening holds controller state.";
                         unit = "1";
                         update = Runtime;
                         default = 0.0;
@@ -553,7 +553,7 @@ macro_rules! impl_closed_loop_correction_properties {
                     }
                     ANTI_WINDUP_GAIN_PROPERTY => anti_windup_gain: $value {
                         name = "anti-windup-gain";
-                        description = "Constraint-feedback anti-windup gain k_aw";
+                        description = "Clipping/constraint feedback gain k_aw: removes conditioned command error from the integrator. Zero disables this compensation, not command limits or device protection.";
                         unit = "1";
                         update = Runtime;
                         default = 0.0;

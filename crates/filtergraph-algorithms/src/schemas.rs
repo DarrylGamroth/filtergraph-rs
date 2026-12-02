@@ -127,6 +127,10 @@ pub const DEMANDED_PDM_COMMAND_V1: &str = "pipewireao/dm-command-opd-um-f32/1";
 /// F32 physical deformable-mirror commands in actuator order, in metres wavefront OPD.
 pub const ACTUATOR_COMMAND_OPD_M_V1: &str = "pipewireao/actuator-command-opd-m-f32/1";
 
+/// Two F32 coefficients in metres of wavefront OPD for the normalized-pupil
+/// basis, in (X ramp, Y ramp) order. The additive OPD is `x * X + y * Y`.
+pub const TIP_TILT_OPD_COEFFICIENTS_M_V1: &str = "pipewireao/tip-tilt-opd-coefficients-m-f32/1";
+
 /// F32 native device command values in physical-actuator order with no displacement unit.
 pub const NATIVE_PDM_COMMAND_V1: &str = "pipewireao/demanded-pdm-command-f32/1";
 
