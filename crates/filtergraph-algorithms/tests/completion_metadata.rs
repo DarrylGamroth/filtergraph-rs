@@ -87,6 +87,7 @@ fn terminal_frontend_publication_preserves_all_optional_metadata() {
     check!(
         IncrementalDenseReconstructorF32,
         IncrementalDenseReconstructorF32Configuration {
+            coefficient_storage: "fp32".into(),
             measurement_count: 2,
             measurement_block_capacity: 1,
             blocks_per_sample: 3,

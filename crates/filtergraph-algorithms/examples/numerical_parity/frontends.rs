@@ -102,6 +102,7 @@ pub(super) fn run(
     let c = &f.incremental;
     let mut p =
         IncrementalDenseReconstructorF32::prepare(IncrementalDenseReconstructorF32Configuration {
+            coefficient_storage: "fp32".into(),
             measurement_count: c.measurements,
             measurement_block_capacity: c.capacity,
             blocks_per_sample: c.blocks,

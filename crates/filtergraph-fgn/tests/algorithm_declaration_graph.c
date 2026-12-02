@@ -1355,6 +1355,9 @@ int main(int argc, char *argv[])
 	test_pyramid_composite_declarations(argv[1]);
 	test_dm_failure_declarations(argv[1]);
 	test_streaming_metadata_declarations(argv[1]);
+	test_incremental_fp16_declaration(argv[1], 0, false);
+	test_incremental_fp16_declaration(argv[1], 3, false);
+	test_incremental_fp16_declaration(argv[1], 3, true);
 	test_exposure_mean(argv[1]);
 	test_exposure_match(argv[1]);
 	test_acquisition_exposure_match(argv[1]);

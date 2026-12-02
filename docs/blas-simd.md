@@ -113,6 +113,15 @@ original direct GEMV. Native Rust callers constructing their configuration
 structs must supply the storage field. Their prepared plan exposes the same
 dense operation query as the vector reconstructor.
 
+`incremental-dense-reconstructor-f32` accepts the same `"fp32"` default and
+`"fp16"` option. It reads packed columns in received measurement order,
+including on native helper lanes. The FP16 plan owns the packed matrix and
+one scale per output row. Its Float32 parameter port retains the original
+matrix shape. Native Rust configuration struct literals must supply
+`coefficient_storage`. Use `plan.rows()` and `plan.columns()` for graph
+dimensions. The direct `IncrementalDenseReconstructionPlan<T>` constructor
+and its canonical matrix accessor remain available for native dense callers.
+
 FP16 stores two bytes per coefficient and one FP32 power-of-two scale per row.
 The declaration widens and scales each coefficient before ordered FP32 fused
 multiply-add, including in host deployments. Half storage changes the fitted

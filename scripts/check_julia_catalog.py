@@ -18,7 +18,6 @@ from test_fgn_declaration import production_declarations
 RUST_ONLY = {"ndarray-copy-f32", "vector-conditioning-f32"}
 JULIA_ONLY = {"chopped-detector-difference-f32"}
 JULIA_FIELDS = {
-    "incremental-dense-reconstructor-f32": {"coefficient_storage"},
     "pwfs-pupil-reconstructor-f32": {"coefficient_storage"},
     "pdm-feedback-to-vdm-f32": {"sparse_feedback"},
 }
@@ -40,24 +39,28 @@ def rust_catalog():
         )
         shutil.copyfile(ROOT / "Cargo.lock", project / "Cargo.lock")
         source = (HERE / "catalog/rust.rs").read_text()
-        for fixture in ("ml_llowfs_topology", "reconstructor_storage"):
+        fixtures = ("ml_llowfs_topology", "reconstructor_storage", "incremental_dense_reconstruction")
+        for fixture in fixtures:
             for extension in ("rs", "toml"):
                 name = f"{fixture}.{extension}"
                 shutil.copyfile(HERE / "catalog" / name, project / "src" / name)
         # Use the compiler-reported label for every type selected by the bundle.
         calls = [f'({name}::NAME, describe::<{name}>()),' for name in selected]
+        source += "\n" + "\n".join(f"mod {fixture};" for fixture in fixtures)
         source += (
-            '\nmod ml_llowfs_topology;\nmod reconstructor_storage;\nfn main() { let rows = vec![\n'
-            + '\n'.join(calls)
-            + '\n]; println!("{}", json!([rows, ml_llowfs_topology::run(), reconstructor_storage::run()])); }\n'
+            "\nfn main() { let rows = vec![\n"
+            + "\n".join(calls)
+            + '\n]; println!("{}", json!([rows, '
+            + ", ".join(f"{fixture}::run()" for fixture in fixtures)
+            + "])); }\n"
         )
         (project / "src/main.rs").write_text(source)
-        rows, topology, reconstructors = json.loads(subprocess.check_output(
+        rows, *results = json.loads(subprocess.check_output(
             ["cargo", "run", "--quiet", "--manifest-path", str(project / "Cargo.toml")], cwd=ROOT))
     entries = dict(rows)
     if len(rows) != len(entries):
         raise ValueError("duplicate Rust graph label")
-    return entries, topology, reconstructors
+    return entries, *results
 
 
 def compare_ml_llowfs_topology(rust, julia):
@@ -101,6 +104,28 @@ def compare_reconstructor_storage(rust, julia):
             if results[f"reject-{storage}"] is not True:
                 raise SystemExit(f"{language} accepted unsupported reconstructor storage {storage!r}")
     print("SCC and Shack-Hartmann reconstruction match the FP32 and scaled FP16 oracles")
+
+
+def compare_incremental_dense_reconstruction(rust, julia):
+    trace = tomllib.loads((HERE / "catalog/incremental_dense_reconstruction.toml").read_text())
+    dense = tomllib.loads((HERE / "catalog/reconstructor_storage.toml").read_text())
+    for mode in ("default", "fp32", "fp16"):
+        oracle = dense["fp32" if mode == "default" else mode]
+        output = [71.0, 72.0, 73.0]
+        for step in trace["steps"]:
+            status = step.get("action", step.get("failure", "deferred"))
+            if "publish" in step:
+                output = oracle[step["publish"]]
+                status = "published-discontinuous" if step.get("discontinuity") else "published"
+            expected = {"status": status, "output": output}
+            for language, results in (("Rust", rust), ("Julia", julia)):
+                actual = results[mode][step["name"]]
+                if actual != expected:
+                    raise SystemExit(
+                        f"{language} indexed reconstruction {mode} {step['name']}: "
+                        f"{actual!r} (expected {expected!r})"
+                    )
+    print("Indexed dense reconstruction matches the FP32 and scaled FP16 publication traces")
 
 
 def compare(rust, julia):
@@ -149,9 +174,11 @@ def main():
     command = ["julia", "--startup-file=no", f"--project={args.project or package}",
                str(HERE / "catalog/julia.jl"), str(package)]
     catalog = tomllib.loads(subprocess.check_output(command, text=True))
-    rust, rust_topology, rust_reconstructors = rust_catalog()
+    rust, rust_topology, rust_reconstructors, rust_incremental = rust_catalog()
     julia_topology = catalog.pop("ml_llowfs_topology")
     julia_reconstructors = catalog.pop("reconstructor_storage")
+    julia_incremental = catalog.pop("incremental_dense_reconstruction")
+    compare_incremental_dense_reconstruction(rust_incremental, julia_incremental)
     compare_reconstructor_storage(rust_reconstructors, julia_reconstructors)
     compare(rust, catalog)
     compare_ml_llowfs_topology(rust_topology, julia_topology)

@@ -1,0 +1,47 @@
+# Use the row-scaled calibrations and exact FP32/FP16 outputs in
+# reconstructor_storage.toml. Supply columns out of order, with poisoned padding.
+# Offset orders blocks but only the terminal marker and full column coverage
+# allow publication. A failed sample leaves the previous reconstruction intact.
+steps = [
+    { name = "missing-start", block = "last", sequence = 9, offset = 1, terminal = true },
+    { name = "first-block", block = "first", sequence = 10 },
+    { name = "all-columns-before-terminal", block = "last", sequence = 10, offset = 1 },
+    { name = "empty-terminal", block = "empty", sequence = 10, offset = 2, terminal = true, publish = "initial", discontinuity = true },
+
+    { name = "before-duplicate", block = "first", sequence = 11 },
+    { name = "duplicate-column", block = "duplicate", sequence = 11, offset = 1, terminal = true, failure = "duplicate-column" },
+    { name = "missing-columns-at-terminal", block = "first", sequence = 12, terminal = true, failure = "incomplete-sample" },
+    { name = "before-reordered-block", block = "first", sequence = 13 },
+    { name = "empty-block-with-gap", block = "empty", sequence = 13, offset = 2 },
+    { name = "out-of-order-block", block = "last", sequence = 13, offset = 1, terminal = true },
+    { name = "before-rejected-rebind", block = "first", sequence = 14 },
+    { name = "rejected-rebind", action = "reject-replacement" },
+    { name = "recovery-with-original-calibration", block = "last", sequence = 14, offset = 1, terminal = true, publish = "initial", discontinuity = true },
+
+    { name = "before-missing-metadata", block = "first", sequence = 15 },
+    { name = "missing-metadata", block = "empty", failure = "missing-metadata" },
+    { name = "after-missing-metadata", block = "last", sequence = 15, offset = 1, terminal = true },
+    { name = "before-excessive-count", block = "first", sequence = 16 },
+    { name = "excessive-count", block = "empty", count = 4, sequence = 16, offset = 1, failure = "count-out-of-range" },
+    { name = "after-excessive-count", block = "last", sequence = 16, offset = 2, terminal = true },
+
+    { name = "before-rebind", block = "first", sequence = 17 },
+    { name = "rebind", action = "replace" },
+    { name = "old-terminal-after-rebind", block = "last", sequence = 17, offset = 1, terminal = true },
+    { name = "before-header-change", block = "first", sequence = 18, acquisition = 30, exposure = 10 },
+    { name = "same-acquisition-new-header", block = "last", sequence = 19, offset = 1, acquisition = 30, exposure = 10, terminal = true, publish = "replacement", discontinuity = true },
+    { name = "before-acquisition-change", block = "first", sequence = 20, acquisition = 31 },
+    { name = "same-header-new-acquisition", block = "last", sequence = 20, offset = 1, acquisition = 32, terminal = true },
+    { name = "before-exposure-change", block = "first", sequence = 21, acquisition = 33, exposure = 10 },
+    { name = "same-acquisition-new-exposure", block = "last", sequence = 21, offset = 1, acquisition = 33, exposure = 11, terminal = true },
+    { name = "before-reset", block = "first", sequence = 22 },
+    { name = "reset", action = "reset" },
+    { name = "clean-start-after-reset", block = "first", sequence = 23 },
+    { name = "clean-terminal-after-reset", block = "last", sequence = 23, offset = 1, terminal = true, publish = "replacement" },
+]
+
+[blocks]
+first = [2, 0]
+last = [3, 1]
+duplicate = [0, 3]
+empty = []

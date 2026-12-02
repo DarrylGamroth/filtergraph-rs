@@ -33,7 +33,11 @@ end
 
 include("ml_llowfs_topology.jl")
 include("reconstructor_storage.jl")
+include("incremental_dense_reconstruction.jl")
 catalog = Dict(entry.label => describe(entry) for entry in FGA.algorithm_catalog())
 catalog["ml_llowfs_topology"] = ml_llowfs_topology_results(joinpath(@__DIR__, "ml_llowfs_topology.toml"))
 catalog["reconstructor_storage"] = reconstructor_storage_results(joinpath(@__DIR__, "reconstructor_storage.toml"))
+catalog["incremental_dense_reconstruction"] = incremental_dense_reconstruction_results(
+    TOML.parsefile(joinpath(@__DIR__, "incremental_dense_reconstruction.toml")),
+    TOML.parsefile(joinpath(@__DIR__, "reconstructor_storage.toml")))
 TOML.print(stdout, catalog)

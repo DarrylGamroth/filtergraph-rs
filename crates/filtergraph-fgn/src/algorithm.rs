@@ -11,7 +11,7 @@ use filtergraph_algorithms::{
     AlgorithmOperationPlan, AlgorithmOperationWorkspace, AlgorithmOutput, AlgorithmOutputs,
     AlgorithmProcessResult, AlgorithmProperties, ArrayLayout, DeclarationParameterPolicy,
     DeclaredParameters, ElementType, IncrementalDenseReconstructionExecutionError,
-    IncrementalDenseReconstructionPlan, NoDeclaredParameters, NoDeclaredProperties,
+    IncrementalDenseReconstructorF32Plan, NoDeclaredParameters, NoDeclaredProperties,
     PYRAMID_PUPIL_COUNT, PortDirection, PortPublication, PortRole,
     PyramidRowReconstructionExecutionError, PyramidRowReconstructionOutput,
     PyramidRowReconstructionPlan, RowBlockInfo, RowBlockResult, RuntimeDeclaredProperties,
@@ -938,7 +938,7 @@ impl ProgressiveReconstructionF32 for PyramidRowReconstructionPlan<f32> {
 
 /// Safe borrowed view reusing the existing synchronous output-row partitioner.
 struct IndexedMeasurementReconstruction<'a> {
-    plan: &'a IncrementalDenseReconstructionPlan<f32>,
+    plan: &'a IncrementalDenseReconstructorF32Plan,
     columns: &'a [u32],
 }
 
@@ -1207,7 +1207,7 @@ where
     if measurements.format.elements() != plan.block_capacity()
         || columns.format.elements() != plan.block_capacity()
         || count.format.elements() != 1
-        || output.format.elements() != plan.reconstructor().rows()
+        || output.format.elements() != plan.rows()
     {
         return Err(abi::EINVAL);
     }
@@ -1261,7 +1261,7 @@ where
         values,
         indices,
         count_value[0],
-        row_block_info(sample)?,
+        sample,
         |plan, values, indices, candidate| {
             let indexed = IndexedMeasurementReconstruction {
                 plan,

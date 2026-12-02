@@ -39,6 +39,7 @@ fn finite_fma_cancellation_is_accepted() {
 
 fn configuration(rows: usize) -> IncrementalDenseReconstructorF32Configuration {
     IncrementalDenseReconstructorF32Configuration {
+        coefficient_storage: "fp32".into(),
         measurement_count: 1,
         measurement_block_capacity: 1,
         blocks_per_sample: 1,
