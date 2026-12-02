@@ -254,6 +254,7 @@ fn large_frame_controller_declarations_match_direct_reconstruction_and_command_p
 
     let mut declared =
         ShackHartmannReconstructorF32::prepare(ShackHartmannReconstructorF32Configuration {
+            coefficient_storage: "fp32".into(),
             subaperture_count: SUBAPERTURE_COUNT,
             initial_reconstructor: Some(matrix),
             reconstructed_schema: CONTROLLER_RESIDUAL_ERROR_V1.into(),

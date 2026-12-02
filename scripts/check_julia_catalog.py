@@ -20,8 +20,6 @@ JULIA_ONLY = {"chopped-detector-difference-f32"}
 JULIA_FIELDS = {
     "incremental-dense-reconstructor-f32": {"coefficient_storage"},
     "pwfs-pupil-reconstructor-f32": {"coefficient_storage"},
-    "shwfs-reconstructor-f32": {"coefficient_storage"},
-    "scc-reconstructor-f32": {"coefficient_storage"},
     "pdm-feedback-to-vdm-f32": {"sparse_feedback"},
 }
 
@@ -42,22 +40,24 @@ def rust_catalog():
         )
         shutil.copyfile(ROOT / "Cargo.lock", project / "Cargo.lock")
         source = (HERE / "catalog/rust.rs").read_text()
-        for name in ("ml_llowfs_topology.rs", "ml_llowfs_topology.toml"):
-            shutil.copyfile(HERE / "catalog" / name, project / "src" / name)
+        for fixture in ("ml_llowfs_topology", "reconstructor_storage"):
+            for extension in ("rs", "toml"):
+                name = f"{fixture}.{extension}"
+                shutil.copyfile(HERE / "catalog" / name, project / "src" / name)
         # Use the compiler-reported label for every type selected by the bundle.
         calls = [f'({name}::NAME, describe::<{name}>()),' for name in selected]
         source += (
-            '\nmod ml_llowfs_topology;\nfn main() { let rows = vec![\n'
+            '\nmod ml_llowfs_topology;\nmod reconstructor_storage;\nfn main() { let rows = vec![\n'
             + '\n'.join(calls)
-            + '\n]; println!("{}", json!([rows, ml_llowfs_topology::run()])); }\n'
+            + '\n]; println!("{}", json!([rows, ml_llowfs_topology::run(), reconstructor_storage::run()])); }\n'
         )
         (project / "src/main.rs").write_text(source)
-        rows, topology = json.loads(subprocess.check_output(
+        rows, topology, reconstructors = json.loads(subprocess.check_output(
             ["cargo", "run", "--quiet", "--manifest-path", str(project / "Cargo.toml")], cwd=ROOT))
     entries = dict(rows)
     if len(rows) != len(entries):
         raise ValueError("duplicate Rust graph label")
-    return entries, topology
+    return entries, topology, reconstructors
 
 
 def compare_ml_llowfs_topology(rust, julia):
@@ -75,6 +75,32 @@ def compare_ml_llowfs_topology(rust, julia):
         ):
             raise SystemExit(f"ML LLOWFS topology {case}: {modes!r} (expected {reference!r})")
     print(f"ML LLOWFS asymmetric topology matches SimpleChains for {len(expected)} publications")
+
+
+def compare_reconstructor_storage(rust, julia):
+    fixture = tomllib.loads((HERE / "catalog/reconstructor_storage.toml").read_text())
+    labels = {"scc-reconstructor-f32", "shwfs-reconstructor-f32"}
+    for language, results in (("Rust", rust), ("Julia", julia)):
+        for mode in ("default", "fp32", "fp16"):
+            if results[mode].keys() != labels:
+                raise SystemExit(f"{language} {mode} reconstructor labels: {sorted(results[mode])!r}")
+            reference = fixture["fp32" if mode == "default" else mode]
+            expected = {
+                **reference,
+                "without-initial-reconstructor": [0.0] * len(reference["initial"]),
+                "after-rejected-replacement": reference["replacement"],
+            }
+            for label, outputs in results[mode].items():
+                for case, values in expected.items():
+                    if outputs[case] != values:
+                        raise SystemExit(
+                            f"{language} {label} {mode} {case}: "
+                            f"{outputs[case]!r} (expected {values!r})"
+                        )
+        for storage in ("structured-fp32", "bf16"):
+            if results[f"reject-{storage}"] is not True:
+                raise SystemExit(f"{language} accepted unsupported reconstructor storage {storage!r}")
+    print("SCC and Shack-Hartmann reconstruction match the FP32 and scaled FP16 oracles")
 
 
 def compare(rust, julia):
@@ -123,8 +149,10 @@ def main():
     command = ["julia", "--startup-file=no", f"--project={args.project or package}",
                str(HERE / "catalog/julia.jl"), str(package)]
     catalog = tomllib.loads(subprocess.check_output(command, text=True))
-    rust, rust_topology = rust_catalog()
+    rust, rust_topology, rust_reconstructors = rust_catalog()
     julia_topology = catalog.pop("ml_llowfs_topology")
+    julia_reconstructors = catalog.pop("reconstructor_storage")
+    compare_reconstructor_storage(rust_reconstructors, julia_reconstructors)
     compare(rust, catalog)
     compare_ml_llowfs_topology(rust_topology, julia_topology)
 

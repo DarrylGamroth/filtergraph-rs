@@ -51,14 +51,15 @@ static void test_dense_structured_declaration(const char *plugin)
 	spa_fgn_graph_free(graph);
 }
 
-static void test_dense_fp16_declaration(const char *plugin)
+static void check_fp16_reconstructor(const char *plugin, const char *declaration,
+		const char *input_port, const char *output_port, const char *matrix_schema)
 {
 	struct spa_fgn_graph *graph = NULL;
 	const struct spa_fgn_format *format;
 	char config[2200];
-	float values[3] = { 1, 2, 4 };
+	float values[4] = { 1, 2, 4, -2 };
 	float result[2] = { 71, 71 };
-	float replacement[6] = { 2.0009765625f, -1, 0, 0, 0.25f, 0.500244140625f };
+	float replacement[8] = { 2.0009765625f, -1, 0, 0, 0, 0.25f, 0.500244140625f, 0 };
 	struct raw_test_buffer input, output, parameter;
 	struct spa_buffer *inputs[] = { &input.buffer, NULL };
 	struct spa_buffer *outputs[] = { &output.buffer };
@@ -66,16 +67,15 @@ static void test_dense_fp16_declaration(const char *plugin)
 	 * the stored-coefficient path from a GEMV over the original FP32 values. */
 	int res = snprintf(config, sizeof(config),
 		"{ workers = { helpers = 3 } nodes = [ { type = ndarray name = dense plugin = \"%s\""
-		" label = dense-vector-reconstructor-f32 config = { input_count = 3 output_count = 2"
-		" coefficient_storage = fp16 initial_reconstructor = [ 1.00048828125 2 3 -1024.5 512 256 ]"
-		" input_schema = org.example.vector/1 output_schema = org.example.result/1 reconstructor_schema = org.example.matrix/1 } } ]"
-		" inputs = [ \"dense:ordered-input\" \"dense:reconstructor\" ] outputs = [ \"dense:output\" ] }", plugin);
+		" %s coefficient_storage = fp16 initial_reconstructor = [ 1.00048828125 2 3 0 -1024.5 512 256 0 ] } } ]"
+		" inputs = [ \"dense:%s\" \"dense:reconstructor\" ] outputs = [ \"dense:%s\" ] }",
+		plugin, declaration, input_port, output_port);
 	assert(res > 0 && (size_t)res < sizeof(config));
 	assert(spa_fgn_graph_new(config, &graph) == 0);
 	assert(spa_fgn_graph_get_port_format(graph, SPA_DIRECTION_INPUT, 1, &format) == 0);
 	assert(format->element_type == SPA_ELEMENT_TYPE_F32_LE && format->n_dimensions == 2 &&
-			format->shape[0] == 2 && format->shape[1] == 3);
-	assert(strcmp(format->schema, "org.example.matrix/1") == 0);
+			format->shape[0] == 2 && format->shape[1] == 4);
+	assert(strcmp(format->schema, matrix_schema) == 0);
 	init_raw_buffer(&input, values, sizeof(values));
 	init_raw_buffer(&output, result, sizeof(result));
 	init_raw_buffer(&parameter, replacement, sizeof(replacement));
@@ -103,6 +103,21 @@ static void test_dense_fp16_declaration(const char *plugin)
 	assert(output.header.seq == 0);
 	assert(spa_fgn_graph_deactivate(graph) == 0);
 	spa_fgn_graph_free(graph);
+}
+
+static void test_dense_fp16_declaration(const char *plugin)
+{
+	check_fp16_reconstructor(plugin,
+		"label = dense-vector-reconstructor-f32 config = { input_count = 4 output_count = 2"
+		" input_schema = org.example.vector/1 output_schema = org.example.result/1 reconstructor_schema = org.example.matrix/1",
+		"ordered-input", "output", "org.example.matrix/1");
+	check_fp16_reconstructor(plugin,
+		"label = scc-reconstructor-f32 config = { selected_pixel_count = 4 controller_coordinate_count = 2",
+		"selected-residuals", "controller-residual-error", "pipewireao/scc-reconstructor-f32/1");
+	check_fp16_reconstructor(plugin,
+		"label = shwfs-reconstructor-f32 config = { subaperture_count = 2 reconstructed_count = 2"
+		" reconstructed_schema = org.example.result/1",
+		"slopes", "reconstructed", "pipewireao/shwfs-reconstructor-f32/1");
 }
 
 static void test_shape_dense_ml_declarations(const char *plugin)

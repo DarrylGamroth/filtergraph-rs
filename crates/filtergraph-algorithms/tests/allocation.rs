@@ -2300,36 +2300,60 @@ fn warmed_cpu_processing_paths_allocate_no_heap_storage() {
         0
     );
     assert_eq!(allocations(|| conditioning.reset()), 0);
-    let mut scc_reconstructor = filtergraph_algorithms::SccReconstructorF32::prepare(
-        filtergraph_algorithms::SccReconstructorF32Configuration {
-            controller_coordinate_count: 3,
-            selected_pixel_count: 3,
-            initial_reconstructor: Some(vec![1.0, 2.0, 3.0, 0.0, 1.0, 0.0, -1.0, 0.5, 0.25]),
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        allocations(|| filtergraph_algorithms::SccReconstructorF32::process(
-            &mut scc_reconstructor,
-            &[1.0; 3],
-            &mut vector_output
+    for storage in ["fp32", "fp16"] {
+        let mut scc_reconstructor = filtergraph_algorithms::SccReconstructorF32::prepare(
+            filtergraph_algorithms::SccReconstructorF32Configuration {
+                coefficient_storage: storage.into(),
+                controller_coordinate_count: 3,
+                selected_pixel_count: 3,
+                initial_reconstructor: Some(vec![1.0, 2.0, 3.0, 0.0, 1.0, 0.0, -1.0, 0.5, 0.25]),
+            },
         )
-        .unwrap()),
-        0
-    );
-    assert_eq!(
-        allocations(|| {
-            assert!(
-                filtergraph_algorithms::SccReconstructorF32::process(
-                    &mut scc_reconstructor,
-                    &[1.0, 2.0, f32::NAN],
+        .unwrap();
+        assert_eq!(
+            allocations(|| filtergraph_algorithms::SccReconstructorF32::process(
+                &mut scc_reconstructor,
+                &[1.0; 3],
+                &mut vector_output
+            )
+            .unwrap()),
+            0
+        );
+        assert_eq!(
+            allocations(|| {
+                assert!(
+                    filtergraph_algorithms::SccReconstructorF32::process(
+                        &mut scc_reconstructor,
+                        &[1.0, 2.0, f32::NAN],
+                        &mut vector_output
+                    )
+                    .is_err()
+                );
+            }),
+            0
+        );
+        let mut shwfs = filtergraph_algorithms::ShackHartmannReconstructorF32::prepare(
+            filtergraph_algorithms::ShackHartmannReconstructorF32Configuration {
+                coefficient_storage: storage.into(),
+                subaperture_count: 1,
+                reconstructed_count: 3,
+                reconstructed_schema: "test/reconstructed/1".into(),
+                initial_reconstructor: Some(vec![1.0, -2.0, 3.5, 4.0, 5.0, -1.0]),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            allocations(
+                || filtergraph_algorithms::ShackHartmannReconstructorF32::process(
+                    &mut shwfs,
+                    &[1.0, 2.0],
                     &mut vector_output
                 )
-                .is_err()
-            );
-        }),
-        0
-    );
+                .unwrap()
+            ),
+            0
+        );
+    }
     assert_equivalence_port_allocations();
     assert_pyramid_pupil_flux_allocations();
     assert_scientific_contract_allocations();

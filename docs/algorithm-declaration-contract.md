@@ -25,10 +25,9 @@ an instantiated Julia environment, run:
 python3 scripts/check_julia_catalog.py ../JuliaFilterGraph --project /path/to/julia-environment
 ```
 
-The two catalogs share 85 labels, 424 data and parameter ports, and 480
-configuration field names after adding `tip-tilt-command-f32` to Rust. The 10
-shared declarations with runtime scalar properties were also prepared and
-compared. All 37 property names, IDs, units, defaults and bounds matched.
+The two catalogs share 85 labels, 424 data and parameter ports, and 482
+configuration field names. The 10 shared declarations with runtime scalar
+properties were also prepared and compared. All 37 property names, IDs, units, defaults and bounds matched.
 Prepared dimensions, bound schemas and numerical behavior require fixtures
 for the particular algorithm and configuration.
 
@@ -38,7 +37,7 @@ for the particular algorithm and configuration.
 | Rust FGN | `exposure-match-f32` | A native adapter for matching asynchronously arriving frames. Julia exposes matching through its synchronized-inputs API. This adapter is outside the scientific declaration count. |
 | Rust | `vector-conditioning-f32` | Existing graphs may condition an arbitrary number of vector components with caller-selected schemas. The shared `tip-tilt-command-f32` uses the same limiter with two X/Y optical-path-difference coefficients in metres. |
 | Julia | `chopped-detector-difference-f32` | A detector-image operation with strict acquisition metadata, image-shaped output and NaNs for invalid pixels. The shared `chopped-image-difference-f32` publishes a flat difference with separate validity. Julia reuses the chop-pair state and differencing logic. |
-| Julia | `coefficient_storage` on incremental dense, pyramid pupil, Shack–Hartmann and SCC reconstructors | These four named paths expose additional coefficient representations. Both languages support the storage setting on `dense-vector-reconstructor-f32`. |
+| Julia | `coefficient_storage` on incremental dense and pyramid pupil reconstructors | Julia also offers scaled `fp16` on these paths and `fp32-row-major` on the pyramid pupil reconstructor. Rust uses its prepared FP32 paths. |
 | Julia | `sparse_feedback` on `pdm-feedback-to-vdm-f32` | Selects bounded sparse feedback projection. Rust's compiled experimental projection has a different contract. |
 | Rust compatibility | `ml-llowfs-f32` | The original string preset `legacy-simplechains-llowfs-v1` can omit its schema bindings. Both graph runtimes accept the topology and explicit bindings described below. |
 
@@ -47,6 +46,15 @@ publication behavior. In particular, an ordered-vector reconstruction, a
 Shack–Hartmann reconstruction and a progressive detector readout can share
 matrix arithmetic while accepting different measurements. Retain their graph
 contracts when sharing a numerical kernel.
+
+### SCC and Shack–Hartmann reconstruction
+
+Both languages accept `coefficient_storage = "fp32"` (the default) or
+`"fp16"` on `scc-reconstructor-f32` and `shwfs-reconstructor-f32`.
+The choice applies at preparation and survives replacement through the Float32
+`reconstructor` parameter port. Matrix columns follow the selected dark-hole
+pixel order for SCC and interleaved X/Y slopes per subaperture for Shack–Hartmann.
+The cross-language numerical fixture checks both orders and row-scaled rounding.
 
 ### ML LLOWFS model configuration
 

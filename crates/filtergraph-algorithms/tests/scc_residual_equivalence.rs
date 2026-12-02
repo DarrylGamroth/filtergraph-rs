@@ -307,6 +307,7 @@ fn declared_parameter_replacement_and_reset_keep_selected_order_and_owned_refere
 #[test]
 fn reconstruction_preserves_named_controller_rows_and_rejects_before_writes_for_nonfinite_input() {
     let mut p = R::prepare(RC {
+        coefficient_storage: "fp32".into(),
         controller_coordinate_count: 2,
         selected_pixel_count: 3,
         initial_reconstructor: Some(vec![0.5, -1.25, 2.0, -0.75, 1.5, 0.25]),
@@ -332,6 +333,7 @@ fn reconstruction_preserves_named_controller_rows_and_rejects_before_writes_for_
     assert_eq!(output, [3.625, -1.875]);
     assert!(
         R::prepare(RC {
+            coefficient_storage: "fp32".into(),
             controller_coordinate_count: 0,
             selected_pixel_count: 3,
             initial_reconstructor: None
@@ -340,6 +342,7 @@ fn reconstruction_preserves_named_controller_rows_and_rejects_before_writes_for_
     );
     assert!(
         R::prepare(RC {
+            coefficient_storage: "fp32".into(),
             controller_coordinate_count: u32::MAX as usize / 4 + 1,
             selected_pixel_count: 1,
             initial_reconstructor: None

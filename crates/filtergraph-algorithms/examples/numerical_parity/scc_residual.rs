@@ -227,6 +227,7 @@ pub(super) fn run(source: &str, results: &mut Vec<Record>) -> Result<(), Box<dyn
     let m = c.controller_count;
     let n = c.selected_count;
     let configuration = |matrix| RC {
+        coefficient_storage: "fp32".into(),
         controller_coordinate_count: m,
         selected_pixel_count: n,
         initial_reconstructor: matrix,
