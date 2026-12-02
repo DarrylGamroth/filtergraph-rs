@@ -1,0 +1,57 @@
+# Generate a dense 512 x 512 matrix with these repeating row coefficients.
+# Override the first column so two equal inputs cancel on the first row.
+extent = 512
+coefficients = [1.0, 2.0, -0.5]
+first_column = [-1.0, 1.0, 1.5]
+replacement_scale = 2.0
+pdm_scale = 2.0
+
+# Each frame starts at a zero-based column. The small weight is 2^-33.
+[[frames]]
+name = "zero"
+start = 0
+count = 0
+weight = 0.0
+admitted = true
+
+[[frames]]
+name = "one"
+start = 0
+count = 1
+weight = 1.1641532182693481e-10
+admitted = true
+
+[[frames]]
+name = "support-limit"
+start = 1
+count = 64
+weight = 1.1641532182693481e-10
+admitted = true
+
+[[frames]]
+name = "over-support-limit"
+start = 1
+count = 65
+weight = 1.1641532182693481e-10
+admitted = false
+
+[[frames]]
+name = "large-weight"
+start = 1
+count = 1
+weight = 1.0
+admitted = false
+
+[[frames]]
+name = "cancellation"
+start = 0
+count = 2
+weight = 1.1641532182693481e-10
+admitted = false
+
+[rounding]
+# Generate positive but uneven Float32 operands from integer divisions.
+coefficient_divisors = [3, 7, 11]
+weight_divisor = 10_000_000_000
+count = 37
+stride = 7

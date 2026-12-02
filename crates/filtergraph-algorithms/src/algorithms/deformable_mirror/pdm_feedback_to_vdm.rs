@@ -12,9 +12,44 @@ use crate::algorithms::linear_algebra::multiply_row_major;
 use crate::{AlgorithmPlan, MatrixElement};
 
 use super::pdm_projection::{
-    PdmProjection, PdmProjectionError, PdmToVdmProjection, validate_pdm_projections,
-    validate_pdm_to_vdm_projections,
+    PdmProjection, PdmProjectionError, PdmProjectionStorage, PdmToVdmProjection,
+    validate_pdm_projections, validate_pdm_to_vdm_projections,
 };
+
+#[cfg(feature = "blas")]
+mod sparse_feedback;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FeedbackExecution {
+    Default,
+    DenseFallback,
+    #[cfg(feature = "blas")]
+    Sparse(sparse_feedback::SparseFeedback),
+}
+
+impl FeedbackExecution {
+    fn prepare<T: MatrixElement>(
+        enabled: bool,
+        selection: &VdmTruncation<T>,
+        pdms: &[PdmToVdmProjection<T>],
+        columns: usize,
+    ) -> Self {
+        if !enabled {
+            return Self::Default;
+        }
+        #[cfg(feature = "blas")]
+        if let [pdm] = pdms
+            && pdm.storage() == PdmProjectionStorage::Identity
+            && let VdmTruncation::RowMajor { matrix, .. } = selection
+            && let Some(sparse) = sparse_feedback::SparseFeedback::prepare(matrix, columns)
+        {
+            return Self::Sparse(sparse);
+        }
+        #[cfg(not(feature = "blas"))]
+        let _ = (selection, pdms, columns);
+        Self::DenseFallback
+    }
+}
 
 /// Storage selected for a prepared full-to-active VDM projection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -71,7 +106,7 @@ where
         for row in row_major.chunks_exact(full_vdm_size) {
             let mut selected = None;
             for (column, &coefficient) in row.iter().enumerate() {
-                if coefficient == T::zero() {
+                if coefficient.classify() == core::num::FpCategory::Zero {
                     continue;
                 }
                 if coefficient != T::one() || selected.is_some() {
@@ -129,14 +164,36 @@ where
         input: &[T],
         output: &mut [T],
         scratch: &mut [T],
+        execution: FeedbackExecution,
     ) {
         #[cfg(not(all(feature = "experimental-compact-projection", target_arch = "x86_64")))]
         let _ = scratch;
+        #[cfg(not(feature = "blas"))]
+        let _ = execution;
         match self {
             Self::Identity => output.copy_from_slice(input),
             Self::RowSelection(columns) => {
-                for (value, &column) in output.iter_mut().zip(columns.iter()) {
-                    *value = input[column];
+                let mut nonfinite = input.iter().enumerate().filter(|(_, x)| !x.is_finite());
+                if let Some((column, &first)) = nonfinite.next() {
+                    // A zero coefficient multiplying an omitted infinity or NaN
+                    // makes that row NaN. Only a row selecting the sole nonfinite
+                    // input can retain its value. Keep the same linear work as a gather.
+                    let selected_value = if nonfinite.next().is_none() {
+                        first
+                    } else {
+                        T::nan()
+                    };
+                    for (value, &selected) in output.iter_mut().zip(columns.iter()) {
+                        *value = if selected == column {
+                            selected_value
+                        } else {
+                            T::nan()
+                        };
+                    }
+                } else {
+                    for (value, &column) in output.iter_mut().zip(columns.iter()) {
+                        *value = input[column];
+                    }
                 }
             }
             Self::RowMajor {
@@ -144,8 +201,15 @@ where
                 #[cfg(all(feature = "experimental-compact-projection", target_arch = "x86_64"))]
                 compact,
             } => {
+                #[cfg(feature = "blas")]
+                if let FeedbackExecution::Sparse(sparse) = execution
+                    && sparse.try_multiply(matrix, input, output)
+                {
+                    return;
+                }
                 #[cfg(all(feature = "experimental-compact-projection", target_arch = "x86_64"))]
-                if let Some(compact) = compact
+                if execution == FeedbackExecution::Default
+                    && let Some(compact) = compact
                     && compact.try_multiply(active_vdm_size, input, output, scratch)
                 {
                     return;
@@ -325,6 +389,7 @@ pub struct PdmFeedbackToVdmPlan<T> {
     full_vdm_size: usize,
     physical_actuator_extent: usize,
     full_to_active: VdmTruncation<T>,
+    execution: FeedbackExecution,
     pdms: Arc<[PdmToVdmProjection<T>]>,
 }
 
@@ -373,6 +438,7 @@ where
             full_vdm_size,
             physical_actuator_extent,
             full_to_active,
+            execution: FeedbackExecution::Default,
             pdms,
         })
     }
@@ -428,16 +494,17 @@ where
         if full_to_active.iter().any(|value| !value.is_finite()) {
             return Err(PdmProjectionError::NonFiniteConfiguration);
         }
+        let selection =
+            VdmTruncation::prepare(self.active_vdm_size, self.full_vdm_size, full_to_active);
         Ok(Self {
-            active_vdm_size: self.active_vdm_size,
-            full_vdm_size: self.full_vdm_size,
-            physical_actuator_extent: self.physical_actuator_extent,
-            full_to_active: VdmTruncation::prepare(
-                self.active_vdm_size,
+            execution: FeedbackExecution::prepare(
+                self.execution != FeedbackExecution::Default,
+                &selection,
+                &self.pdms,
                 self.full_vdm_size,
-                full_to_active,
             ),
-            pdms: Arc::clone(&self.pdms),
+            full_to_active: selection,
+            ..self.clone()
         })
     }
 
@@ -453,11 +520,14 @@ where
             return Err(PdmProjectionError::ProjectionExtent);
         }
         Ok(Self {
-            active_vdm_size: self.active_vdm_size,
-            full_vdm_size: self.full_vdm_size,
-            physical_actuator_extent,
-            full_to_active: self.full_to_active.clone(),
+            execution: FeedbackExecution::prepare(
+                self.execution != FeedbackExecution::Default,
+                &self.full_to_active,
+                &pdms,
+                self.full_vdm_size,
+            ),
             pdms,
+            ..self.clone()
         })
     }
 
@@ -472,6 +542,20 @@ where
     pub(crate) fn workspace_is_compatible(&self, workspace: &PdmFeedbackToVdmWorkspace<T>) -> bool {
         workspace.full_vdm_feedback.len() == self.full_vdm_size
             && workspace.pdm_feedback.len() == self.full_vdm_size
+    }
+}
+
+impl PdmFeedbackToVdmPlan<f32> {
+    /// Opt into the bounded sparse-input reduction. Ineligible inputs and
+    /// calibrations use the ordinary projection. Replacement retains the option.
+    pub fn with_sparse_feedback(mut self, enabled: bool) -> Self {
+        self.execution = FeedbackExecution::prepare(
+            enabled,
+            &self.full_to_active,
+            &self.pdms,
+            self.full_vdm_size,
+        );
+        self
     }
 }
 
@@ -511,31 +595,43 @@ where
         {
             return Err(PdmFeedbackToVdmError::NonFiniteInput);
         }
-        workspace.full_vdm_feedback.fill(T::zero());
-        let mut offset = 0;
-        for pdm in self.pdms.iter() {
-            let end = offset + pdm.pdm_size;
-            pdm.project_to_vdm(
-                &pdm_constraint_feedback[offset..end],
-                &mut workspace.pdm_feedback,
-            );
-            for (sum, value) in workspace
-                .full_vdm_feedback
-                .iter_mut()
-                .zip(workspace.pdm_feedback.iter())
-            {
-                *sum = *sum + *value;
+        // An identity map preserves signed zeros, which select the dense fallback.
+        let full_feedback = match self.pdms.as_ref() {
+            [pdm] if pdm.storage() == PdmProjectionStorage::Identity => pdm_constraint_feedback,
+            [pdm] => {
+                pdm.project_to_vdm(pdm_constraint_feedback, &mut workspace.full_vdm_feedback);
+                &workspace.full_vdm_feedback
             }
-            offset = end;
-        }
+            _ => {
+                workspace.full_vdm_feedback.fill(T::zero());
+                let mut offset = 0;
+                for pdm in self.pdms.iter() {
+                    let end = offset + pdm.pdm_size;
+                    pdm.project_to_vdm(
+                        &pdm_constraint_feedback[offset..end],
+                        &mut workspace.pdm_feedback,
+                    );
+                    for (sum, value) in workspace
+                        .full_vdm_feedback
+                        .iter_mut()
+                        .zip(workspace.pdm_feedback.iter())
+                    {
+                        *sum = *sum + *value;
+                    }
+                    offset = end;
+                }
+                &workspace.full_vdm_feedback
+            }
+        };
         // All per-PDM projections are consumed, so their scratch is available
         // to gather the compact truncation input.
         self.full_to_active.multiply(
             self.active_vdm_size,
             self.full_vdm_size,
-            &workspace.full_vdm_feedback,
+            full_feedback,
             output,
             &mut workspace.pdm_feedback,
+            self.execution,
         );
         if output.iter().any(|value| !value.is_finite()) {
             return Err(PdmFeedbackToVdmError::NonFiniteOutput);
@@ -559,6 +655,7 @@ crate::filtergraph_algorithm! {
             active_vdm_count: usize = GraphRebuild;
             full_vdm_count: usize = GraphRebuild;
             physical_actuator_count: usize = GraphRebuild;
+            sparse_feedback: bool = GraphRebuild, default = false;
         }
         plan = PdmFeedbackToVdmPlan<f32>;
         properties = none;
@@ -619,7 +716,7 @@ crate::filtergraph_algorithm! {
                 configuration.full_vdm_count,
                 Arc::from(vec![0.0; active_full_extent]),
                 Arc::from([projection]),
-            )?;
+            )?.with_sparse_feedback(configuration.sparse_feedback);
             let workspace = plan.workspace();
             Ok((plan, workspace))
         }

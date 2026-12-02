@@ -34,6 +34,7 @@ end
 include("ml_llowfs_topology.jl")
 include("reconstructor_storage.jl")
 include("incremental_dense_reconstruction.jl")
+include("pdm_sparse_feedback.jl")
 catalog = Dict(entry.label => describe(entry) for entry in FGA.algorithm_catalog())
 catalog["ml_llowfs_topology"] = ml_llowfs_topology_results(joinpath(@__DIR__, "ml_llowfs_topology.toml"))
 catalog["reconstructor_storage"] = reconstructor_storage_results(joinpath(@__DIR__, "reconstructor_storage.toml"))
@@ -42,4 +43,6 @@ catalog["incremental_dense_reconstruction"] = incremental_dense_reconstruction_r
     TOML.parsefile(joinpath(@__DIR__, "reconstructor_storage.toml")))
 catalog["reconstructor_storage"]["pupil"] = pupil_reconstructor_storage_results(
     TOML.parsefile(joinpath(@__DIR__, "pupil_reconstructor_storage.toml")))
+catalog["pdm_sparse_feedback"] = pdm_sparse_feedback_results(
+    TOML.parsefile(joinpath(@__DIR__, "pdm_sparse_feedback.toml")))
 TOML.print(stdout, catalog)

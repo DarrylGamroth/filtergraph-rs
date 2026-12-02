@@ -215,6 +215,7 @@ fn native_declarations_match_the_direct_projection_chain() {
     .unwrap();
     let mut declared_pdm_feedback_to_vdm =
         PdmFeedbackToVdmF32::prepare(PdmFeedbackToVdmF32Configuration {
+            sparse_feedback: false,
             active_vdm_count: ACTIVE_VDM_SIZE,
             full_vdm_count: FULL_VDM_SIZE,
             physical_actuator_count: PDM_SIZE,
@@ -442,6 +443,7 @@ fn concatenated_matrices_preserve_multiple_controller_and_pdm_blocks() {
     })
     .unwrap();
     let mut declared_pdm_reverse = PdmFeedbackToVdmF32::prepare(PdmFeedbackToVdmF32Configuration {
+        sparse_feedback: false,
         active_vdm_count: 2,
         full_vdm_count: 2,
         physical_actuator_count: 2,
@@ -536,6 +538,7 @@ fn formats_preserve_coordinate_schemas_and_matrix_axes() {
     assert_eq!(vdm_to_pdm.formats()[4].shape(), &[2, 3]);
 
     let pdm_feedback_to_vdm = PdmFeedbackToVdmF32::prepare(PdmFeedbackToVdmF32Configuration {
+        sparse_feedback: false,
         active_vdm_count: ACTIVE_VDM_SIZE,
         full_vdm_count: FULL_VDM_SIZE,
         physical_actuator_count: PDM_SIZE,
@@ -636,6 +639,7 @@ fn declarations_reject_zero_and_overflowing_topologies() {
     );
     assert!(
         PdmFeedbackToVdmF32::prepare(PdmFeedbackToVdmF32Configuration {
+            sparse_feedback: false,
             active_vdm_count: 1,
             full_vdm_count: 0,
             physical_actuator_count: 1,
@@ -649,4 +653,26 @@ fn declarations_reject_zero_and_overflowing_topologies() {
         })
         .is_err()
     );
+}
+
+#[test]
+fn identity_feedback_preserves_the_sign_of_zero() {
+    for sparse_feedback in [false, true] {
+        let mut prepared = PdmFeedbackToVdmF32::prepare(PdmFeedbackToVdmF32Configuration {
+            active_vdm_count: 1,
+            full_vdm_count: 1,
+            physical_actuator_count: 1,
+            sparse_feedback,
+        })
+        .unwrap();
+        for port in [2, 3] {
+            prepared
+                .replace_parameter(port, AlgorithmInput::from(&[1.0_f32][..]))
+                .unwrap()
+                .unwrap();
+        }
+        let mut output = [0.0_f32];
+        PdmFeedbackToVdmF32::process(&mut prepared, &[-0.0], &mut output).unwrap();
+        assert_eq!(output[0].to_bits(), (-0.0_f32).to_bits());
+    }
 }

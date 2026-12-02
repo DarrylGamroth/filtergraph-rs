@@ -635,6 +635,7 @@ pub(super) fn run(source: &str, results: &mut Vec<Record>) -> Result<(), Box<dyn
     {
         let label = "pdm-feedback-to-vdm-f32";
         let mut p = PdmFeedbackToVdmF32::prepare(PdmFeedbackToVdmF32Configuration {
+            sparse_feedback: false,
             active_vdm_count: 3,
             full_vdm_count: 4,
             physical_actuator_count: 4,

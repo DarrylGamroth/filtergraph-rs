@@ -27,7 +27,7 @@ python3 scripts/check_julia_catalog.py ../JuliaFilterGraph --project /path/to/ju
 
 Add `--blas` to replay the same fixtures with Rust’s default OpenBLAS backend.
 
-The two catalogs share 85 labels, 424 data and parameter ports, and 484
+The two catalogs share 85 labels, 424 data and parameter ports, and 485
 configuration field names. The 10 shared declarations with runtime scalar
 properties were also prepared and compared. All 37 property names, IDs, units, defaults and bounds matched.
 Prepared dimensions, bound schemas and numerical behavior require fixtures
@@ -39,7 +39,6 @@ for the particular algorithm and configuration.
 | Rust FGN | `exposure-match-f32` | A native adapter for matching asynchronously arriving frames. Julia exposes matching through its synchronized-inputs API. This adapter is outside the scientific declaration count. |
 | Rust | `vector-conditioning-f32` | Existing graphs may condition an arbitrary number of vector components with caller-selected schemas. The shared `tip-tilt-command-f32` uses the same limiter with two X/Y optical-path-difference coefficients in metres. |
 | Julia | `chopped-detector-difference-f32` | A detector-image operation with strict acquisition metadata, image-shaped output and NaNs for invalid pixels. The shared `chopped-image-difference-f32` publishes a flat difference with separate validity. Julia reuses the chop-pair state and differencing logic. |
-| Julia | `sparse_feedback` on `pdm-feedback-to-vdm-f32` | Selects bounded sparse feedback projection. Rust's compiled experimental projection has a different contract. |
 | Rust compatibility | `ml-llowfs-f32` | The original string preset `legacy-simplechains-llowfs-v1` can omit its schema bindings. Both graph runtimes accept the topology and explicit bindings described below. |
 
 Other shared scientific labels distinguish input layout, measurement order or
@@ -47,6 +46,25 @@ publication behavior. In particular, an ordered-vector reconstruction, a
 Shack–Hartmann reconstruction and a progressive detector readout can share
 matrix arithmetic while accepting different measurements. Retain their graph
 contracts when sharing a numerical kernel.
+
+### Physical-DM feedback projection
+
+Both runtimes accept the optional Boolean `sparse_feedback` on
+`pdm-feedback-to-vdm-f32`. It defaults to `false`. With `true`, a single
+identity PDM-to-VDM map and a dense full-to-active matrix can project up to
+64 nonzero feedback coordinates directly. The matrix must have more than
+64 columns and at least 262,144 coefficients. Both FP32 parameter ports
+retain their existing matrix layout. Replacing either calibration recomputes
+eligibility and a rejected update leaves the active calibration in place.
+
+The sparse product skips positive zeros. A negative zero, a magnitude
+outside the calibrated range, or an ambiguous cancellation triggers the
+complete dense product. A single identity map preserves the sign of zero.
+Nonfinite input and projection overflow reject the frame, including overflow
+in a full-VDM coordinate omitted by the active selection. The Rust OpenBLAS
+build verifies round-to-nearest and gradual underflow on the processing thread.
+An unverified floating-point mode or a portable build uses the ordinary
+projection.
 
 ### SCC and Shack–Hartmann reconstruction
 

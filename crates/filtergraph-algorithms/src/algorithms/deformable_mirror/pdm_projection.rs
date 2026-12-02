@@ -41,7 +41,12 @@ where
                 .enumerate()
                 .all(|(row, values)| {
                     values.iter().enumerate().all(|(column, &coefficient)| {
-                        coefficient == if row == column { T::one() } else { T::zero() }
+                        if row == column {
+                            coefficient == T::one()
+                        } else {
+                            // Classify storage so DAZ at preparation cannot hide a coefficient.
+                            coefficient.classify() == core::num::FpCategory::Zero
+                        }
                     })
                 })
         {

@@ -1648,6 +1648,7 @@ fn warmed_cpu_processing_paths_allocate_no_heap_storage() {
         .unwrap();
     let mut declared_vdm_feedback =
         PdmFeedbackToVdmF32::prepare(PdmFeedbackToVdmF32Configuration {
+            sparse_feedback: false,
             active_vdm_count: 2,
             full_vdm_count: 2,
             physical_actuator_count: 2,
@@ -3406,4 +3407,34 @@ fn assert_scientific_contract_allocations() {
         0
     );
     assert_eq!(status, [1]);
+}
+
+#[test]
+fn sparse_feedback_frames_and_fallbacks_allocate_no_heap_storage() {
+    use filtergraph_algorithms::PdmToVdmProjection;
+    const N: usize = 512;
+    let mut identity = vec![0.0_f32; N * N];
+    for (i, row) in identity.chunks_exact_mut(N).enumerate() {
+        row[i] = 1.0;
+    }
+    let pdm = PdmToVdmProjection::new(N, identity.into()).unwrap();
+    let plan = PdmFeedbackToVdmPlan::from_pdm_to_vdm_projections(
+        N,
+        N,
+        vec![1.0; N * N].into(),
+        Arc::from([pdm]),
+    )
+    .unwrap()
+    .with_sparse_feedback(true);
+    let mut workspace = plan.workspace();
+    let mut input = [0.0_f32; N];
+    let mut output = [0.0; N];
+    for count in [0, 1, 64, 65] {
+        input[..count].fill(1.0e-10);
+        plan.process(&mut output, &mut workspace, &input).unwrap();
+        assert_eq!(
+            allocations(|| plan.process(&mut output, &mut workspace, &input).unwrap()),
+            0
+        );
+    }
 }
