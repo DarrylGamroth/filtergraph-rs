@@ -25,7 +25,9 @@ an instantiated Julia environment, run:
 python3 scripts/check_julia_catalog.py ../JuliaFilterGraph --project /path/to/julia-environment
 ```
 
-The two catalogs share 85 labels, 424 data and parameter ports, and 483
+Add `--blas` to replay the same fixtures with Rust’s default OpenBLAS backend.
+
+The two catalogs share 85 labels, 424 data and parameter ports, and 484
 configuration field names. The 10 shared declarations with runtime scalar
 properties were also prepared and compared. All 37 property names, IDs, units, defaults and bounds matched.
 Prepared dimensions, bound schemas and numerical behavior require fixtures
@@ -37,7 +39,6 @@ for the particular algorithm and configuration.
 | Rust FGN | `exposure-match-f32` | A native adapter for matching asynchronously arriving frames. Julia exposes matching through its synchronized-inputs API. This adapter is outside the scientific declaration count. |
 | Rust | `vector-conditioning-f32` | Existing graphs may condition an arbitrary number of vector components with caller-selected schemas. The shared `tip-tilt-command-f32` uses the same limiter with two X/Y optical-path-difference coefficients in metres. |
 | Julia | `chopped-detector-difference-f32` | A detector-image operation with strict acquisition metadata, image-shaped output and NaNs for invalid pixels. The shared `chopped-image-difference-f32` publishes a flat difference with separate validity. Julia reuses the chop-pair state and differencing logic. |
-| Julia | `coefficient_storage` on `pwfs-pupil-reconstructor-f32` | Julia also offers scaled `fp16` and explicit `fp32-row-major` on this node. Rust uses its prepared FP32 pupil path. |
 | Julia | `sparse_feedback` on `pdm-feedback-to-vdm-f32` | Selects bounded sparse feedback projection. Rust's compiled experimental projection has a different contract. |
 | Rust compatibility | `ml-llowfs-f32` | The original string preset `legacy-simplechains-llowfs-v1` can omit its schema bindings. Both graph runtimes accept the topology and explicit bindings described below. |
 
@@ -55,6 +56,15 @@ The choice applies at preparation and survives replacement through the Float32
 `reconstructor` parameter port. Matrix columns follow the selected dark-hole
 pixel order for SCC and interleaved X/Y slopes per subaperture for Shack–Hartmann.
 The cross-language numerical fixture checks both orders and row-scaled rounding.
+
+### Pyramid pupil reconstruction
+
+Both runtimes accept `coefficient_storage` values `"fp32"` (default), `"fp16"`
+and `"fp32-row-major"` on `pwfs-pupil-reconstructor-f32`. Each output row of
+the FP32 calibration contains all selected pixels from pupil 1, then pupils
+2, 3 and 4, in the same selected-pixel order. A complete replacement on the
+FP32 `reconstructor` port uses this order and retains the chosen storage.
+An invalid replacement leaves the previous calibration in effect.
 
 ### ML LLOWFS model configuration
 
@@ -441,8 +451,8 @@ concept. Omitting the marker MUST retain ordinary serial typed processing.
 For `DenseF32`, the declaration MUST represent one F32 data input, one F32
 data output, and a prepared matrix. Only plans that expose a
 `PreparedGemv<f32>` with row-major FP32 coefficients MAY use the host dense
-executor. A plan using row-scaled FP16 coefficients MUST evaluate its own
-product with FP32 ports and accumulation at every worker count. Native FilterGraph processing MUST continue to use the declaration's
+executor. Plans using row-scaled FP16 coefficients or the bounded row-major pupil
+reduction MUST evaluate their own product with FP32 ports and accumulation at every worker count. Native FilterGraph processing MUST continue to use the declaration's
 ordinary process body. An FGN adapter MAY route the marked operation to the
 host executor, but MUST preserve input validation, output completion, metadata,
 parameter adoption, numerical failure behavior, and the declared dense-F32

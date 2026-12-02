@@ -3111,34 +3111,37 @@ fn assert_equivalence_port_allocations() {
         }),
         0
     );
-    let mut pupil_reconstruction =
-        PyramidPupilReconstructorF32::prepare(PyramidPupilReconstructorF32Configuration {
-            selected_pixel_count: 1,
-            reconstructed_count: 2,
-            initial_reconstructor: Some(vec![1.0, 2.0, 3.0, 4.0, 4.0, 3.0, 2.0, 1.0]),
-            reconstructed_schema: "test.reconstructed/1".into(),
-        })
-        .unwrap();
-    assert_eq!(
-        allocations(|| {
-            PyramidPupilReconstructorF32::process(
-                &mut pupil_reconstruction,
-                &[1.0; 4],
-                &mut output,
-            )
+    for storage in ["fp32", "fp16", "fp32-row-major"] {
+        let mut pupil_reconstruction =
+            PyramidPupilReconstructorF32::prepare(PyramidPupilReconstructorF32Configuration {
+                coefficient_storage: storage.into(),
+                selected_pixel_count: 1,
+                reconstructed_count: 2,
+                initial_reconstructor: Some(vec![1.0, 2.0, 3.0, 4.0, 4.0, 3.0, 2.0, 1.0]),
+                reconstructed_schema: "test.reconstructed/1".into(),
+            })
             .unwrap();
-            pupil_reconstruction.reset();
-            assert!(
+        assert_eq!(
+            allocations(|| {
                 PyramidPupilReconstructorF32::process(
                     &mut pupil_reconstruction,
-                    &[f32::NAN; 4],
-                    &mut output
+                    &[0.001; 4],
+                    &mut output,
                 )
-                .is_err()
-            );
-        }),
-        0
-    );
+                .unwrap();
+                pupil_reconstruction.reset();
+                assert!(
+                    PyramidPupilReconstructorF32::process(
+                        &mut pupil_reconstruction,
+                        &[f32::NAN; 4],
+                        &mut output
+                    )
+                    .is_err()
+                );
+            }),
+            0
+        );
+    }
     let mut row_measurement =
         PyramidMeasurementBlockF32::prepare(PyramidMeasurementBlockF32Configuration {
             image_size: (4, 2),

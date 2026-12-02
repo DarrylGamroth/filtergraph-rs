@@ -6,6 +6,9 @@
 //! scientific algorithms can continue to forbid unsafe code.
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod row_major;
+pub use row_major::row_major_sgemv;
+
 use cblas::{Layout, Transpose};
 use core::ffi::{CStr, c_char, c_int};
 use openblas_src as _;

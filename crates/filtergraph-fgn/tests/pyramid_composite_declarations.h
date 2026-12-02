@@ -1,27 +1,97 @@
 /* SPDX-License-Identifier: MIT */
+static void test_pupil_reconstructor_storage(const char *plugin, const char *storage,
+		bool fp16, unsigned helpers)
+{
+	struct spa_fgn_graph *graph = NULL;
+	struct spa_fgn_graph_info info = { .struct_size = sizeof(info) };
+	const struct spa_fgn_format *format;
+	char config[2200];
+	float pixels[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+	float reconstructed[2] = { 71, 71 };
+	float replacement[16] = { 0, 0, 2.0009765625f, 0, 0, 0, 0, 0,
+			0, 0, 0, 0, 0, 0, 0, -2 };
+	struct raw_test_buffer input, output, parameter;
+	struct spa_buffer *inputs[] = { &input.buffer, NULL };
+	struct spa_buffer *outputs[] = { &output.buffer };
+	int res = snprintf(config, sizeof(config),
+		"{ workers = { helpers = %u } nodes = [ { type = ndarray name = dense plugin = \"%s\" label = pwfs-pupil-reconstructor-f32"
+		" config = { reconstructed_count = 2 selected_pixel_count = 2 %s"
+		" initial_reconstructor = [ 1.00048828125 2 3 4 5 6 7 8 0 -1 0 -1 0 -1 0 -1 ]"
+		" reconstructed_schema = test.pyramid/reconstructed/1 rate = [ 1000 1 ] } } ]"
+		" inputs = [ \"dense:reconstruction-pixels\" \"dense:reconstructor\" ] outputs = [ \"dense:reconstructed\" ] }",
+		helpers, plugin, storage);
+	assert(res > 0 && (size_t)res < sizeof(config));
+	assert(spa_fgn_graph_new(config, &graph) == 0);
+	assert(spa_fgn_graph_get_info(graph, &info) == 0 && info.n_lanes == helpers + 1);
+	assert(spa_fgn_graph_get_port_format(graph, SPA_DIRECTION_INPUT, 0, &format) == 0);
+	assert(format->element_type == SPA_ELEMENT_TYPE_F32_LE && format->n_dimensions == 2 &&
+			format->shape[0] == 4 && format->shape[1] == 2);
+	assert(format->layout == SPA_NDARRAY_LAYOUT_ROW_MAJOR);
+	assert(strcmp(format->schema, "pipewireao/pyramid-reconstruction-pixels-f32/1") == 0);
+	assert(spa_fgn_graph_get_port_format(graph, SPA_DIRECTION_INPUT, 1, &format) == 0);
+	assert(format->element_type == SPA_ELEMENT_TYPE_F32_LE && format->n_dimensions == 2 &&
+			format->shape[0] == 2 && format->shape[1] == 8);
+	assert(format->layout == SPA_NDARRAY_LAYOUT_ROW_MAJOR);
+	assert(strcmp(format->schema, "pipewireao/pwfs-reconstructor-f32/1") == 0);
+	assert(spa_fgn_graph_get_port_format(graph, SPA_DIRECTION_OUTPUT, 0, &format) == 0);
+	assert(format->element_type == SPA_ELEMENT_TYPE_F32_LE && format->n_dimensions == 1 &&
+			format->shape[0] == 2 && format->rate_num == 1000 && format->rate_denom == 1);
+	assert(strcmp(format->schema, "test.pyramid/reconstructed/1") == 0);
+
+	init_raw_buffer(&input, pixels, sizeof(pixels));
+	init_raw_buffer(&output, reconstructed, sizeof(reconstructed));
+	init_raw_buffer(&parameter, replacement, sizeof(replacement));
+	input.header = (struct spa_meta_header){ .seq = 251, .offset = 17, .pts = 456789 };
+	assert(spa_fgn_graph_activate(graph) == 0);
+	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == 0);
+	float initial = fp16 ? 204.0f : 204.00048828125f;
+	assert(reconstructed[0] == initial && reconstructed[1] == -20);
+	assert(output.chunk.size == sizeof(reconstructed) && output.header.seq == 251 &&
+			output.header.offset == 17 && output.header.pts == 456789);
+
+	pixels[0] = NAN;
+	input.header.seq++;
+	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) < 0);
+	assert(reconstructed[0] == initial && reconstructed[1] == -20);
+	assert(output.header.seq == 0 && output.chunk.size == 0);
+	pixels[0] = 1;
+	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == 0);
+	assert(output.header.seq == 252);
+
+	parameter.header.seq = 10;
+	input.header.seq++;
+	assert(spa_fgn_graph_update_parameter(graph, 1, &parameter.buffer) == 0);
+	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == SPA_FGN_PROCESS_RESULT_PROPS_CHANGED);
+	float rebound = fp16 ? 6.0f : 6.0029296875f;
+	assert(reconstructed[0] == rebound && reconstructed[1] == -16);
+	assert(output.chunk.size == sizeof(reconstructed) && output.header.seq == 253 &&
+			output.header.offset == 17 && output.header.pts == 456789);
+
+	/* FP16 overflow and nonfinite FP32 coefficients leave the active matrix intact. */
+	replacement[0] = fp16 ? FLT_MAX : NAN;
+	parameter.header.seq++;
+	input.header.seq++;
+	assert(spa_fgn_graph_update_parameter(graph, 1, &parameter.buffer) < 0);
+	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == 0);
+	assert(reconstructed[0] == rebound && reconstructed[1] == -16);
+	assert(output.chunk.size == sizeof(reconstructed) && output.header.seq == 254);
+	assert(spa_fgn_graph_deactivate(graph) == 0);
+	spa_fgn_graph_free(graph);
+}
+
 static void test_pyramid_composite_declarations(const char *plugin)
 {
 	struct spa_fgn_graph *graph = NULL;
 	char config[2200];
-	float pixels[8] = { 1, 2, 3, 4, 5, 6, 7, 8 }, reconstructed[2] = { 71, 71 };
+	float reconstructed[2] = { 71, 71 };
 	struct raw_test_buffer input, output;
 	struct spa_buffer *inputs[] = { &input.buffer };
 	struct spa_buffer *outputs[] = { &output.buffer };
-	int res = snprintf(config, sizeof(config),
-		"{ nodes = [ { type = ndarray name = dense plugin = \"%s\" label = pwfs-pupil-reconstructor-f32"
-		" config = { reconstructed_count = 2 selected_pixel_count = 2"
-		" initial_reconstructor = [ 1 2 3 4 5 6 7 8 0 -1 0 -1 0 -1 0 -1 ] reconstructed_schema = test.pyramid/reconstructed/1 } } ]"
-		" inputs = [ \"dense:reconstruction-pixels\" ] outputs = [ \"dense:reconstructed\" ] }", plugin);
-	assert(res > 0 && (size_t)res < sizeof(config)); assert(spa_fgn_graph_new(config, &graph) == 0);
-	init_raw_buffer(&input, pixels, sizeof(pixels)); init_raw_buffer(&output, reconstructed, sizeof(reconstructed));
-	input.header.seq = 251; input.header.offset = 17;
-	assert(spa_fgn_graph_activate(graph) == 0); assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 1) == 0);
-	assert(reconstructed[0] == 204 && reconstructed[1] == -20 && output.header.seq == 251 && output.header.offset == 17);
-	pixels[0] = NAN; input.header.seq = 252;
-	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 1) < 0);
-	assert(reconstructed[0] == 204 && reconstructed[1] == -20 && output.header.seq == 0 && output.chunk.size == 0);
-	pixels[0] = 1; assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 1) == 0); assert(output.header.seq == 252);
-	assert(spa_fgn_graph_deactivate(graph) == 0); spa_fgn_graph_free(graph);
+	int res;
+
+	test_pupil_reconstructor_storage(plugin, "", false, 0);
+	test_pupil_reconstructor_storage(plugin, "coefficient_storage = fp16", true, 3);
+	test_pupil_reconstructor_storage(plugin, "coefficient_storage = fp32-row-major", false, 3);
 
 	/* Current I4Q boundary is interleaved XY; matrix columns are all X then all Y. */
 	res = snprintf(config, sizeof(config),

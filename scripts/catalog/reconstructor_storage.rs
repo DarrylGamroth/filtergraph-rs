@@ -1,8 +1,9 @@
 use filtergraph_algorithms::{
-    AlgorithmDeclaration, AlgorithmInput, AlgorithmOutput, DeclarationProcessError, GemvError,
-    PreparedAlgorithm, PreparedGemvError, SccReconstructorF32, SccReconstructorF32Configuration,
-    ShackHartmannReconstructorF32, ShackHartmannReconstructorF32Configuration,
-    schemas::CONTROLLER_RESIDUAL_ERROR_V1,
+    AlgorithmDeclaration, AlgorithmInput, AlgorithmOutput, DeclarationParameterError,
+    DeclarationProcessError, GemvError, PreparedAlgorithm, PreparedGemvError,
+    PyramidPupilReconstructorF32, PyramidPupilReconstructorF32Configuration, SccReconstructorF32,
+    SccReconstructorF32Configuration, ShackHartmannReconstructorF32,
+    ShackHartmannReconstructorF32Configuration, schemas::CONTROLLER_RESIDUAL_ERROR_V1,
 };
 use serde_json::{Map, Value, json};
 use toml::Table;
@@ -27,6 +28,10 @@ where
         .position(|port| port.name() == "reconstructor")
         .unwrap();
     let frame = values(fixture, "input");
+    let small_frame = fixture.get("small_input_scale").map(|value| {
+        let scale = value.as_float().unwrap() as f32;
+        frame.iter().map(|value| value * scale).collect::<Vec<_>>()
+    });
     let mut invalid_frame = frame.clone();
     invalid_frame[1] = f32::NAN;
     let mut output = [71.0; 3];
@@ -50,6 +55,10 @@ where
     outputs.insert("without-initial-reconstructor".into(), json!(output));
     process(&mut prepared, &frame, &mut output).unwrap();
     outputs.insert("initial".into(), json!(output));
+    if let Some(frame) = &small_frame {
+        process(&mut prepared, frame, &mut output).unwrap();
+        outputs.insert("initial-small".into(), json!(output));
+    }
 
     let mut calibration = values(fixture, "replacement");
     prepared
@@ -60,19 +69,33 @@ where
     process(&mut prepared, &frame, &mut output).unwrap();
     outputs.insert("replacement".into(), json!(output));
 
-    calibration[1] = f32::INFINITY;
-    for invalid in [&calibration[1..], calibration.as_slice()] {
-        assert!(
-            prepared
-                .replace_parameter(parameter_port, AlgorithmInput::from(invalid))
-                .unwrap()
-                .is_err()
-        );
+    if let Some(frame) = &small_frame {
+        process(&mut prepared, frame, &mut output).unwrap();
+        outputs.insert("replacement-small".into(), json!(output));
     }
+
+    assert!(
+        prepared
+            .replace_parameter(parameter_port, AlgorithmInput::from(&calibration[1..]))
+            .unwrap()
+            .is_err()
+    );
+    process(&mut prepared, &frame, &mut output).unwrap();
+    assert_eq!(json!(output), outputs["replacement"]);
+    calibration[1] = f32::INFINITY;
+    assert!(matches!(
+        prepared
+            .replace_parameter(parameter_port, AlgorithmInput::from(calibration.as_slice()))
+            .unwrap(),
+        Err(DeclarationParameterError::Algorithm(
+            PreparedGemvError::NonFiniteMatrix
+        ))
+    ));
     process(&mut prepared, &frame, &mut output).unwrap();
     outputs.insert("after-rejected-replacement".into(), json!(output));
+    let overflowing_frame = vec![f32::MAX; frame.len()];
     assert!(matches!(
-        process(&mut prepared, &[f32::MAX; 4], &mut output),
+        process(&mut prepared, &overflowing_frame, &mut output),
         Err(DeclarationProcessError::Algorithm(
             GemvError::NonFiniteOutput
         ))
@@ -138,6 +161,55 @@ pub(super) fn run() -> Value {
         outputs.insert(
             format!("reject-{storage}"),
             json!(scc_prepare(&scc).is_err() && shwfs_prepare(&shwfs).is_err()),
+        );
+    }
+    outputs.insert("pupil".into(), pupil_results());
+    json!(outputs)
+}
+
+fn pupil_results() -> Value {
+    let fixture: Table = toml::from_str(include_str!("pupil_reconstructor_storage.toml")).unwrap();
+    let initial = json!(values(&fixture, "initial"));
+    let mut config = json!({
+        "reconstructed_count": 3,
+        "selected_pixel_count": 2,
+        "reconstructed_schema": CONTROLLER_RESIDUAL_ERROR_V1,
+    });
+    let prepare = |config: &Value| {
+        let configuration: PyramidPupilReconstructorF32Configuration =
+            serde_json::from_value(config.clone()).unwrap_or_else(|error| {
+                panic!(
+                    "{} configuration: {error}",
+                    PyramidPupilReconstructorF32::NAME
+                )
+            });
+        PyramidPupilReconstructorF32::prepare(configuration)
+    };
+    let mut outputs = Map::new();
+    for (name, storage) in [
+        ("default", None),
+        ("fp32", Some("fp32")),
+        ("fp16", Some("fp16")),
+        ("fp32-row-major", Some("fp32-row-major")),
+    ] {
+        if let Some(storage) = storage {
+            config["coefficient_storage"] = json!(storage);
+        }
+        config["initial_reconstructor"] = json!([]);
+        assert!(prepare(&config).is_err());
+        config["initial_reconstructor"] = Value::Null;
+        let without_initial = prepare(&config).unwrap();
+        config["initial_reconstructor"] = initial.clone();
+        outputs.insert(
+            name.into(),
+            exercise(&fixture, prepare(&config).unwrap(), without_initial),
+        );
+    }
+    for storage in ["structured-fp32", "bf16"] {
+        config["coefficient_storage"] = json!(storage);
+        outputs.insert(
+            format!("reject-{storage}"),
+            json!(prepare(&config).is_err()),
         );
     }
     json!(outputs)

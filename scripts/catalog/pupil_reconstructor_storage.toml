@@ -1,0 +1,32 @@
+# Two selected pixels per pupil, with all four complete pupil blocks in order.
+input = [-3.0, 5.0, 2.0, -7.0, 1.0, 6.0, -4.0, 3.0]
+# 2^-32 gives a second frame within Julia's row-major input limit. The
+# unscaled frame exceeds that limit but still has a finite reconstruction.
+small_input_scale = 2.3283064365386963e-10
+
+# Row-major calibration with scales 2^0, 2^-18 and 2^20. The coefficients
+# include halfway cases that round both up and down to even binary16 values.
+initial = [
+    1.00048828125, -0.500732421875, 0.2501220703125, -0.12518310546875, 0.5, -0.75, 0.125, 0.375,
+    -1.4309771358966827e-06, 6.677582859992981e-06, -4.770699888467789e-07, 1.9082799553871155e-06,
+    -1.430511474609375e-06, 3.337860107421875e-06, 9.5367431640625e-07, -2.384185791015625e-06,
+    524544.0, 262272.0, -1442304.0, 131264.0, 786432.0, -524288.0, 262144.0, -131072.0,
+]
+# The replacement changes the row scales and includes a zero row.
+replacement = [
+    1280.5, 256.125, 768.25, 512.25, -768.0, 128.0, 512.0, -384.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    3.056228160858154e-05, -0.0001831650733947754, 0.0002442598342895508, -9.15825366973877e-05,
+    0.0001220703125, -6.103515625e-05, 9.1552734375e-05, 0.00018310546875,
+]
+
+# Each row's products share a power-of-two denominator, and the sum of their
+# absolute numerators fits in 24 bits. Both storage oracles are exact in FP32
+# under any reduction order, including after scaling the input by 2^-32.
+[fp32]
+initial = [-7.50360107421875, 3.099814057350159e-05, -7866816.0]
+replacement = [-7810.125, 0.0, 6.105005741119385e-05]
+
+[fp16]
+initial = [-7.503173828125, 3.0994415283203125e-05, -7866112.0]
+replacement = [-7808.0, 0.0, 6.085634231567383e-05]

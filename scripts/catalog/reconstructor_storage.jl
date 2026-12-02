@@ -1,10 +1,10 @@
 using Test
 
-function exercise_reconstructor(prepared, without_initial, frame, calibration)
+function exercise_reconstructor(prepared, without_initial, frame, calibration; small_input_scale=nothing)
     output = fill(71f0, 3)
     invalid_frame = copy(frame)
     invalid_frame[2] = NaN32
-    short_frame = frame isa AbstractVector ? frame[3:end] : frame[2:end, :]
+    short_frame = selectdim(frame, 1, 2:size(frame, 1))
     @test_throws DimensionMismatch FGA.process!(output, prepared, short_frame)
     @assert FGA.process!(output, prepared, invalid_frame) === DenseReconstructionNonFiniteInput
     @assert all(==(71f0), output)
@@ -12,25 +12,34 @@ function exercise_reconstructor(prepared, without_initial, frame, calibration)
     @assert FGA.process!(output, without_initial, frame) === nothing
     without_initial_reconstructor = copy(output)
     @assert FGA.process!(output, prepared, frame) === nothing
-    initial = copy(output)
+    outputs = Dict("without-initial-reconstructor" => without_initial_reconstructor,
+        "initial" => copy(output))
+    if !isnothing(small_input_scale)
+        @assert FGA.process!(output, prepared, frame .* small_input_scale) === nothing
+        outputs["initial-small"] = copy(output)
+    end
 
     # Reshape the row-major calibration into Julia's logical matrix.
-    source = permutedims(reshape(calibration, 4, 3))
+    source = permutedims(reshape(calibration, length(frame), length(output)))
     replace_parameter!(prepared, :reconstructor, source)
     fill!(source, 0f0)
     @assert FGA.process!(output, prepared, frame) === nothing
-    replacement = copy(output)
+    outputs["replacement"] = copy(output)
+    if !isnothing(small_input_scale)
+        @assert FGA.process!(output, prepared, frame .* small_input_scale) === nothing
+        outputs["replacement-small"] = copy(output)
+    end
 
-    source[1, 2] = Inf32
     @test_throws DimensionMismatch replace_parameter!(prepared, :reconstructor, source[2:end, :])
+    @assert FGA.process!(output, prepared, frame) === nothing
+    @assert output == outputs["replacement"]
+    source[1, 2] = Inf32
     @test_throws ArgumentError replace_parameter!(prepared, :reconstructor, source)
     @assert FGA.process!(output, prepared, frame) === nothing
-    after_rejected_replacement = copy(output)
+    outputs["after-rejected-replacement"] = copy(output)
     @assert FGA.process!(output, prepared, fill(floatmax(Float32), size(frame))) ===
         DenseReconstructionNonFiniteOutput
-    return Dict("without-initial-reconstructor" => without_initial_reconstructor,
-        "initial" => initial, "replacement" => replacement,
-        "after-rejected-replacement" => after_rejected_replacement)
+    return outputs
 end
 
 function reconstructor_storage_results(path)
@@ -68,6 +77,33 @@ function reconstructor_storage_results(path)
     for storage in ("structured-fp32", "bf16")
         @test_throws ArgumentError scc_prepare(initial; coefficient_storage=storage)
         @test_throws ArgumentError shwfs_prepare(initial; coefficient_storage=storage)
+        outputs["reject-" * storage] = true
+    end
+    return outputs
+end
+
+function pupil_reconstructor_storage_results(fixture)
+    initial = Float32.(fixture["initial"])
+    calibration = Float32.(fixture["replacement"])
+    # The logical input has pupils along its first axis. Keep each pupil's
+    # complete local pixel order on that row, distinct from Julia's vec order.
+    frame = permutedims(reshape(Float32.(fixture["input"]), 2, 4))
+    pupil_prepare(values; storage...) = prepare_algorithm(PyramidPupilReconstructorF32,
+        PyramidPupilReconstructorF32Configuration(;
+            reconstructed_count=3, selected_pixel_count=2, initial_reconstructor=values,
+            reconstructed_schema=CONTROLLER_RESIDUAL_ERROR_V1, storage...))
+
+    outputs = Dict{String,Any}()
+    for (mode, storage) in (("default", (;)), ("fp32", (; coefficient_storage="fp32")),
+            ("fp16", (; coefficient_storage="fp16")),
+            ("fp32-row-major", (; coefficient_storage="fp32-row-major")))
+        @test_throws DimensionMismatch pupil_prepare(Float32[]; storage...)
+        outputs[mode] = exercise_reconstructor(pupil_prepare(initial; storage...),
+            pupil_prepare(nothing; storage...), frame, calibration;
+            small_input_scale=Float32(fixture["small_input_scale"]))
+    end
+    for storage in ("structured-fp32", "bf16")
+        @test_throws ArgumentError pupil_prepare(initial; coefficient_storage=storage)
         outputs["reject-" * storage] = true
     end
     return outputs

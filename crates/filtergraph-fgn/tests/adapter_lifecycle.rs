@@ -1087,9 +1087,8 @@ fn short_output_and_misaligned_input_do_not_publish_or_advance_history() {
     assert_eq!(result, [6.0, 4.0]);
 }
 
-#[cfg(not(feature = "blas"))]
 #[test]
-fn dense_host_executor_failure_does_not_publish_a_frame_and_can_recover() {
+fn pupil_reconstructor_dispatches_by_coefficient_storage() {
     use core::cell::Cell;
     use filtergraph_algorithms::PyramidPupilReconstructorF32;
     use filtergraph_fgn::{AlgorithmInstance, descriptor_with};
@@ -1130,35 +1129,99 @@ fn dense_host_executor_failure_does_not_publish_a_frame_and_can_recover() {
             c"reconstructor".as_ptr(),
         ),
     ];
-    let mut host = DenseExecutor {
+    unsafe extern "C" fn lanes(data: *mut c_void, _task: *const abi::LanesTask) -> i32 {
+        // The fixture stays live through synchronous processing.
+        let host = unsafe { &*data.cast::<DenseExecutor>() };
+        host.calls.set(host.calls.get() + 1);
+        -abi::EINVAL
+    }
+
+    let host = DenseExecutor {
         result: Cell::new(0),
         calls: Cell::new(0),
     };
-    let instance = Instance::with_executor(
-        descriptor_with::<AlgorithmInstance<PyramidPupilReconstructorF32>>(
-            c"pyramid-pupil-reconstructor-f32".as_ptr(), 3, PORTS.as_ptr(),
-        ),
-        c"{\"reconstructed_count\":1,\"selected_pixel_count\":1,\"initial_reconstructor\":[1.0,2.0,3.0,4.0],\"reconstructed_schema\":\"test/modes/1\"}",
-        abi::Executor { run_dense_f32: Some(dense), data: (&raw mut host).cast(), ..executor() },
-    ).unwrap();
-    let mut output = [17.0];
-    for (mut samples, result, expected, bytes, calls) in [
-        ([f32::NAN, 2.0, 3.0, 4.0], 0, -abi::EINVAL, 0, 0),
-        ([1.0, 2.0, 3.0, 4.0], -abi::ENOMEM, -abi::ENOMEM, 0, 1),
-        ([1.0, 2.0, 3.0, 4.0], 1, -abi::EINVAL, 0, 2),
-        ([1.0, 2.0, 3.0, 4.0], 0, 0, 4, 3),
-    ] {
-        host.result.set(result);
-        let (size, _) = with_buffer(&mut output, instance.format(1).unwrap(), None, |output| {
-            with_buffer(&mut samples, instance.format(0).unwrap(), None, |input| {
-                assert_eq!(
-                    unsafe { instance.process(&[input, DISCONNECTED], &mut [output]) },
-                    expected
-                );
+    let make_instance = |configuration: &CStr| {
+        Instance::with_executor(
+            descriptor_with::<AlgorithmInstance<PyramidPupilReconstructorF32>>(
+                c"pwfs-pupil-reconstructor-f32".as_ptr(),
+                PORTS.len() as u32,
+                PORTS.as_ptr(),
+            ),
+            configuration,
+            abi::Executor {
+                data: core::ptr::from_ref(&host).cast_mut().cast(),
+                n_lanes: 4,
+                cache_line_size: 64,
+                run_dense_f32: Some(dense),
+                run_lanes: Some(lanes),
+                ..executor()
+            },
+        )
+        .unwrap()
+    };
+
+    if !cfg!(feature = "blas") {
+        let instance = make_instance(
+            c"{\"reconstructed_count\":1,\"selected_pixel_count\":1,\"initial_reconstructor\":[1,2,3,4],\"reconstructed_schema\":\"test/modes/1\"}",
+        );
+        let mut output = [17.0];
+        for (mut samples, result, expected, bytes, calls) in [
+            ([f32::NAN, 2.0, 3.0, 4.0], 0, -abi::EINVAL, 0, 0),
+            ([1.0, 2.0, 3.0, 4.0], -abi::ENOMEM, -abi::ENOMEM, 0, 1),
+            ([1.0, 2.0, 3.0, 4.0], 1, -abi::EINVAL, 0, 2),
+            ([1.0, 2.0, 3.0, 4.0], 0, 0, 4, 3),
+        ] {
+            host.result.set(result);
+            let (size, _) = with_buffer(&mut output, instance.format(1).unwrap(), None, |output| {
+                with_buffer(&mut samples, instance.format(0).unwrap(), None, |input| {
+                    assert_eq!(
+                        unsafe { instance.process(&[input, DISCONNECTED], &mut [output]) },
+                        expected
+                    );
+                });
             });
-        });
-        assert_eq!(size, bytes);
-        assert_eq!(host.calls.get(), calls);
+            assert_eq!(size, bytes);
+            assert_eq!(host.calls.get(), calls);
+        }
+        assert_eq!(output, [30.0]);
     }
-    assert_eq!(output, [30.0]);
+
+    host.result.set(-abi::ENOMEM);
+    host.calls.set(0);
+    for (configuration, expected, rebound) in [
+        (
+            c"{\"reconstructed_count\":1,\"selected_pixel_count\":1,\"coefficient_storage\":\"fp16\",\"initial_reconstructor\":[1.00048828125,2,3,4],\"reconstructed_schema\":\"test/modes/1\"}",
+            30.0,
+            4.0,
+        ),
+        (
+            c"{\"reconstructed_count\":1,\"selected_pixel_count\":1,\"coefficient_storage\":\"fp32-row-major\",\"initial_reconstructor\":[1.00048828125,2,3,4],\"reconstructed_schema\":\"test/modes/1\"}",
+            30.00048828125,
+            4.001953125,
+        ),
+    ] {
+        let instance = make_instance(configuration);
+        let mut output = [17.0];
+        for (rebind, expected) in [(false, expected), (true, rebound)] {
+            if rebind {
+                with_buffer(
+                    &mut [0.0, 2.0009765625, 0.0, 0.0],
+                    instance.format(2).unwrap(),
+                    Some(10),
+                    |parameter| unsafe {
+                        let prepared = instance.prepare(2, &parameter).unwrap();
+                        (instance.descriptor.commit_parameter.unwrap())(instance.data, prepared);
+                    },
+                );
+            }
+            let (size, _) = with_buffer(&mut output, instance.format(1).unwrap(), None, |output| {
+                with_buffer(&mut [1.0, 2.0, 3.0, 4.0], instance.format(0).unwrap(), None, |input| {
+                    assert_eq!(unsafe { instance.process(&[input, DISCONNECTED], &mut [output]) }, 0);
+                });
+            });
+            assert_eq!(size, size_of::<f32>() as u32);
+            assert_eq!(output, [expected]);
+            assert_eq!(host.calls.get(), 0);
+        }
+    }
 }

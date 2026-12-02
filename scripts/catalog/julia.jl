@@ -40,4 +40,6 @@ catalog["reconstructor_storage"] = reconstructor_storage_results(joinpath(@__DIR
 catalog["incremental_dense_reconstruction"] = incremental_dense_reconstruction_results(
     TOML.parsefile(joinpath(@__DIR__, "incremental_dense_reconstruction.toml")),
     TOML.parsefile(joinpath(@__DIR__, "reconstructor_storage.toml")))
+catalog["reconstructor_storage"]["pupil"] = pupil_reconstructor_storage_results(
+    TOML.parsefile(joinpath(@__DIR__, "pupil_reconstructor_storage.toml")))
 TOML.print(stdout, catalog)

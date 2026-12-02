@@ -113,6 +113,18 @@ original direct GEMV. Native Rust callers constructing their configuration
 structs must supply the storage field. Their prepared plan exposes the same
 dense operation query as the vector reconstructor.
 
+`pwfs-pupil-reconstructor-f32` defaults to the existing FP32 pupil product.
+`"fp16"` uses the same row-scaled format as the other reconstructors.
+`"fp32-row-major"` evaluates four contiguous coefficient rows at a time and
+uses the same allocation for the ordinary FP32 fallback. The plan bounds the
+difference in summation order to 1e-7 per output coordinate using the
+largest absolute row sum and the maximum input magnitude. The bound is
+recomputed when the calibration changes. Inputs outside that bound, an
+unverified floating-point mode, and builds without BLAS use the ordinary
+FP32 product. Both explicit modes execute within the declaration at any
+worker count. Native Rust configuration literals must supply the storage
+field. Use the declaration's `process` method for all three modes.
+
 `incremental-dense-reconstructor-f32` accepts the same `"fp32"` default and
 `"fp16"` option. It reads packed columns in received measurement order,
 including on native helper lanes. The FP16 plan owns the packed matrix and

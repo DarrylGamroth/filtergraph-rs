@@ -26,6 +26,7 @@ fn pupil_reconstructor_is_the_typed_dense_operation_with_pwfs_schemas() {
 
     let mut declared =
         PyramidPupilReconstructorF32::prepare(PyramidPupilReconstructorF32Configuration {
+            coefficient_storage: "fp32".into(),
             reconstructed_count: RECONSTRUCTED,
             selected_pixel_count: SELECTED_PIXELS,
             initial_reconstructor: Some(matrix),
@@ -77,6 +78,7 @@ fn specialized_pupil_dispatch_preserves_both_openblas_overflow_outcomes() {
     matrix[16] = f32::MAX;
     let mut declared =
         PyramidPupilReconstructorF32::prepare(PyramidPupilReconstructorF32Configuration {
+            coefficient_storage: "fp32".into(),
             reconstructed_count: ROWS,
             selected_pixel_count: COLUMNS / 4,
             initial_reconstructor: Some(matrix.clone()),
@@ -159,6 +161,7 @@ fn specialized_pupil_dispatch_bounds_cancellation_error() {
     let input = vec![1.0; COLUMNS];
     let mut declared =
         PyramidPupilReconstructorF32::prepare(PyramidPupilReconstructorF32Configuration {
+            coefficient_storage: "fp32".into(),
             reconstructed_count: ROWS,
             selected_pixel_count: COLUMNS / 4,
             initial_reconstructor: Some(matrix.clone()),
@@ -172,7 +175,12 @@ fn specialized_pupil_dispatch_bounds_cancellation_error() {
     assert!(filtergraph_blas::sgemv_default_float_mode());
     // This same-shaped direct plan has no pupil kernel selected.
     let direct = PreparedGemv::new(ROWS, COLUMNS, Arc::from(matrix.as_slice())).unwrap();
-    assert_eq!(declared.plan(), &direct);
+    let AlgorithmOperationPlan::DenseF32(canonical) =
+        PyramidPupilReconstructorF32::operation_plan(declared.plan())
+    else {
+        panic!("the default pupil plan must expose its FP32 matrix")
+    };
+    assert_eq!(canonical, &direct);
     direct.multiply(&mut expected, &input).unwrap();
     kernel(&matrix, &input, &mut simd);
     assert_eq!(simd[ROWS - 1], 1.0);
@@ -192,7 +200,12 @@ fn specialized_pupil_dispatch_bounds_cancellation_error() {
         .replace_parameter(2, AlgorithmInput::from(&matrix[..]))
         .unwrap()
         .unwrap();
-    declared.plan().multiply(&mut expected, &input).unwrap();
+    let AlgorithmOperationPlan::DenseF32(canonical) =
+        PyramidPupilReconstructorF32::operation_plan(declared.plan())
+    else {
+        panic!("calibration replacement must preserve FP32 storage")
+    };
+    canonical.multiply(&mut expected, &input).unwrap();
     kernel(&matrix, &input, &mut simd);
     PyramidPupilReconstructorF32::process(&mut declared, &input, &mut actual).unwrap();
     assert_eq!(actual.map(f32::to_bits), simd.map(f32::to_bits));
@@ -223,6 +236,7 @@ fn empty_matrix_and_invalid_sparse_coefficients_preserve_prepared_pupil_shapes()
     use filtergraph_algorithms::{DeclarationParameterError, PreparedGemvError};
     let mut prepared =
         PyramidPupilReconstructorF32::prepare(PyramidPupilReconstructorF32Configuration {
+            coefficient_storage: "fp32".into(),
             reconstructed_count: 1,
             selected_pixel_count: 2,
             initial_reconstructor: None,
