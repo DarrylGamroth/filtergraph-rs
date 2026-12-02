@@ -1,11 +1,11 @@
 //! Dense Shack-Hartmann slope reconstruction as a portable graph boundary.
 
 use alloc::string::String;
-use alloc::sync::Arc;
-use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::{GemvError, NoWorkspace, PreparedGemv, PreparedGemvError};
+use crate::{
+    DenseVectorReconstructorPlan, DenseVectorReconstructorWorkspace, GemvError, PreparedGemvError,
+};
 
 crate::filtergraph_algorithm! {
     /// Portable Float32 dense Shack-Hartmann reconstruction declaration.
@@ -16,10 +16,11 @@ crate::filtergraph_algorithm! {
             subaperture_count: usize = GraphRebuild;
             initial_reconstructor: Option<Vec<f32>> = Construction;
             reconstructed_schema: String = GraphRebuild;
+            coefficient_storage: String = GraphRebuild, default = String::from("fp32");
         }
-        plan = PreparedGemv<f32>;
+        plan = DenseVectorReconstructorPlan;
         operation = DenseF32;
-        workspace = NoWorkspace;
+        workspace = DenseVectorReconstructorWorkspace;
         properties = none;
         dimensions |plan, _workspace| {
             actuator_count = plan.rows();
@@ -39,7 +40,7 @@ crate::filtergraph_algorithm! {
             reconstructor: f32 [actuator_count, slope_count] = "reconstructor",
                 schema = crate::schemas::SHWFS_RECONSTRUCTOR_V1,
                 replace |plan, values| {
-                    PreparedGemv::new(plan.rows(), plan.columns(), Arc::from(values))
+                    plan.replace(values)
                 };
         }
         parameter_error = PreparedGemvError;
@@ -48,24 +49,16 @@ crate::filtergraph_algorithm! {
                 .subaperture_count
                 .checked_mul(2)
                 .ok_or(PreparedGemvError::ExtentOverflow)?;
-            let element_count = configuration.reconstructed_count
-                .checked_mul(slope_count)
-                .ok_or(PreparedGemvError::ExtentOverflow)?;
-            let reconstructor = configuration
-                .initial_reconstructor
-                .unwrap_or_else(|| vec![0.0; element_count]);
-            Ok((
-                PreparedGemv::new(
-                    configuration.reconstructed_count,
-                    slope_count,
-                    Arc::from(reconstructor),
-                )?,
-                NoWorkspace,
-            ))
+            let plan = DenseVectorReconstructorPlan::from_sensor_calibration(
+                configuration.reconstructed_count, slope_count,
+                &configuration.coefficient_storage, configuration.initial_reconstructor,
+            )?;
+            let workspace = DenseVectorReconstructorWorkspace::new(&plan);
+            Ok((plan, workspace))
         }
         prepare_error = PreparedGemvError;
-        process |plan, _workspace| {
-            plan.multiply(reconstructed, slopes)
+        process |plan, workspace| {
+            workspace.multiply(plan, reconstructed, slopes)
         }
         process_error = GemvError;
     }

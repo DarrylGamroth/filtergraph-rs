@@ -1,0 +1,27 @@
+# Both declarations receive the same ordered values. Shack-Hartmann presents
+# them as (x, y) pairs for each subaperture.
+input = [-3.0, 5.0, 2.0, -7.0]
+
+# Row-major Float32 calibration. The row scales are 2^0, 2^-18 and 2^20.
+initial = [
+    1.00048828125, -0.500732421875, 0.2501220703125, -0.12518310546875,
+    -1.4309771358966827e-06, 6.677582859992981e-06, -4.770699888467789e-07, 1.9082799553871155e-06,
+    524544.0, 262272.0, -1442304.0, 131264.0,
+]
+# Replacement changes the scale of every row and includes a zero row.
+replacement = [
+    1280.5, 256.125, 768.25, 512.25,
+    0.0, 0.0, 0.0, 0.0,
+    3.056228160858154e-05, -0.0001831650733947754, 0.0002442598342895508, -9.15825366973877e-05,
+]
+
+# Exact dot products. For fp16, independently divide each row by its power-of-two
+# scale, round to binary16 (ties to even), and multiply by the scale again
+# before taking the dot product. All the products and sums fit exactly in FP32.
+[fp32]
+initial = [-4.12860107421875, 2.3368746042251587e-05, -4065728.0]
+replacement = [-4610.125, 0.0, 0.00012208521366119385]
+
+[fp16]
+initial = [-4.128173828125, 2.3365020751953125e-05, -4065024.0]
+replacement = [-4608.0, 0.0, 0.00012189149856567383]

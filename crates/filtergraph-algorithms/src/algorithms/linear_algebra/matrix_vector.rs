@@ -29,7 +29,7 @@ impl fmt::Display for PreparedGemvError {
             Self::ExtentOverflow => formatter.write_str("matrix extent overflow"),
             Self::MatrixExtent => formatter.write_str("matrix extent is invalid"),
             Self::InvalidCoefficientStorage => {
-                formatter.write_str("coefficient storage must be fp32, fp16 or structured-fp32")
+                formatter.write_str("unsupported coefficient storage for this reconstructor")
             }
             Self::NonFiniteMatrix => formatter.write_str("matrix coefficients must be finite"),
         }

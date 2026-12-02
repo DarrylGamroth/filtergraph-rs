@@ -368,6 +368,7 @@ fn detector(c: &Detector, results: &mut Vec<Record>) -> Result<(), Box<dyn std::
 fn complete(c: &Complete, results: &mut Vec<Record>) -> Result<(), Box<dyn std::error::Error>> {
     let mut p =
         ShackHartmannReconstructorF32::prepare(ShackHartmannReconstructorF32Configuration {
+            coefficient_storage: "fp32".into(),
             subaperture_count: c.subapertures,
             initial_reconstructor: Some(c.matrix.clone()),
             reconstructed_schema: "test.frontend/reconstructed/1".into(),

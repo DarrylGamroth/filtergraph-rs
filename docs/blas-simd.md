@@ -107,6 +107,12 @@ ordinary full product handles extreme inputs, negative-zero-only rows,
 nondefault floating-point modes, and matrices without sufficient zero rows.
 Changing the product shape can change rounding on retained rows.
 
+`scc-reconstructor-f32` and `shwfs-reconstructor-f32` also support
+`coefficient_storage = "fp16"`. Their default `"fp32"` path retains the
+original direct GEMV. Native Rust callers constructing their configuration
+structs must supply the storage field. Their prepared plan exposes the same
+dense operation query as the vector reconstructor.
+
 FP16 stores two bytes per coefficient and one FP32 power-of-two scale per row.
 The declaration widens and scales each coefficient before ordered FP32 fused
 multiply-add, including in host deployments. Half storage changes the fitted

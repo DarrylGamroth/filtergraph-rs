@@ -20,6 +20,8 @@ pub struct DenseVectorReconstructorPlan {
 
 #[derive(Clone, Debug)]
 enum Coefficients {
+    // SCC and Shack–Hartmann retain their direct FP32 product.
+    DirectF32(PreparedGemv<f32>),
     F32 {
         dense: PreparedGemv<f32>,
         detect_structure: bool,
@@ -30,7 +32,39 @@ enum Coefficients {
     ScaledHalf(ScaledHalf),
 }
 
+fn matrix_elements(rows: usize, columns: usize) -> Result<usize, PreparedGemvError> {
+    if rows == 0 || columns == 0 {
+        return Err(PreparedGemvError::EmptyDimension);
+    }
+    rows.checked_mul(columns)
+        .filter(|&n| n <= u32::MAX as usize / size_of::<f32>())
+        .ok_or(PreparedGemvError::ExtentOverflow)
+}
+
 impl DenseVectorReconstructorPlan {
+    pub(crate) fn from_sensor_calibration(
+        rows: usize,
+        columns: usize,
+        storage: &str,
+        initial: Option<Vec<f32>>,
+    ) -> Result<Self, PreparedGemvError> {
+        let count = matrix_elements(rows, columns)?;
+        let matrix = || initial.unwrap_or_else(|| vec![0.0; count]);
+        match storage {
+            "fp32" => Self::direct(rows, columns, matrix().into()),
+            "fp16" => Self::new(rows, columns, storage, matrix()),
+            _ => Err(PreparedGemvError::InvalidCoefficientStorage),
+        }
+    }
+
+    fn direct(rows: usize, columns: usize, values: Arc<[f32]>) -> Result<Self, PreparedGemvError> {
+        Ok(Self {
+            rows,
+            columns,
+            coefficients: Coefficients::DirectF32(PreparedGemv::new(rows, columns, values)?),
+        })
+    }
+
     fn new(
         rows: usize,
         columns: usize,
@@ -69,8 +103,11 @@ impl DenseVectorReconstructorPlan {
         })
     }
 
-    fn replace(&self, values: &[f32]) -> Result<Self, PreparedGemvError> {
+    pub(crate) fn replace(&self, values: &[f32]) -> Result<Self, PreparedGemvError> {
         let storage = match self.coefficients {
+            Coefficients::DirectF32(_) => {
+                return Self::direct(self.rows, self.columns, Arc::from(values));
+            }
             Coefficients::F32 {
                 detect_structure: true,
                 ..
@@ -95,7 +132,9 @@ impl DenseVectorReconstructorPlan {
 impl<'a> From<&'a DenseVectorReconstructorPlan> for AlgorithmOperationPlan<'a> {
     fn from(plan: &'a DenseVectorReconstructorPlan) -> Self {
         match &plan.coefficients {
-            Coefficients::F32 { dense, .. } => Self::DenseF32(dense),
+            Coefficients::DirectF32(dense) | Coefficients::F32 { dense, .. } => {
+                Self::DenseF32(dense)
+            }
             Coefficients::Structured(_) | Coefficients::ScaledHalf(_) => Self::StoredDenseF32,
         }
     }
@@ -108,7 +147,7 @@ pub struct DenseVectorReconstructorWorkspace {
 }
 
 impl DenseVectorReconstructorWorkspace {
-    fn new(_plan: &DenseVectorReconstructorPlan) -> Self {
+    pub(crate) fn new(_plan: &DenseVectorReconstructorPlan) -> Self {
         Self {
             #[cfg(feature = "blas")]
             wide: match _plan.coefficients {
@@ -116,7 +155,7 @@ impl DenseVectorReconstructorWorkspace {
                     // A subsequent parameter may require dense scratch.
                     filtergraph_blas::SgemvWorkspace::for_wide_matrix(_plan.rows, _plan.columns)
                 }
-                Coefficients::ScaledHalf(_) => None,
+                Coefficients::DirectF32(_) | Coefficients::ScaledHalf(_) => None,
             },
         }
     }
@@ -130,13 +169,14 @@ impl DenseVectorReconstructorWorkspace {
         super::multiply_row_major(matrix, output.len(), input.len(), input, output);
     }
 
-    fn multiply(
+    pub(crate) fn multiply(
         &mut self,
         plan: &DenseVectorReconstructorPlan,
         output: &mut [f32],
         input: &[f32],
     ) -> Result<(), GemvError> {
         match &plan.coefficients {
+            Coefficients::DirectF32(dense) => dense.multiply(output, input),
             Coefficients::F32 {
                 dense,
                 #[cfg(feature = "blas")]
@@ -189,8 +229,7 @@ crate::filtergraph_algorithm! {
         parameter_error=PreparedGemvError;
         prepare|configuration|{
             let rows=configuration.output_count;let columns=configuration.input_count;
-            if rows==0||columns==0{return Err(PreparedGemvError::EmptyDimension);}
-            let count=rows.checked_mul(columns).filter(|&n|n<=u32::MAX as usize/core::mem::size_of::<f32>()).ok_or(PreparedGemvError::ExtentOverflow)?;
+            let count=matrix_elements(rows,columns)?;
             let storage = configuration.coefficient_storage.as_str();
             let plan = match configuration.initial_reconstructor {
                 None if storage == "structured-fp32" && rows == columns => DenseVectorReconstructorPlan {
