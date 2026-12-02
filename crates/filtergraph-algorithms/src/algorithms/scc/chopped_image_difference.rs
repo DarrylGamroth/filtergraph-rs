@@ -5,7 +5,13 @@ use core::{fmt, marker::PhantomData};
 
 use num_traits::Float;
 
-use crate::{AlgorithmPlan, SampleAcquisitionIdentity};
+use crate::{AlgorithmPlan, SampleAcquisitionIdentity, SampleMetadata};
+
+mod detector;
+pub use detector::{
+    ChoppedDetectorDifferenceF32, ChoppedDetectorDifferenceF32Configuration,
+    ChoppedDetectorDifferencePlan, ChoppedDetectorDifferenceWorkspace,
+};
 
 /// Invalid prepared chopped-image difference configuration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -607,6 +613,97 @@ where
     }
 }
 
+impl ChoppedImageDifferencePlan<f32> {
+    /// In strict mode only adjacent physical exposures in the same cohort can form a pair.
+    fn adjacent_exposure(
+        &self,
+        workspace: &ChoppedImageDifferenceWorkspace<f32>,
+        sample: SampleMetadata,
+    ) -> Result<bool, ChoppedImageDifferenceError> {
+        use ChoppedImageDifferenceError as Error;
+        if !self.require_acquisition_identity {
+            return Ok(true);
+        }
+        let current = sample
+            .acquisition_identity()
+            .ok_or(Error::MetadataMissing)?;
+        let duration = sample
+            .exposure_duration_nanoseconds()
+            .ok_or(Error::MetadataMissing)?;
+        if sample.chopped_image_kind().is_none() {
+            return Err(Error::TriggerMissing);
+        }
+        let Some(previous) = workspace.committed_identity else {
+            return Ok(false);
+        };
+        if previous.domain() != current.domain() || current.generation() > previous.generation() {
+            return Ok(false);
+        }
+        if current.generation() < previous.generation() || current.sequence() <= previous.sequence()
+        {
+            return Err(Error::SequenceInvalid);
+        }
+        if duration != workspace.committed_duration {
+            return Err(Error::ExposureMismatch);
+        }
+        Ok(current.sequence() - previous.sequence() == 1 && !sample.is_discontinuous())
+    }
+
+    fn process_sample(
+        &self,
+        workspace: &mut ChoppedImageDifferenceWorkspace<f32>,
+        sample: SampleMetadata,
+        (image, input_validity): (&[f32], &[bool]),
+        (difference, output_validity, pair_status): (&mut [f32], &mut [bool], &mut [u8]),
+    ) -> Result<(), ChoppedImageDifferenceError> {
+        use ChoppedImageDifferenceError as Error;
+        use ChoppedImageKind::{Absent, Fringed, Mixed, Unfringed};
+        let optical = sample.chopped_image_kind();
+        if optical == Some(Absent) {
+            return Err(Error::TriggerMissing);
+        }
+        let adjacent = self.adjacent_exposure(workspace, sample)?;
+        let clear_history =
+            self.require_acquisition_identity && (optical == Some(Mixed) || sample.is_corrupted());
+        let kind = match optical {
+            _ if clear_history => self.trigger_high_kind,
+            Some(kind @ (Fringed | Unfringed)) => kind,
+            None => match sample.trigger_high() {
+                Some(true) => self.trigger_high_kind,
+                Some(false) if self.trigger_high_kind == Fringed => Unfringed,
+                Some(false) => Fringed,
+                None => return Err(Error::TriggerMissing),
+            },
+            _ => return Err(Error::TriggerMissing),
+        };
+        if pair_status.len() != 1 {
+            return Err(Error::PairStatusExtent {
+                actual: pair_status.len(),
+            });
+        }
+        let mut status = ChoppedImageDifferenceStatus::Priming;
+        self.stage_process_adjacent(
+            ChoppedImageDifferenceOutput::new(difference, output_validity, &mut status),
+            workspace,
+            ChoppedImageDifferenceInput::new(kind, image, input_validity),
+            adjacent && !clear_history,
+        )?;
+        if self.require_acquisition_identity {
+            workspace.candidate_identity = sample.acquisition_identity();
+            workspace.candidate_duration = sample
+                .exposure_duration_nanoseconds()
+                .expect("acquisition admission requires an exposure duration");
+            if clear_history {
+                // Consume this exposure number but never pair its image.
+                workspace.candidate_kind = None;
+            }
+        }
+        workspace.commit();
+        pair_status[0] = u8::from(status == ChoppedImageDifferenceStatus::Complete);
+        Ok(())
+    }
+}
+
 fn validate_extent(
     expected: usize,
     actual: usize,
@@ -674,86 +771,10 @@ crate::filtergraph_algorithm! {
         prepare_error = ChoppedImageDifferencePlanError;
         process |plan, workspace| {
             let sample = image_sample.ok_or(ChoppedImageDifferenceError::MetadataMissing)?;
-            let kind = sample.chopped_image_kind();
-            if kind == Some(ChoppedImageKind::Absent) {
-                return Err(ChoppedImageDifferenceError::TriggerMissing);
-            }
-            let mut adjacent = true;
-            let mut identity = None;
-            let mut duration = 0;
-            if plan.require_acquisition_identity {
-                let current = sample.acquisition_identity()
-                    .ok_or(ChoppedImageDifferenceError::MetadataMissing)?;
-                duration = sample.exposure_duration_nanoseconds()
-                    .ok_or(ChoppedImageDifferenceError::MetadataMissing)?;
-                if kind.is_none() {
-                    return Err(ChoppedImageDifferenceError::TriggerMissing);
-                }
-                let previous = workspace.committed_identity;
-                let same_domain = previous.is_some_and(|previous| previous.domain() == current.domain());
-                if same_domain && current.generation() < previous.unwrap().generation() {
-                    return Err(ChoppedImageDifferenceError::SequenceInvalid);
-                }
-                let same_cohort = same_domain && previous.unwrap().generation() == current.generation();
-                if same_cohort && current.sequence() <= previous.unwrap().sequence() {
-                    return Err(ChoppedImageDifferenceError::SequenceInvalid);
-                }
-                if same_cohort && duration != workspace.committed_duration {
-                    return Err(ChoppedImageDifferenceError::ExposureMismatch);
-                }
-                adjacent = same_cohort && current.sequence() - previous.unwrap().sequence() == 1
-                    && !sample.is_discontinuous() && !sample.is_corrupted();
-                identity = Some(current);
-            }
-            let kind = if plan.require_acquisition_identity &&
-                (sample.is_corrupted() || kind == Some(ChoppedImageKind::Mixed)) {
-                plan.trigger_high_kind
-            } else {
-                match kind {
-                    Some(ChoppedImageKind::Absent | ChoppedImageKind::Mixed) =>
-                        return Err(ChoppedImageDifferenceError::TriggerMissing),
-                    Some(kind) => kind,
-                    None => match sample.trigger_high() {
-                        Some(true) => plan.trigger_high_kind,
-                        Some(false) => match plan.trigger_high_kind {
-                            ChoppedImageKind::Fringed => ChoppedImageKind::Unfringed,
-                            ChoppedImageKind::Unfringed => ChoppedImageKind::Fringed,
-                            ChoppedImageKind::Absent | ChoppedImageKind::Mixed => unreachable!("prepared polarity is pure"),
-                        },
-                        None => return Err(ChoppedImageDifferenceError::TriggerMissing),
-                    },
-                }
-            };
-            if pair_status.len() != 1 {
-                return Err(ChoppedImageDifferenceError::PairStatusExtent { actual: pair_status.len() });
-            }
-            let mut status = ChoppedImageDifferenceStatus::Priming;
-            plan.stage_process_adjacent(
-                ChoppedImageDifferenceOutput::new(
-                    difference,
-                    output_validity,
-                    &mut status,
-                ),
-                workspace,
-                ChoppedImageDifferenceInput::new(kind, image, input_validity),
-                adjacent,
-            )?;
-            if plan.require_acquisition_identity {
-                workspace.candidate_identity = identity;
-                workspace.candidate_duration = duration;
-                if sample.chopped_image_kind() == Some(ChoppedImageKind::Mixed) || sample.is_corrupted() {
-                    workspace.candidate_kind = None;
-                    difference.fill(0.0);
-                    output_validity.fill(false);
-                    status = ChoppedImageDifferenceStatus::Priming;
-                }
-            }
-            workspace.commit();
-            pair_status[0] = match status {
-                ChoppedImageDifferenceStatus::Priming => 0,
-                ChoppedImageDifferenceStatus::Complete => 1,
-            };
-            Ok(())
+            plan.process_sample(
+                workspace, sample, (image, input_validity),
+                (difference, output_validity, pair_status),
+            )
         }
         process_error = ChoppedImageDifferenceError;
         reset |_plan, workspace| {

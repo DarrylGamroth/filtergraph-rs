@@ -1344,6 +1344,7 @@ int main(int argc, char *argv[])
 	test_ndarray_copy(argv[1]);
 	test_scientific_contract_declarations(argv[1]);
 	test_acquisition_chopped_declaration(argv[1]);
+	test_chopped_detector_declaration(argv[1]);
 	test_vector_arithmetic(argv[1]);
 	test_shape_dense_ml_declarations(argv[1]);
 	test_ml_topology_declaration(argv[1]);

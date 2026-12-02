@@ -9,10 +9,11 @@ mod chopped_image_difference;
 mod push_pull_response;
 
 pub use chopped_image_difference::{
-    ChoppedImageDifferenceError, ChoppedImageDifferenceF32, ChoppedImageDifferenceF32Configuration,
-    ChoppedImageDifferenceInput, ChoppedImageDifferenceOutput, ChoppedImageDifferencePlan,
-    ChoppedImageDifferencePlanError, ChoppedImageDifferenceStatus, ChoppedImageDifferenceWorkspace,
-    ChoppedImageKind,
+    ChoppedDetectorDifferenceF32, ChoppedDetectorDifferenceF32Configuration,
+    ChoppedDetectorDifferencePlan, ChoppedDetectorDifferenceWorkspace, ChoppedImageDifferenceError,
+    ChoppedImageDifferenceF32, ChoppedImageDifferenceF32Configuration, ChoppedImageDifferenceInput,
+    ChoppedImageDifferenceOutput, ChoppedImageDifferencePlan, ChoppedImageDifferencePlanError,
+    ChoppedImageDifferenceStatus, ChoppedImageDifferenceWorkspace, ChoppedImageKind,
 };
 pub use push_pull_response::{
     SccPushPullImageKind, SccPushPullResponseError, SccPushPullResponseF32,

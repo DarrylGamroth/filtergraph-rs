@@ -2,8 +2,8 @@
 use core::ffi::{CStr, c_void};
 use filtergraph_algorithms::{
     AlgorithmConfiguration, AlgorithmDeclaration, AlgorithmInputs, AlgorithmOutputs, AlgorithmPort,
-    AlgorithmProcessResult, ChoppedImageDifferenceF32 as Chopped, LeakyIntegratorF32,
-    PreparedAlgorithm,
+    AlgorithmProcessResult, ChoppedDetectorDifferenceF32, ChoppedImageDifferenceF32 as Chopped,
+    LeakyIntegratorF32, PreparedAlgorithm,
 };
 use filtergraph_fgn::{AlgorithmDescriptor, abi};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -308,6 +308,55 @@ const ALL: &[u32] = &[
     abi::META_ACQUISITION_IDENTITY,
     abi::META_EXPOSURE_TIMING,
 ];
+
+#[test]
+fn missing_produced_record_does_not_consume_the_exposure() {
+    let owned = AlgorithmDescriptor::new::<ChoppedDetectorDifferenceF32>().unwrap();
+    let descriptor = owned.as_abi();
+    let instance = Instance::new(
+        descriptor,
+        c"{\"image_size\":[1,2],\"input_schema\":\"pipewireao/test-detector-f32/1\"}",
+    )
+    .unwrap();
+    let formats = instance.formats::<3>();
+    let produced = &[abi::META_ACQUISITION_IDENTITY, abi::META_EXPOSURE_TIMING];
+    let mut input = Packet::new(vec![10.0f32, 20.0], ALL);
+    let mut difference = Packet::new(vec![0.0f32; 2], produced);
+    let mut status = Packet::new(vec![0u8], produced);
+    let mut missing_exposure = Packet::new(vec![99u8], &[abi::META_ACQUISITION_IDENTITY]);
+    let process = |input: &mut Packet<f32>,
+                   difference: &mut Packet<f32>,
+                   status: &mut Packet<u8>| {
+        let input = input.abi(formats[0]);
+        let mut outputs = [difference.abi(formats[1]), status.abi(formats[2])];
+        // SAFETY: each packet owns distinct, live ABI storage for this call.
+        unsafe { descriptor.process.unwrap()(instance.data, &input, 1, outputs.as_mut_ptr(), 2) }
+    };
+
+    input.acquisition(1, 101, 1);
+    assert_eq!(process(&mut input, &mut difference, &mut status), 0);
+    assert!(difference.payload.iter().all(|value| value.is_nan()));
+
+    input.payload.copy_from_slice(&[13.0, 25.0]);
+    input.acquisition(2, 102, 2);
+    assert_eq!(
+        process(&mut input, &mut difference, &mut missing_exposure),
+        -abi::ENOENT
+    );
+    assert_eq!(difference.chunk.size, 0);
+    assert_eq!(missing_exposure.chunk.size, 0);
+    assert_eq!(&*missing_exposure.payload, &[99]);
+
+    // Direct callbacks can present stale output payloads. Only their storage
+    // geometry matters before publication.
+    difference.identity.flags = u32::MAX;
+    status.exposure.flags = u32::MAX;
+    assert_eq!(process(&mut input, &mut difference, &mut status), 0);
+    assert_eq!(&*difference.payload, &[3.0, 5.0]);
+    assert_eq!(difference.identity.sequence, 2);
+    assert_eq!(status.exposure.duration_nsec, 20);
+}
+
 struct Frames {
     image: Packet<f32>,
     valid: Packet<u8>,

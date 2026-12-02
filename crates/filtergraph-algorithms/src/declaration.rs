@@ -430,6 +430,7 @@ pub struct AlgorithmPort {
     publication: PortPublication,
     required_sample_metadata: &'static [&'static str],
     optional_sample_metadata: &'static [&'static str],
+    produced_sample_metadata: &'static [&'static str],
 }
 
 impl AlgorithmPort {
@@ -450,6 +451,7 @@ impl AlgorithmPort {
             publication: PortPublication::Always,
             required_sample_metadata: &[],
             optional_sample_metadata: &[],
+            produced_sample_metadata: &[],
         }
     }
 
@@ -482,6 +484,27 @@ impl AlgorithmPort {
         );
         self.optional_sample_metadata = facts;
         self
+    }
+
+    /// Declare scientific facts supplied with every publication on this output.
+    ///
+    /// All outputs in a declaration must specify the same set of produced facts
+    /// because one process result supplies the sample metadata for every output.
+    pub const fn with_produced_sample_metadata(mut self, facts: &'static [&'static str]) -> Self {
+        assert!(
+            facts.is_empty()
+                || (matches!(self.direction, PortDirection::Output)
+                    && matches!(self.role, PortRole::Data)
+                    && self.metadata_source.is_none()),
+            "produced sample metadata belongs to data outputs without a metadata source"
+        );
+        self.produced_sample_metadata = facts;
+        self
+    }
+
+    /// Return scientific sample facts supplied with each publication.
+    pub const fn produced_sample_metadata(&self) -> &'static [&'static str] {
+        self.produced_sample_metadata
     }
 
     /// Return scientific sample facts consumed when present on this input.
@@ -1935,6 +1958,7 @@ macro_rules! filtergraph_algorithm {
                     = $output_name:literal, schema = $output_schema:expr
                     $(, metadata_from = $metadata_source:literal)?
                     $(, publication = $publication:ident)?
+                    $(, produced_sample_metadata = [$($produced_sample_metadata:literal),* $(,)?])?
                     $(, rate = [$output_rate_numerator:expr, $output_rate_denominator:expr])?;)*
             }
             $(
@@ -2031,7 +2055,8 @@ macro_rules! filtergraph_algorithm {
                             $crate::PortRole::Data,
                             <$output_type as $crate::NdarrayElement>::ELEMENT_TYPE,
                             $crate::filtergraph_algorithm!(@metadata_source $($metadata_source)?),
-                        ) $(, $publication)?
+                        ).with_produced_sample_metadata(&[$($($produced_sample_metadata),*)?])
+                        $(, $publication)?
                     ),
                 )*
                 $($(

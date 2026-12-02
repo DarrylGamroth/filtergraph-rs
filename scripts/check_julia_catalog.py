@@ -3,7 +3,7 @@
 
 import argparse
 import json
-from math import isclose
+from math import isclose, isnan
 from pathlib import Path
 import shutil
 import struct
@@ -17,7 +17,6 @@ from test_fgn_declaration import production_declarations
 # These are different operations or backend capabilities. An entry becoming
 # shared must be reviewed just like a newly introduced difference.
 RUST_ONLY = {"ndarray-copy-f32", "vector-conditioning-f32"}
-JULIA_ONLY = {"chopped-detector-difference-f32"}
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -42,7 +41,7 @@ def rust_catalog(blas):
         source = (HERE / "catalog/rust.rs").read_text()
         fixtures = (
             "ml_llowfs_topology", "reconstructor_storage", "incremental_dense_reconstruction",
-            "pdm_sparse_feedback",
+            "pdm_sparse_feedback", "chopped_detector_difference",
         )
         for fixture in fixtures:
             for extension in ("rs", "toml"):
@@ -221,6 +220,44 @@ def compare_pdm_sparse_feedback(rust, julia):
     print("PDM feedback matches its projection oracle through sparse admission, dense fallback, and calibration changes")
 
 
+def compare_chopped_detector_difference(rust, julia):
+    fixture = tomllib.loads((HERE / "catalog/chopped_detector_difference.toml").read_text())
+    config = fixture["configuration"]
+    formats = [
+        {"shape": config["image_size"], "schema": config["input_schema"]},
+        {"shape": config["image_size"], "schema": "pipewireao/scc-chopped-image-difference-f32/1"},
+        {"shape": [1], "schema": "pipewireao/scc-chopped-difference-status-u8/1"},
+    ]
+    required = ["acquisition_identity", "exposure_duration_nanoseconds", "chopped_image_kind"]
+    rows, columns = config["image_size"]
+    pixels, status = [[99] * columns for _ in range(rows)], 99
+    expected = {}
+    for step in fixture["trace"]["steps"]:
+        outcome = step.get("action", step.get("failure", "published"))
+        if outcome == "published":
+            output = step["output"]
+            pixels = [
+                ["nan" if isnan(pixel) else struct.unpack("!f", struct.pack("!f", pixel))[0]
+                 for pixel in row]
+                for row in fixture["outputs"][output]
+            ]
+            status = int(output != "priming")
+        expected[step["name"]] = {"outcome": outcome, "pair_status": status, "difference": pixels}
+    for language, results in (("Rust", rust), ("Julia", julia)):
+        for field, reference in (("formats", formats), ("required_metadata", required)):
+            if results[field] != reference:
+                raise SystemExit(
+                    f"{language} chopped detector {field}: {results[field]!r} (expected {reference!r})"
+                )
+        steps = results["steps"]
+        if steps.keys() != expected.keys():
+            raise SystemExit(f"{language} chopped detector steps: {sorted(steps)} (expected {sorted(expected)})")
+        for name, reference in expected.items():
+            if steps[name] != reference:
+                raise SystemExit(f"{language} chopped detector {name}: {steps[name]!r} (expected {reference!r})")
+    print(f"Chopped detector difference matches the full-image oracle through {len(expected)} steps")
+
+
 def compare(rust, julia):
     problems = []
 
@@ -229,7 +266,7 @@ def compare(rust, julia):
             problems.append(f"{context}: {actual!r} (expected {expected!r})")
 
     check("Rust-only scientific declarations", rust.keys() - julia.keys(), RUST_ONLY)
-    check("Julia-only scientific declarations", julia.keys() - rust.keys(), JULIA_ONLY)
+    check("Julia-only scientific declarations", julia.keys() - rust.keys(), set())
     shared = sorted(rust.keys() & julia.keys())
     port_count = 0
     field_count = 0
@@ -267,16 +304,18 @@ def main():
     command = ["julia", "--startup-file=no", f"--project={args.project or package}",
                str(HERE / "catalog/julia.jl"), str(package)]
     catalog = tomllib.loads(subprocess.check_output(command, text=True))
-    rust, rust_topology, rust_reconstructors, rust_incremental, rust_feedback = rust_catalog(args.blas)
+    rust, rust_topology, rust_reconstructors, rust_incremental, rust_feedback, rust_chop = rust_catalog(args.blas)
     julia_topology = catalog.pop("ml_llowfs_topology")
     julia_reconstructors = catalog.pop("reconstructor_storage")
     julia_incremental = catalog.pop("incremental_dense_reconstruction")
     julia_feedback = catalog.pop("pdm_sparse_feedback")
+    julia_chop = catalog.pop("chopped_detector_difference")
     compare_incremental_dense_reconstruction(rust_incremental, julia_incremental)
     compare_reconstructor_storage(rust_reconstructors, julia_reconstructors)
     compare(rust, catalog)
     compare_ml_llowfs_topology(rust_topology, julia_topology)
     compare_pdm_sparse_feedback(rust_feedback, julia_feedback)
+    compare_chopped_detector_difference(rust_chop, julia_chop)
 
 
 if __name__ == "__main__":
