@@ -191,8 +191,13 @@ crate::filtergraph_algorithm! {
             let rows=configuration.output_count;let columns=configuration.input_count;
             if rows==0||columns==0{return Err(PreparedGemvError::EmptyDimension);}
             let count=rows.checked_mul(columns).filter(|&n|n<=u32::MAX as usize/core::mem::size_of::<f32>()).ok_or(PreparedGemvError::ExtentOverflow)?;
-            let matrix=configuration.initial_reconstructor.unwrap_or_else(||vec![0.0;count]);
-            let plan = DenseVectorReconstructorPlan::new(rows, columns, &configuration.coefficient_storage, matrix)?;
+            let storage = configuration.coefficient_storage.as_str();
+            let plan = match configuration.initial_reconstructor {
+                None if storage == "structured-fp32" && rows == columns => DenseVectorReconstructorPlan {
+                    rows, columns, coefficients: Coefficients::Structured(Structured::Uniform(0.0)),
+                },
+                matrix => DenseVectorReconstructorPlan::new(rows, columns, storage, matrix.unwrap_or_else(|| vec![0.0; count]))?,
+            };
             let workspace = DenseVectorReconstructorWorkspace::new(&plan);
             Ok((plan, workspace))
         }
