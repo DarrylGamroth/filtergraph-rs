@@ -6,6 +6,7 @@ import json
 from math import isclose
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tempfile
 import tomllib
@@ -17,9 +18,6 @@ from test_fgn_declaration import production_declarations
 # shared must be reviewed just like a newly introduced difference.
 RUST_ONLY = {"ndarray-copy-f32", "vector-conditioning-f32"}
 JULIA_ONLY = {"chopped-detector-difference-f32"}
-JULIA_FIELDS = {
-    "pdm-feedback-to-vdm-f32": {"sparse_feedback"},
-}
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -32,14 +30,20 @@ def rust_catalog(blas):
         (project / "src").mkdir()
         algorithms = json.dumps(str(ROOT / "crates/filtergraph-algorithms"))
         default_features = "true" if blas else "false"
+        blas_path = json.dumps(str(ROOT / "crates/filtergraph-blas"))
+        blas_dependency = f"filtergraph-blas = {{path = {blas_path}}}\n" if blas else ""
         (project / "Cargo.toml").write_text(
             '[package]\nname = "catalog-check"\nversion = "0.0.0"\nedition = "2024"\n'
             f'[dependencies]\nfiltergraph-algorithms = {{path = {algorithms}, default-features = {default_features}}}\n'
             'serde_json = "1"\ntoml = "1"\n'
+            + blas_dependency
         )
         shutil.copyfile(ROOT / "Cargo.lock", project / "Cargo.lock")
         source = (HERE / "catalog/rust.rs").read_text()
-        fixtures = ("ml_llowfs_topology", "reconstructor_storage", "incremental_dense_reconstruction")
+        fixtures = (
+            "ml_llowfs_topology", "reconstructor_storage", "incremental_dense_reconstruction",
+            "pdm_sparse_feedback",
+        )
         for fixture in fixtures:
             for extension in ("rs", "toml"):
                 name = f"{fixture}.{extension}"
@@ -48,12 +52,17 @@ def rust_catalog(blas):
         shutil.copyfile(HERE / "catalog" / name, project / "src" / name)
         # Use the compiler-reported label for every type selected by the bundle.
         calls = [f'({name}::NAME, describe::<{name}>()),' for name in selected]
+        float_mode = "filtergraph_blas::sgemv_default_float_mode()" if blas else "false"
+        fixture_calls = [
+            f"{fixture}::run({float_mode if fixture == 'pdm_sparse_feedback' else ''})"
+            for fixture in fixtures
+        ]
         source += "\n" + "\n".join(f"mod {fixture};" for fixture in fixtures)
         source += (
             "\nfn main() { let rows = vec![\n"
             + "\n".join(calls)
             + '\n]; println!("{}", json!([rows, '
-            + ", ".join(f"{fixture}::run()" for fixture in fixtures)
+            + ", ".join(fixture_calls)
             + "])); }\n"
         )
         (project / "src/main.rs").write_text(source)
@@ -147,6 +156,71 @@ def compare_incremental_dense_reconstruction(rust, julia):
     print("Indexed dense reconstruction matches the FP32 and scaled FP16 publication traces")
 
 
+def compare_pdm_feedback_rounding(rust, julia, oracle, rust_float_mode):
+    def bits(values):
+        return [struct.pack("!f", value) for value in values]
+
+    reference = julia["dense"]["rounding"]
+    for language, results in (("Rust", rust), ("Julia", julia)):
+        dense = bits(results["dense"]["rounding"])
+        sparse = bits(results["sparse"]["rounding"])
+        if bits(results["default"]["rounding"]) != dense:
+            raise SystemExit(f"{language} omitted sparse feedback differs from explicit dense execution")
+        admitted = language == "Julia" or rust_float_mode
+        if sparse != (bits(oracle) if admitted else dense):
+            expected = "ordered Float32 FMA" if admitted else "dense execution"
+            raise SystemExit(f"{language} uneven sparse feedback differs from {expected}")
+        for mode in ("dense", "sparse"):
+            values = results[mode]["rounding"]
+            if len(values) != len(reference) or not all(
+                abs(value - expected) <= 1e-11 + 2e-4 * abs(expected)
+                for value, expected in zip(values, reference)
+            ):
+                raise SystemExit(f"{language} uneven {mode} feedback differs from Julia dense execution")
+        differences = sum(a != b for a, b in zip(sparse, dense))
+        print(f"{language} uneven feedback differs from local dense in {differences}/{len(dense)} sampled rows")
+
+
+def compare_pdm_sparse_feedback(rust, julia):
+    oracle = julia.pop("rounding-oracle")
+    rust_float_mode = rust.pop("rounding-float-mode")
+    fixture = tomllib.loads((HERE / "catalog/pdm_sparse_feedback.toml").read_text())
+    outputs = {}
+    for frame in fixture["frames"]:
+        includes_first = int(frame["start"] == 0 and frame["count"] > 0)
+        outputs[frame["name"]] = [
+            frame["weight"] * (first * includes_first + coefficient * (frame["count"] - includes_first))
+            for first, coefficient in zip(fixture["first_column"], fixture["coefficients"], strict=True)
+        ]
+    one_feedback = next(frame["weight"] for frame in fixture["frames"] if frame["name"] == "one")
+    outputs.update({
+        "without-calibration": [0.0],
+        "nonidentity-pdm": [value * fixture["pdm_scale"] for value in outputs["one"]],
+        "replacement": [value * fixture["replacement_scale"] for value in outputs["one"]],
+        "row-selection": [one_feedback * fixture["pdm_scale"]],
+    })
+    fallback = {
+        frame["name"] for frame in fixture["frames"] if not frame["admitted"]
+    } | {"nonidentity-pdm", "row-selection"}
+    for language, results in (("Rust", rust), ("Julia", julia)):
+        if results.keys() != {"default", "dense", "sparse"}:
+            raise SystemExit(f"{language} PDM feedback modes: {sorted(results)}")
+        for mode, cases in results.items():
+            if cases.keys() != outputs.keys() | {"rounding"}:
+                raise SystemExit(f"{language} PDM feedback {mode} cases: {sorted(cases)}")
+            for case, pattern in outputs.items():
+                values = cases[case]
+                if len(values) != fixture["extent"] or not all(
+                    isclose(value, pattern[row % len(pattern)], rel_tol=2e-7, abs_tol=0.0)
+                    for row, value in enumerate(values)
+                ):
+                    raise SystemExit(f"{language} PDM feedback {mode} {case} differs from its projection oracle")
+                if (mode == "default" or (mode == "sparse" and case in fallback)) and values != results["dense"][case]:
+                    raise SystemExit(f"{language} PDM feedback {mode} {case} differs from dense execution")
+    compare_pdm_feedback_rounding(rust, julia, oracle, rust_float_mode)
+    print("PDM feedback matches its projection oracle through sparse admission, dense fallback, and calibration changes")
+
+
 def compare(rust, julia):
     problems = []
 
@@ -157,7 +231,6 @@ def compare(rust, julia):
     check("Rust-only scientific declarations", rust.keys() - julia.keys(), RUST_ONLY)
     check("Julia-only scientific declarations", julia.keys() - rust.keys(), JULIA_ONLY)
     shared = sorted(rust.keys() & julia.keys())
-    check("field exceptions for missing declarations", JULIA_FIELDS.keys() - set(shared), set())
     port_count = 0
     field_count = 0
     for label in shared:
@@ -168,7 +241,7 @@ def compare(rust, julia):
         rf = {f["name"]: f for f in r["fields"]}
         jf = {f["name"]: f for f in j["fields"]}
         check(f"{label} Rust-only fields", rf.keys() - jf.keys(), set())
-        check(f"{label} Julia-only fields", jf.keys() - rf.keys(), JULIA_FIELDS.get(label, set()))
+        check(f"{label} Julia-only fields", jf.keys() - rf.keys(), set())
         common = rf.keys() & jf.keys()
         check(f"{label} field order", [n for n in rf if n in common], [n for n in jf if n in common])
         field_count += len(common)
@@ -194,14 +267,16 @@ def main():
     command = ["julia", "--startup-file=no", f"--project={args.project or package}",
                str(HERE / "catalog/julia.jl"), str(package)]
     catalog = tomllib.loads(subprocess.check_output(command, text=True))
-    rust, rust_topology, rust_reconstructors, rust_incremental = rust_catalog(args.blas)
+    rust, rust_topology, rust_reconstructors, rust_incremental, rust_feedback = rust_catalog(args.blas)
     julia_topology = catalog.pop("ml_llowfs_topology")
     julia_reconstructors = catalog.pop("reconstructor_storage")
     julia_incremental = catalog.pop("incremental_dense_reconstruction")
+    julia_feedback = catalog.pop("pdm_sparse_feedback")
     compare_incremental_dense_reconstruction(rust_incremental, julia_incremental)
     compare_reconstructor_storage(rust_reconstructors, julia_reconstructors)
     compare(rust, catalog)
     compare_ml_llowfs_topology(rust_topology, julia_topology)
+    compare_pdm_sparse_feedback(rust_feedback, julia_feedback)
 
 
 if __name__ == "__main__":
