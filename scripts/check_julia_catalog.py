@@ -18,7 +18,6 @@ from test_fgn_declaration import production_declarations
 RUST_ONLY = {"ndarray-copy-f32", "vector-conditioning-f32"}
 JULIA_ONLY = {"chopped-detector-difference-f32"}
 JULIA_FIELDS = {
-    "pwfs-pupil-reconstructor-f32": {"coefficient_storage"},
     "pdm-feedback-to-vdm-f32": {"sparse_feedback"},
 }
 
@@ -26,15 +25,16 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 
 
-def rust_catalog():
+def rust_catalog(blas):
     selected = production_declarations(ROOT)
     with tempfile.TemporaryDirectory() as directory:
         project = Path(directory)
         (project / "src").mkdir()
         algorithms = json.dumps(str(ROOT / "crates/filtergraph-algorithms"))
+        default_features = "true" if blas else "false"
         (project / "Cargo.toml").write_text(
             '[package]\nname = "catalog-check"\nversion = "0.0.0"\nedition = "2024"\n'
-            f'[dependencies]\nfiltergraph-algorithms = {{path = {algorithms}, default-features = false}}\n'
+            f'[dependencies]\nfiltergraph-algorithms = {{path = {algorithms}, default-features = {default_features}}}\n'
             'serde_json = "1"\ntoml = "1"\n'
         )
         shutil.copyfile(ROOT / "Cargo.lock", project / "Cargo.lock")
@@ -44,6 +44,8 @@ def rust_catalog():
             for extension in ("rs", "toml"):
                 name = f"{fixture}.{extension}"
                 shutil.copyfile(HERE / "catalog" / name, project / "src" / name)
+        name = "pupil_reconstructor_storage.toml"
+        shutil.copyfile(HERE / "catalog" / name, project / "src" / name)
         # Use the compiler-reported label for every type selected by the bundle.
         calls = [f'({name}::NAME, describe::<{name}>()),' for name in selected]
         source += "\n" + "\n".join(f"mod {fixture};" for fixture in fixtures)
@@ -80,30 +82,47 @@ def compare_ml_llowfs_topology(rust, julia):
     print(f"ML LLOWFS asymmetric topology matches SimpleChains for {len(expected)} publications")
 
 
+def compare_reconstructor_outputs(language, label, mode, outputs, fixture):
+    reference = fixture["fp16" if mode == "fp16" else "fp32"]
+    expected = {
+        **reference,
+        "without-initial-reconstructor": [0.0] * len(reference["initial"]),
+        "after-rejected-replacement": reference["replacement"],
+    }
+    if "small_input_scale" in fixture:
+        for case, values in reference.items():
+            expected[f"{case}-small"] = [value * fixture["small_input_scale"] for value in values]
+    if outputs.keys() != expected.keys():
+        raise SystemExit(
+            f"{language} {label} {mode} cases: {sorted(outputs)!r} (expected {sorted(expected)!r})"
+        )
+    for case, values in expected.items():
+        if outputs[case] != values:
+            raise SystemExit(
+                f"{language} {label} {mode} {case}: {outputs[case]!r} (expected {values!r})"
+            )
+
+
 def compare_reconstructor_storage(rust, julia):
     fixture = tomllib.loads((HERE / "catalog/reconstructor_storage.toml").read_text())
+    pupil = tomllib.loads((HERE / "catalog/pupil_reconstructor_storage.toml").read_text())
     labels = {"scc-reconstructor-f32", "shwfs-reconstructor-f32"}
     for language, results in (("Rust", rust), ("Julia", julia)):
         for mode in ("default", "fp32", "fp16"):
             if results[mode].keys() != labels:
                 raise SystemExit(f"{language} {mode} reconstructor labels: {sorted(results[mode])!r}")
-            reference = fixture["fp32" if mode == "default" else mode]
-            expected = {
-                **reference,
-                "without-initial-reconstructor": [0.0] * len(reference["initial"]),
-                "after-rejected-replacement": reference["replacement"],
-            }
             for label, outputs in results[mode].items():
-                for case, values in expected.items():
-                    if outputs[case] != values:
-                        raise SystemExit(
-                            f"{language} {label} {mode} {case}: "
-                            f"{outputs[case]!r} (expected {values!r})"
-                        )
+                compare_reconstructor_outputs(language, label, mode, outputs, fixture)
+        for mode in ("default", "fp32", "fp16", "fp32-row-major"):
+            compare_reconstructor_outputs(
+                language, "pwfs-pupil-reconstructor-f32", mode, results["pupil"][mode], pupil
+            )
         for storage in ("structured-fp32", "bf16"):
             if results[f"reject-{storage}"] is not True:
                 raise SystemExit(f"{language} accepted unsupported reconstructor storage {storage!r}")
-    print("SCC and Shack-Hartmann reconstruction match the FP32 and scaled FP16 oracles")
+            if results["pupil"][f"reject-{storage}"] is not True:
+                raise SystemExit(f"{language} accepted unsupported pupil reconstructor storage {storage!r}")
+    print("SCC, Shack-Hartmann and pyramid pupil reconstruction match their coefficient storage oracles")
 
 
 def compare_incremental_dense_reconstruction(rust, julia):
@@ -169,12 +188,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("julia_repo", type=Path, help="JuliaFilterGraph checkout")
     parser.add_argument("--project", type=Path, help="instantiated Julia environment that loads this checkout")
+    parser.add_argument("--blas", action="store_true", help="run the Rust fixtures with the default OpenBLAS backend")
     args = parser.parse_args()
     package = args.julia_repo.resolve() / "julia/FilterGraphAlgorithms"
     command = ["julia", "--startup-file=no", f"--project={args.project or package}",
                str(HERE / "catalog/julia.jl"), str(package)]
     catalog = tomllib.loads(subprocess.check_output(command, text=True))
-    rust, rust_topology, rust_reconstructors, rust_incremental = rust_catalog()
+    rust, rust_topology, rust_reconstructors, rust_incremental = rust_catalog(args.blas)
     julia_topology = catalog.pop("ml_llowfs_topology")
     julia_reconstructors = catalog.pop("reconstructor_storage")
     julia_incremental = catalog.pop("incremental_dense_reconstruction")

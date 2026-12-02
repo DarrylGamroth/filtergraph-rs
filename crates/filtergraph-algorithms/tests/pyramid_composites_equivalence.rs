@@ -247,6 +247,7 @@ fn readout_late_terminal_mean_failure_never_publishes_or_commits() {
 #[test]
 fn pupil_reconstructor_orders_four_complete_pupil_blocks_and_replaces_matrix() {
     let mut p = Dense::prepare(MC {
+        coefficient_storage: "fp32".into(),
         reconstructed_count: 2,
         selected_pixel_count: 2,
         initial_reconstructor: Some(vec![
@@ -287,6 +288,7 @@ fn portable_configuration_extents_reject_before_allocation() {
     assert!(Readout::prepare(c).is_err());
     assert!(
         Dense::prepare(MC {
+            coefficient_storage: "fp32".into(),
             reconstructed_count: 1,
             selected_pixel_count: usize::MAX,
             initial_reconstructor: None,

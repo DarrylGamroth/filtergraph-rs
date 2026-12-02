@@ -5,11 +5,7 @@
 pub(super) const PUPIL_ROWS: usize = 1_509;
 pub(super) const PUPIL_COLUMNS: usize = 11_104;
 
-// The reduction has two groups of eight partial sums per row. LLVM may
-// pack the groups together when the compilation target has wider vectors.
-const HALF_BLOCK: usize = 8;
-const ROW_BLOCK: usize = 4;
-
+use crate::row_major::{ROW_BLOCK, dot_rows};
 pub(super) fn multiply(matrix: &[f32], input: &[f32], output: &mut [f32]) {
     checked_sgemv::<PUPIL_ROWS, PUPIL_COLUMNS>(matrix, input, output);
 }
@@ -31,61 +27,17 @@ fn sgemv<const COLUMNS: usize>(matrix: &[f32], input: &[f32; COLUMNS], output: &
     let (row_blocks, remaining_rows) = matrix.as_chunks::<COLUMNS>().0.as_chunks::<ROW_BLOCK>();
     let (output_blocks, remaining_output) = output.as_chunks_mut::<ROW_BLOCK>();
     for (rows, output) in row_blocks.iter().zip(output_blocks) {
-        dot_rows(rows, input, output);
+        dot_rows(rows.each_ref().map(|r| r.as_slice()), input, output);
     }
     for (row, output) in remaining_rows.iter().zip(remaining_output) {
-        dot_rows(
-            core::array::from_ref(row),
-            input,
-            core::array::from_mut(output),
-        );
-    }
-}
-
-#[inline(always)]
-fn dot_rows<const ROWS: usize, const COLUMNS: usize>(
-    matrix_rows: &[[f32; COLUMNS]; ROWS],
-    input: &[f32; COLUMNS],
-    output: &mut [f32; ROWS],
-) {
-    let row_blocks = matrix_rows
-        .each_ref()
-        .map(|row| row.as_chunks::<{ 2 * HALF_BLOCK }>().0);
-    let (input_blocks, remaining_input) = input.as_chunks::<{ 2 * HALF_BLOCK }>();
-    let mut even = [[0.0f32; HALF_BLOCK]; ROWS];
-    let mut odd = [[0.0f32; HALF_BLOCK]; ROWS];
-    for (column, x) in input_blocks.iter().enumerate() {
-        for row in 0..ROWS {
-            let coefficients = &row_blocks[row][column];
-            for lane in 0..HALF_BLOCK {
-                even[row][lane] = coefficients[lane].mul_add(x[lane], even[row][lane]);
-                odd[row][lane] =
-                    coefficients[HALF_BLOCK + lane].mul_add(x[HALF_BLOCK + lane], odd[row][lane]);
-            }
-        }
-    }
-    let block_end = input_blocks.len() * 2 * HALF_BLOCK;
-    let (last_half_block, tail) = remaining_input.as_chunks::<HALF_BLOCK>();
-    for (row, output) in output.iter_mut().enumerate() {
-        if let Some(x) = last_half_block.first() {
-            let coefficients = &matrix_rows[row][block_end..block_end + HALF_BLOCK];
-            for lane in 0..HALF_BLOCK {
-                even[row][lane] = coefficients[lane].mul_add(x[lane], even[row][lane]);
-            }
-        }
-        // Preserve the reduction tree across compilation targets.
-        let a: [f32; HALF_BLOCK] = core::array::from_fn(|i| even[row][i] + odd[row][i]);
-        let mut dot = ((a[0] + a[4]) + (a[2] + a[6])) + ((a[1] + a[5]) + (a[3] + a[7]));
-        for (&coefficient, &x) in matrix_rows[row][COLUMNS - tail.len()..].iter().zip(tail) {
-            dot = coefficient.mul_add(x, dot);
-        }
-        *output = dot;
+        dot_rows([row.as_slice()], input, core::array::from_mut(output));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::row_major::HALF_BLOCK;
 
     fn operands(rows: usize, columns: usize) -> (Vec<f32>, Vec<f32>) {
         let input = (0..columns).map(|j| (j % 17) as f32 - 8.0).collect();

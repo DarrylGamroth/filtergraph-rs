@@ -284,6 +284,7 @@ pub(super) fn run(source: &str, results: &mut Vec<Record>) -> Result<()> {
     let c = f.dense;
     let label = "pwfs-pupil-reconstructor-f32";
     let mut p = Dense::prepare(DC {
+        coefficient_storage: "fp32".into(),
         reconstructed_count: c.reconstructed_count,
         selected_pixel_count: c.selected_pixel_count,
         initial_reconstructor: Some(c.matrix),

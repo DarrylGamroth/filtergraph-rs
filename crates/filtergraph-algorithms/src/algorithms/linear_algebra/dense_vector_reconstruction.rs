@@ -1,5 +1,5 @@
 //! Explicitly ordered dense reconstruction with caller-supplied scientific schemas.
-use super::matrix_vector::{validate_result, validate_vectors};
+use super::matrix_vector::{RowMajorPupil, validate_result, validate_vectors};
 use crate::{AlgorithmOperationPlan, GemvError, PreparedGemv, PreparedGemvError};
 use alloc::{string::String, sync::Arc, vec, vec::Vec};
 
@@ -21,6 +21,8 @@ pub struct DenseVectorReconstructorPlan {
 enum Coefficients {
     // SCC and Shack–Hartmann retain their direct FP32 product.
     DirectF32(PreparedGemv<f32>),
+    PupilF32(PreparedGemv<f32>),
+    RowMajorPupil(RowMajorPupil),
     F32 {
         dense: PreparedGemv<f32>,
         detect_structure: bool,
@@ -54,6 +56,41 @@ impl DenseVectorReconstructorPlan {
             "fp16" => Self::new(rows, columns, storage, matrix()),
             _ => Err(PreparedGemvError::InvalidCoefficientStorage),
         }
+    }
+
+    pub(crate) fn from_pupil_calibration(
+        rows: usize,
+        columns: usize,
+        storage: &str,
+        initial: Option<Vec<f32>>,
+    ) -> Result<Self, PreparedGemvError> {
+        let count = matrix_elements(rows, columns)?;
+        let matrix = || initial.unwrap_or_else(|| vec![0.0; count]);
+        match storage {
+            "fp32" | "fp32-row-major" => {
+                Self::pupil(storage == "fp32-row-major", rows, columns, matrix().into())
+            }
+            "fp16" => Self::new(rows, columns, storage, matrix()),
+            _ => Err(PreparedGemvError::InvalidCoefficientStorage),
+        }
+    }
+
+    fn pupil(
+        row_major: bool,
+        rows: usize,
+        columns: usize,
+        matrix: Arc<[f32]>,
+    ) -> Result<Self, PreparedGemvError> {
+        let coefficients = if row_major {
+            Coefficients::RowMajorPupil(RowMajorPupil::new(rows, columns, matrix)?)
+        } else {
+            Coefficients::PupilF32(PreparedGemv::new_pupil(rows, columns, matrix)?)
+        };
+        Ok(Self {
+            rows,
+            columns,
+            coefficients,
+        })
     }
 
     fn direct(rows: usize, columns: usize, values: Arc<[f32]>) -> Result<Self, PreparedGemvError> {
@@ -99,6 +136,14 @@ impl DenseVectorReconstructorPlan {
 
     pub(crate) fn replace(&self, values: &[f32]) -> Result<Self, PreparedGemvError> {
         let storage = match self.coefficients {
+            Coefficients::PupilF32(_) | Coefficients::RowMajorPupil(_) => {
+                return Self::pupil(
+                    matches!(self.coefficients, Coefficients::RowMajorPupil(_)),
+                    self.rows,
+                    self.columns,
+                    Arc::from(values),
+                );
+            }
             Coefficients::DirectF32(_) => {
                 return Self::direct(self.rows, self.columns, Arc::from(values));
             }
@@ -126,10 +171,12 @@ impl DenseVectorReconstructorPlan {
 impl<'a> From<&'a DenseVectorReconstructorPlan> for AlgorithmOperationPlan<'a> {
     fn from(plan: &'a DenseVectorReconstructorPlan) -> Self {
         match &plan.coefficients {
-            Coefficients::DirectF32(dense) | Coefficients::F32 { dense, .. } => {
-                Self::DenseF32(dense)
-            }
-            Coefficients::Structured(_) | Coefficients::ScaledHalf(_) => Self::StoredDenseF32,
+            Coefficients::DirectF32(dense)
+            | Coefficients::PupilF32(dense)
+            | Coefficients::F32 { dense, .. } => Self::DenseF32(dense),
+            Coefficients::RowMajorPupil(_)
+            | Coefficients::Structured(_)
+            | Coefficients::ScaledHalf(_) => Self::StoredDenseF32,
         }
     }
 }
@@ -149,7 +196,7 @@ impl DenseVectorReconstructorWorkspace {
                     // A subsequent parameter may require dense scratch.
                     filtergraph_blas::SgemvWorkspace::for_wide_matrix(_plan.rows, _plan.columns)
                 }
-                Coefficients::DirectF32(_) | Coefficients::ScaledHalf(_) => None,
+                _ => None,
             },
         }
     }
@@ -171,6 +218,8 @@ impl DenseVectorReconstructorWorkspace {
     ) -> Result<(), GemvError> {
         match &plan.coefficients {
             Coefficients::DirectF32(dense) => dense.multiply(output, input),
+            Coefficients::PupilF32(dense) => dense.multiply_pupil(output, input),
+            Coefficients::RowMajorPupil(pupil) => pupil.multiply(output, input),
             Coefficients::F32 {
                 dense,
                 #[cfg(feature = "blas")]
