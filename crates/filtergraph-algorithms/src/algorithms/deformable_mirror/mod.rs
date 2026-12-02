@@ -49,8 +49,9 @@ pub use inter_actuator_stroke_limit::{
 pub use pdm_command::{
     PdmCommandError, PdmCommandF32, PdmCommandF32Configuration, PdmCommandF32PreparationError,
     PdmCommandF32Workspace, PdmCommandInput, PdmCommandOutput, PdmCommandPlan, PdmCommandPlanError,
-    PdmCommandWorkspace, PdmCommandWorkspaceError, VectorConditioningF32,
-    VectorConditioningF32Configuration, VectorConditioningPreparationError,
+    PdmCommandWorkspace, PdmCommandWorkspaceError, TipTiltCommandF32,
+    TipTiltCommandF32Configuration, VectorConditioningF32, VectorConditioningF32Configuration,
+    VectorConditioningPreparationError,
 };
 pub use pdm_command_power_limit::{
     PdmCommandPowerLimitError, PdmCommandPowerLimitF32, PdmCommandPowerLimitF32Configuration,

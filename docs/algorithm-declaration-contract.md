@@ -10,6 +10,44 @@ References to Julia describe comparison with the external JFG implementation,
 not an in-repository package or runtime dependency. Stable requirement IDs and
 scientific contracts are retained.
 
+## Cross-language catalog
+
+Rust and Julia use the same graph label for each shared scientific operation.
+The catalog check compares ordered ports (including sparse parameters), element
+types, metadata sources, conditional publication, scalar property policy, and
+configuration field names, order, defaults, requiredness and update class.
+It reads Julia's public `algorithm_catalog()` and the Rust declarations selected
+by the production FGN bundle. Rust CI checks against public JuliaFilterGraph
+`main` and records the Julia commit. To reproduce with a chosen checkout and
+an instantiated Julia environment, run:
+
+```sh
+python3 scripts/check_julia_catalog.py ../JuliaFilterGraph --project /path/to/julia-environment
+```
+
+The two catalogs share 85 labels, 424 data and parameter ports, and 478
+configuration field names after adding `tip-tilt-command-f32` to Rust. The 10
+shared declarations with runtime scalar properties were also prepared and
+compared. All 37 property names, IDs, units, defaults and bounds matched.
+Prepared dimensions, bound schemas and numerical behavior require fixtures
+for the particular algorithm and configuration.
+
+| Where it runs | Label or setting | Reason for the difference |
+| --- | --- | --- |
+| Rust FGN | `ndarray-copy-f32` | An explicit schema- and metadata-preserving buffer copy. Julia routes buffers within a prepared graph. |
+| Rust FGN | `exposure-match-f32` | A native adapter for matching asynchronously arriving frames. Julia exposes matching through its synchronized-inputs API. This adapter is outside the scientific declaration count. |
+| Rust | `vector-conditioning-f32` | Existing graphs may condition an arbitrary number of vector components with caller-selected schemas. The shared `tip-tilt-command-f32` uses the same limiter with two X/Y optical-path-difference coefficients in metres. |
+| Julia | `chopped-detector-difference-f32` | A detector-image operation with strict acquisition metadata, image-shaped output and NaNs for invalid pixels. The shared `chopped-image-difference-f32` publishes a flat difference with separate validity. Julia reuses the chop-pair state and differencing logic. |
+| Julia | `coefficient_storage` on incremental dense, pyramid pupil, Shack–Hartmann and SCC reconstructors | These four named paths expose additional coefficient representations. Both languages support the storage setting on `dense-vector-reconstructor-f32`. |
+| Julia | `sparse_feedback` on `pdm-feedback-to-vdm-f32` | Selects bounded sparse feedback projection. Rust's compiled experimental projection has a different contract. |
+| Both, with different model support | `ml-llowfs-f32` | Rust accepts a fixed 20 × 20 model identifier with 14 outputs and fixed schemas. Julia accepts a model topology and requires `modes_schema` and `parameters_schema`. The same label describes the estimator, but its model configuration is not interchangeable. |
+
+Other shared scientific labels distinguish input layout, measurement order or
+publication behavior. In particular, an ordered-vector reconstruction, a
+Shack–Hartmann reconstruction and a progressive detector readout can share
+matrix arithmetic while accepting different measurements. Retain their graph
+contracts when sharing a numerical kernel.
+
 ## Authority and scope
 
 This document defines the scientist-facing boundary shared by native FilterGraph

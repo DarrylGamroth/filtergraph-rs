@@ -26,8 +26,9 @@ use filtergraph_algorithms::{
     RegionExtractionF32, SccPixelResidualF32, SccPushPullResponseF32, SccReconstructorF32,
     ShackHartmannImageF32, ShackHartmannMeasurementBlockF32, ShackHartmannReadoutReconstructorF32,
     ShackHartmannReconstructorF32, ShackHartmannSummaryF32, ShackHartmannWeightedCentroidF32,
-    VdmFeedbackToControllerF32, VdmToPdmF32, VectorConditioningF32, VectorLinearCombinationF32,
-    VectorOffsetF32, WeightedCenterOfGravityF32, ZonalInteractionMatrixF32, ZonalPushPullF32,
+    TipTiltCommandF32, VdmFeedbackToControllerF32, VdmToPdmF32, VectorConditioningF32,
+    VectorLinearCombinationF32, VectorOffsetF32, WeightedCenterOfGravityF32,
+    ZonalInteractionMatrixF32, ZonalPushPullF32,
 };
 
 use filtergraph_algorithms::{
@@ -103,6 +104,7 @@ filtergraph_fgn::export_algorithm_declarations!(
         IncrementalDenseReconstructorF32,
         ShackHartmannReadoutReconstructorF32,
         PdmCommandF32,
+        TipTiltCommandF32,
         PdmCommandPowerLimitF32,
         PdmSystemFlatF32,
         PdmEngineeringOffsetF32,
@@ -180,7 +182,7 @@ mod tests {
 
     #[test]
     fn production_bundle_contains_every_selected_declaration() {
-        assert_eq!(filtergraph_fgn_registered_declaration_count(), 87);
+        assert_eq!(filtergraph_fgn_registered_declaration_count(), 88);
         let plugin =
             spa_filter_graph_ndarray_plugin_get_interface(filtergraph_fgn::abi::ABI_VERSION);
         assert!(!plugin.is_null());

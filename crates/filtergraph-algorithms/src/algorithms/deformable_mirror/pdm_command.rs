@@ -9,7 +9,10 @@ use core::{fmt, mem};
 
 use num_traits::{Float, NumCast};
 
-use crate::schemas::{ACTUATOR_COMMAND_OPD_M_V1, DEMANDED_PDM_COMMAND_V1, NATIVE_PDM_COMMAND_V1};
+use crate::schemas::{
+    ACTUATOR_COMMAND_OPD_M_V1, DEMANDED_PDM_COMMAND_V1, NATIVE_PDM_COMMAND_V1,
+    TIP_TILT_OPD_COEFFICIENTS_M_V1,
+};
 use crate::{
     AlgorithmPlan, InterActuatorStrokeLimitPlan, MatrixElement, NoWorkspace,
     PdmCommandPowerLimitPlan, PdmStrokeOptimizationError, PdmStrokeOptimizationPlan,
@@ -798,30 +801,29 @@ fn prepare_pdm_command(
     if configuration.quantization_origin.is_some() || configuration.quantization_step.is_some() {
         return Err(PdmCommandF32PreparationError::UnsupportedQuantization);
     }
-    let lower_limits = Arc::from(
-        configuration
-            .command_limits
-            .0
-            .expand(configuration.actuator_count)?,
-    );
-    let upper_limits = Arc::from(
-        configuration
-            .command_limits
-            .1
-            .expand(configuration.actuator_count)?,
-    );
-    let slew_limits = configuration
-        .slew_limit
-        .map(|limits| {
-            limits
-                .expand(configuration.actuator_count)
-                .map(Arc::<[f32]>::from)
-        })
+    prepare_command_limits(
+        configuration.actuator_count,
+        configuration.command_limits,
+        configuration.slew_limit,
+        configuration.initial_current,
+    )
+}
+
+fn prepare_command_limits(
+    count: usize,
+    command_limits: (ScalarOrVector<f32>, ScalarOrVector<f32>),
+    slew_limit: Option<ScalarOrVector<f32>>,
+    initial_current: Option<Vec<f32>>,
+) -> Result<(PdmCommandPlan<f32>, PdmCommandF32Workspace), PdmCommandF32PreparationError> {
+    let (lower, upper) = command_limits;
+    let lower_limits = Arc::from(lower.expand(count)?);
+    let upper_limits = Arc::from(upper.expand(count)?);
+    let slew_limits = slew_limit
+        .map(|limits| limits.expand(count).map(Arc::<[f32]>::from))
         .transpose()?;
     let plan = PdmCommandPlan::new(lower_limits, upper_limits, slew_limits)?;
-    let initial_current = configuration
-        .initial_current
-        .unwrap_or_else(|| vec![0.0; configuration.actuator_count])
+    let initial_current = initial_current
+        .unwrap_or_else(|| vec![0.0; count])
         .into_boxed_slice();
     let algorithm = plan.workspace(&initial_current)?;
     Ok((
@@ -831,6 +833,54 @@ fn prepare_pdm_command(
             initial_current,
         },
     ))
+}
+
+crate::filtergraph_algorithm! {
+    /// Condition the normalized-pupil (X, Y) tip/tilt OPD coefficients in metres.
+    /// Constraint feedback is requested minus demanded in the same basis.
+    pub TipTiltCommandF32 {
+        label = "tip-tilt-command-f32";
+        configuration TipTiltCommandF32Configuration {
+            command_limits: (ScalarOrVector<f32>, ScalarOrVector<f32>) = Construction;
+            slew_limit: Option<ScalarOrVector<f32>> = Construction;
+            initial_current: Option<Vec<f32>> = Construction;
+        }
+        plan = PdmCommandPlan<f32>;
+        workspace = PdmCommandF32Workspace;
+        properties = none;
+        dimensions |_plan, _workspace| {}
+        inputs {
+            requested: f32 [2] = "requested", schema = TIP_TILT_OPD_COEFFICIENTS_M_V1;
+        }
+        outputs {
+            demanded: f32 [2] = "demanded",
+                schema = TIP_TILT_OPD_COEFFICIENTS_M_V1,
+                metadata_from = "requested";
+            constraint_feedback: f32 [2] = "constraint-feedback",
+                schema = TIP_TILT_OPD_COEFFICIENTS_M_V1,
+                metadata_from = "requested";
+        }
+        prepare |configuration| {
+            prepare_command_limits(
+                2,
+                configuration.command_limits,
+                configuration.slew_limit,
+                configuration.initial_current,
+            )
+        }
+        prepare_error = PdmCommandF32PreparationError;
+        process |plan, workspace| {
+            plan.process(
+                PdmCommandOutput { demanded, constraint_feedback },
+                &mut workspace.algorithm,
+                PdmCommandInput { requested },
+            )
+        }
+        process_error = PdmCommandError;
+        reset |_plan, workspace| {
+            workspace.algorithm.restore_prepared(&workspace.initial_current);
+        }
+    }
 }
 
 /// Invalid generic vector-conditioning construction.

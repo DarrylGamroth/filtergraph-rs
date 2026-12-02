@@ -281,7 +281,7 @@ crate::filtergraph_algorithm! {
         label = "modal-lqg-f32";
         configuration ModalLqgF32Configuration {
             mode_count: usize = GraphRebuild;
-            initial_coefficients: Option<Vec<f32>> = Construction;
+            initial_coefficients: Option<Vec<f32>> = Construction, default = None;
         }
         plan = ModalLqgPlan;
         workspace = ModalLqgWorkspace;

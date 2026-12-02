@@ -15,6 +15,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  catalog:
+    name: Compare Julia and Rust declarations
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      JULIA_PKG_PRECOMPILE_AUTO: '0'
+      JULIA_LOAD_PATH: '@:@stdlib'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Select the Rust toolchain
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup override set 1.100.0
+      - uses: actions/checkout@v6
+        with:
+          repository: DarrylGamroth/JuliaFilterGraph
+          ref: main
+          path: .julia-filtergraph
+          persist-credentials: false
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1.13'
+      - name: Compare the public catalogs
+        run: |
+          julia_repo=.julia-filtergraph
+          project=$julia_repo/julia/FilterGraphAlgorithms/test
+          git -C "$julia_repo" rev-parse HEAD
+          julia --startup-file=no --project="$project" "$julia_repo/.github/scripts/prepare_cpu_tests.jl"
+          python3 scripts/check_julia_catalog.py "$julia_repo" --project "$project"
+
   coverage:
     name: Tests and Rust coverage
     runs-on: ubuntu-24.04
