@@ -1,4 +1,162 @@
 /* SPDX-License-Identifier: MIT */
+static void test_incremental_fp16_declaration(const char *plugin, unsigned helpers, bool linked)
+{
+	enum { ROWS = 65, COLUMNS = 4 };
+	static const struct {
+		uint32_t terminal_count;
+		bool replace_matrix;
+		bool change_acquisition;
+		int terminal_status;
+		float result_multiplier;
+	} samples[] = {
+		{ 2, false, false, 0, 6.0f },
+		{ 1, false, false, -EINVAL, 0.0f },
+		{ 2, false, false, 0, 6.0f },
+		{ 2, true, false, SPA_FGN_PROCESS_RESULT_PROPS_CHANGED, 0.0f },
+		{ 2, false, false, 0, -4.0f },
+		{ 2, false, true, 0, 0.0f },
+		{ 2, false, false, 0, -4.0f },
+	};
+	struct spa_fgn_graph *graph = NULL;
+	struct spa_fgn_graph_info info = { .struct_size = sizeof(info) };
+	const struct spa_fgn_format *format;
+	char config[2400], copy_node[1000] = "";
+	float matrix[ROWS][COLUMNS], result[ROWS], expected[ROWS];
+	float values[2];
+	uint32_t indices[2], count;
+	struct raw_test_buffer input, columns, counts, output, parameter;
+	struct spa_buffer *inputs[] = { &input.buffer, &columns.buffer, &counts.buffer, NULL };
+	struct spa_buffer *outputs[] = { &output.buffer };
+	if (linked) {
+		int length = snprintf(copy_node, sizeof(copy_node),
+			" { type = ndarray name = copy plugin = \"%s\" label = ndarray-copy-f32"
+			" config = { extent = %u schema = test.output/1 rate = [ 10 1 ] } }",
+			plugin, (unsigned)ROWS);
+		assert(length > 0 && (size_t)length < sizeof(copy_node));
+	}
+	int n = snprintf(config, sizeof(config),
+		"{ workers = { helpers = %u } nodes = [ { type = ndarray name = r plugin = \"%s\""
+		" label = incremental-dense-reconstructor-f32 config = { measurement_count = %u"
+		" measurement_block_capacity = 2 blocks_per_sample = 2 reconstructed_count = %u"
+		" coefficient_storage = fp16 initial_reconstructor = null"
+		" measurements_schema = test.measurements/1 column_indices_schema = test.columns/1"
+		" measurement_count_schema = test.count/1 reconstructed_schema = test.output/1"
+		" reconstructor_schema = test.matrix/1 rate = [ 10 1 ] } }%s ]%s"
+		" inputs = [ \"r:measurements\" \"r:columns\" \"r:count\" \"r:reconstructor\" ]"
+		" outputs = [ \"%s\" ] }", helpers, plugin, (unsigned)COLUMNS, (unsigned)ROWS, copy_node,
+		linked ? " links = [ { output = \"r:reconstructed\" input = \"copy:input\" } ]" : "",
+		linked ? "copy:output" : "r:reconstructed");
+	assert(n > 0 && (size_t)n < sizeof(config));
+	assert(spa_fgn_graph_new(config, &graph) == 0);
+	assert(spa_fgn_graph_get_info(graph, &info) == 0 && info.n_lanes == helpers + 1);
+	assert(spa_fgn_graph_get_port_format(graph, SPA_DIRECTION_INPUT, 3, &format) == 0);
+	assert(format->element_type == SPA_ELEMENT_TYPE_F32_LE && format->n_dimensions == 2 &&
+			format->shape[0] == ROWS && format->shape[1] == COLUMNS);
+	assert(strcmp(format->schema, "test.matrix/1") == 0);
+
+	/* Distinct row scales expose incorrect coefficient and scale offsets in helper shards. */
+	for (int row = 0; row < ROWS; row++) {
+		float scale = ldexpf(1.0f, row - ROWS / 2);
+		matrix[row][0] = 1.00048828125f * scale;
+		matrix[row][1] = scale;
+		matrix[row][2] = scale;
+		matrix[row][3] = 3.0f * scale;
+		result[row] = expected[row] = 71.0f;
+	}
+	init_raw_buffer(&input, values, sizeof(values));
+	init_raw_buffer(&columns, indices, sizeof(indices));
+	init_raw_buffer(&counts, &count, sizeof(count));
+	init_raw_buffer(&output, result, sizeof(result));
+	init_raw_buffer(&parameter, matrix, sizeof(matrix));
+	struct spa_meta_acquisition_identity identity = {
+		.flags = SPA_META_RECORD_VALID, .domain = { 1 }, .generation = 7,
+	};
+	struct spa_meta_exposure_timing exposure = {
+		.flags = SPA_META_EXPOSURE_START_VALID | SPA_META_EXPOSURE_DURATION_VALID,
+		.clock = SPA_META_CLOCK_MODEL, .duration_nsec = 17,
+	};
+	struct spa_meta_acquisition_identity output_identity = { 0 };
+	struct spa_meta_exposure_timing output_exposure = { 0 };
+	struct spa_meta input_metas[] = {
+		input.meta,
+		{ SPA_META_AcquisitionIdentity, sizeof(identity), &identity },
+		{ SPA_META_ExposureTiming, sizeof(exposure), &exposure },
+	};
+	struct spa_meta output_metas[] = {
+		output.meta,
+		{ SPA_META_AcquisitionIdentity, sizeof(output_identity), &output_identity },
+		{ SPA_META_ExposureTiming, sizeof(output_exposure), &output_exposure },
+	};
+	input.buffer.metas = input_metas;
+	input.buffer.n_metas = SPA_N_ELEMENTS(input_metas);
+	output.buffer.metas = output_metas;
+	output.buffer.n_metas = SPA_N_ELEMENTS(output_metas);
+	parameter.header.seq = 1;
+	assert(spa_fgn_graph_activate(graph) == 0);
+	assert(spa_fgn_graph_update_parameter(graph, 3, &parameter.buffer) == 0);
+
+	for (size_t i = 0; i < SPA_N_ELEMENTS(samples); i++) {
+		input.header = (struct spa_meta_header){ .seq = 120 + 2 * i, .pts = SPA_TIME_INVALID };
+		identity.sequence = 900 + i;
+		exposure.start_nsec = 1000 + 20 * (int64_t)i;
+		/* FP16 rounds the midpoint in column 0 down to the row's power of two.
+		 * Received order adds it after 2^24 times that value, rounding it out
+		 * before cancellation. FP32 coefficients or column sorting change the result. */
+		values[0] = 0x1p24f;
+		values[1] = 1.0f;
+		indices[0] = 2;
+		indices[1] = 0;
+		count = 2;
+		assert(spa_fgn_graph_process(graph, inputs, 4, outputs, 1) ==
+				(i == 0 ? SPA_FGN_PROCESS_RESULT_PROPS_CHANGED : 0));
+		assert(output.chunk.size == 0 && output.header.seq == 0);
+		assert(output_identity.flags == 0 && output_exposure.flags == 0);
+		assert(memcmp(result, expected, sizeof(result)) == 0);
+
+		if (samples[i].replace_matrix) {
+			for (int row = 0; row < ROWS; row++)
+				matrix[row][3] = ldexpf(-2.0f, row - ROWS / 2);
+			parameter.header.seq++;
+			assert(spa_fgn_graph_update_parameter(graph, 3, &parameter.buffer) == 0);
+		}
+		values[0] = -0x1p24f;
+		values[1] = 2.0f;
+		indices[0] = 1;
+		indices[1] = 3;
+		count = samples[i].terminal_count;
+		/* Correlate qualified blocks by acquisition even if the Header sequence changes. */
+		if (samples[i].change_acquisition)
+			identity.sequence += 100;
+		else
+			input.header.seq++;
+		input.header.offset = 1;
+		input.header.flags = SPA_META_HEADER_FLAG_MARKER;
+		input.header.pts = 456700 + (int64_t)i;
+		assert(spa_fgn_graph_process(graph, inputs, 4, outputs, 1) == samples[i].terminal_status);
+		if (samples[i].result_multiplier == 0.0f) {
+			assert(output.chunk.size == 0 && output.header.seq == 0);
+			assert(output_identity.flags == 0 && output_exposure.flags == 0);
+		} else {
+			assert(output.chunk.size == sizeof(result));
+			assert(output.header.seq == input.header.seq && output.header.pts == input.header.pts);
+			assert(output.header.offset == 0 && (output.header.flags & SPA_META_HEADER_FLAG_MARKER));
+			if (i > 0)
+				assert(output.header.flags & SPA_META_HEADER_FLAG_DISCONT);
+			assert(output_identity.flags == identity.flags && output_identity.generation == identity.generation &&
+					output_identity.sequence == identity.sequence &&
+					memcmp(output_identity.domain, identity.domain, sizeof(identity.domain)) == 0);
+			assert(output_exposure.flags == exposure.flags && output_exposure.clock == exposure.clock &&
+					output_exposure.start_nsec == exposure.start_nsec &&
+					output_exposure.duration_nsec == exposure.duration_nsec);
+			for (int row = 0; row < ROWS; row++)
+				expected[row] = ldexpf(samples[i].result_multiplier, row - ROWS / 2);
+		}
+		assert(memcmp(result, expected, sizeof(result)) == 0);
+	}
+	assert(spa_fgn_graph_deactivate(graph) == 0);
+	spa_fgn_graph_free(graph);
+}
+
 /* Host admission rejects missing Header before callbacks. Corrupted valid
  * Headers exercise scientific abandonment; explicit reset recovers host rejection. */
 static void test_streaming_metadata_declarations(const char *plugin)

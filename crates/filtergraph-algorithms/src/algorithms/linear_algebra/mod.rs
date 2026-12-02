@@ -7,6 +7,7 @@ mod gemv;
 mod incremental_dense_reconstruction;
 mod matrix_vector;
 mod progressive_matrix_vector;
+mod scaled_half;
 
 pub use gemv::MatrixElement;
 pub use matrix_vector::{GemvError, PreparedGemv, PreparedGemvError};
@@ -21,6 +22,7 @@ pub use incremental_dense_reconstruction::{
     IncrementalDenseReconstructionPlan, IncrementalDenseReconstructionPreparationError,
     IncrementalDenseReconstructionProcessError, IncrementalDenseReconstructionWorkspace,
     IncrementalDenseReconstructorF32, IncrementalDenseReconstructorF32Configuration,
+    IncrementalDenseReconstructorF32Plan,
 };
 
 mod dense_vector_reconstruction;

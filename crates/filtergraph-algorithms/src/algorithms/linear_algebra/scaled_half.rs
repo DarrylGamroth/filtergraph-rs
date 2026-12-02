@@ -6,7 +6,7 @@ use crate::PreparedGemvError;
 
 /// Binary16 coefficients grouped by column with a power-of-two scale per row.
 #[derive(Clone, Debug)]
-pub(super) struct ScaledHalf {
+pub struct ScaledHalf {
     coefficients: Arc<[f16]>,
     scales: Arc<[f32]>,
 }
@@ -17,8 +17,12 @@ impl ScaledHalf {
         columns: usize,
         matrix: &[f32],
     ) -> Result<Self, PreparedGemvError> {
-        debug_assert!(rows > 0 && columns > 0);
-        debug_assert_eq!(matrix.len(), rows * columns);
+        if rows == 0 || columns == 0 {
+            return Err(PreparedGemvError::EmptyDimension);
+        }
+        if rows.checked_mul(columns) != Some(matrix.len()) {
+            return Err(PreparedGemvError::MatrixExtent);
+        }
 
         let mut coefficients = vec![f16::ZERO; matrix.len()];
         let mut scales = Vec::with_capacity(rows);
@@ -64,14 +68,24 @@ impl ScaledHalf {
 
     pub(super) fn multiply(&self, output: &mut [f32], input: &[f32]) {
         output.fill(0.0);
-        for (column, &measurement) in self.coefficients.chunks_exact(self.scales.len()).zip(input) {
-            // Rows are independent lanes. Each row accumulates in column order.
-            for ((accumulator, &coefficient), &scale) in
-                output.iter_mut().zip(column).zip(&*self.scales)
-            {
-                *accumulator =
-                    Float::mul_add(coefficient.to_f32() * scale, measurement, *accumulator);
-            }
+        for (column, &measurement) in input.iter().enumerate() {
+            self.accumulate_column(column, 0, measurement, output);
+        }
+    }
+
+    /// Add one indexed column to a contiguous shard of output rows in Float32.
+    pub(super) fn accumulate_column(
+        &self,
+        column: usize,
+        first_row: usize,
+        measurement: f32,
+        output: &mut [f32],
+    ) {
+        let start = column * self.scales.len() + first_row;
+        let coefficients = &self.coefficients[start..start + output.len()];
+        let scales = &self.scales[first_row..first_row + output.len()];
+        for ((value, &coefficient), &scale) in output.iter_mut().zip(coefficients).zip(scales) {
+            *value = Float::mul_add(coefficient.to_f32() * scale, measurement, *value);
         }
     }
 }

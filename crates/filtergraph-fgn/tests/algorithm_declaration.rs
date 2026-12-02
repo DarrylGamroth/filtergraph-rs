@@ -2378,6 +2378,7 @@ fn generated_incremental_reconstructor_defers_output_and_projects_sample_metadat
         measurement_block_capacity: CAPACITY,
         blocks_per_sample: BLOCKS,
         reconstructed_count: ACTUATORS,
+        coefficient_storage: "fp32".into(),
         initial_reconstructor: Some(matrix.clone()),
         measurements_schema: "test.filtergraph/measurements/1".into(),
         column_indices_schema: "test.filtergraph/measurement-columns/1".into(),

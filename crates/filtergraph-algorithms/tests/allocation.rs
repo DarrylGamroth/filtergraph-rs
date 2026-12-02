@@ -52,6 +52,50 @@ use filtergraph_algorithms::{
     VdmToPdmProjection, ZonalInteractionMatrixPlan, ZonalPushPullPlan,
 };
 
+fn assert_incremental_reconstruction_allocations() {
+    use filtergraph_algorithms::{
+        IncrementalDenseReconstructorF32 as R, IncrementalDenseReconstructorF32Configuration,
+        SampleMetadata,
+    };
+    for storage in ["fp32", "fp16"] {
+        let mut prepared = R::prepare(IncrementalDenseReconstructorF32Configuration {
+            coefficient_storage: storage.into(),
+            measurement_count: 2,
+            measurement_block_capacity: 1,
+            blocks_per_sample: 2,
+            reconstructed_count: 1,
+            initial_reconstructor: Some(vec![3.0, -0.5]),
+            measurements_schema: "test.measurements/1".into(),
+            column_indices_schema: "test.columns/1".into(),
+            measurement_count_schema: "test.count/1".into(),
+            reconstructed_schema: "test.output/1".into(),
+            reconstructor_schema: "test.matrix/1".into(),
+        })
+        .unwrap();
+        let mut output = [71.0];
+        let mut block = |sequence, offset, last, column| {
+            let sample = SampleMetadata::new(sequence, offset).with_terminal(last);
+            R::process_with_metadata(
+                &mut prepared,
+                &[Some(sample), None, None],
+                &[4.0],
+                &[column],
+                &[1],
+                &mut output,
+            )
+        };
+        assert_eq!(
+            allocations(|| {
+                assert!(!block(1, 0, false, 1).unwrap().is_complete());
+                assert!(block(1, 7, true, 0).unwrap().is_complete());
+                assert!(block(2, 0, true, 1).is_err());
+            }),
+            0
+        );
+        assert_eq!(output, [10.0]);
+    }
+}
+
 fn assert_structured_reconstruction_allocations() {
     use filtergraph_algorithms::{
         DenseVectorReconstructorF32, DenseVectorReconstructorF32Configuration,
@@ -2517,6 +2561,7 @@ fn assert_synchronized_input_allocations() {
 
 fn assert_equivalence_port_allocations() {
     use filtergraph_algorithms::*;
+    assert_incremental_reconstruction_allocations();
     assert_structured_reconstruction_allocations();
     let ml = MlLlowfsPlan::new(ML_LLOWFS_MODEL)
         .unwrap()

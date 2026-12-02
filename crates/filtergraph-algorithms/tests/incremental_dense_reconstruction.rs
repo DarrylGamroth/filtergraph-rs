@@ -345,6 +345,7 @@ fn replacement_rebuilds_coefficients_but_reuses_workspace_extents() {
 fn declaration_has_three_block_rate_ports_and_conditional_frame_output() {
     let mut prepared =
         IncrementalDenseReconstructorF32::prepare(IncrementalDenseReconstructorF32Configuration {
+            coefficient_storage: "fp32".into(),
             measurement_count: 4,
             measurement_block_capacity: 4,
             blocks_per_sample: 2,

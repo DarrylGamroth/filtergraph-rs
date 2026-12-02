@@ -5,9 +5,8 @@ use alloc::{string::String, sync::Arc, vec, vec::Vec};
 
 #[cfg(feature = "blas")]
 mod active_rows;
-mod scaled_half;
 mod structured;
-use scaled_half::ScaledHalf;
+use super::scaled_half::ScaledHalf;
 use structured::Structured;
 
 /// A prepared projection with FP32 input, output and accumulation.
@@ -88,12 +87,7 @@ impl DenseVectorReconstructorPlan {
                     }
                 }
             }
-            "fp16" => {
-                if rows.checked_mul(columns) != Some(matrix.as_ref().len()) {
-                    return Err(PreparedGemvError::MatrixExtent);
-                }
-                Coefficients::ScaledHalf(ScaledHalf::new(rows, columns, matrix.as_ref())?)
-            }
+            "fp16" => Coefficients::ScaledHalf(ScaledHalf::new(rows, columns, matrix.as_ref())?),
             _ => return Err(PreparedGemvError::InvalidCoefficientStorage),
         };
         Ok(Self {

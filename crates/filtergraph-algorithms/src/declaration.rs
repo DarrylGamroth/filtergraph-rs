@@ -137,7 +137,7 @@ pub enum AlgorithmOperationPlan<'a> {
     /// Prepared image-backed F32 Shack-Hartmann measurement.
     ShackHartmannImageF32(&'a crate::ShackHartmannImagePlan<f32>),
     /// Prepared incremental F32 reconstruction from measurement batches.
-    IncrementalDenseReconstructionF32(&'a crate::IncrementalDenseReconstructionPlan<f32>),
+    IncrementalDenseReconstructionF32(&'a crate::IncrementalDenseReconstructorF32Plan),
     /// Prepared row-block F32 pyramid normalization and reconstruction.
     PyramidRowReconstructionF32(&'a crate::PyramidRowReconstructionPlan<f32>),
 }
@@ -889,6 +889,18 @@ impl SampleMetadata {
             discontinuity: false,
             corrupted: false,
         }
+    }
+
+    /// Compare the physical identity and exposure facts shared by blocks of one acquisition.
+    /// Without a physical identity, the publication sequence identifies the sample.
+    pub(crate) fn same_acquisition(self, other: Self) -> bool {
+        self.acquisition_identity == other.acquisition_identity
+            && (self.acquisition_identity.is_some() || self.sequence == other.sequence)
+            && self.exposure_duration_nanoseconds == other.exposure_duration_nanoseconds
+            && self.exposure_start == other.exposure_start
+            && self.trigger_state == other.trigger_state
+            && self.chopped_image_kind == other.chopped_image_kind
+            && self.reference_timestamp == other.reference_timestamp
     }
 
     /// Return the publication sequence shared by related sample pieces.

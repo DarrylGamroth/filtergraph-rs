@@ -1,10 +1,12 @@
 //! Sensor-independent dense reconstruction from indexed measurement blocks.
 
-use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
+use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::{fmt, ops::Range};
 
 use crate::composites::row_block::{RowBlockDropReason, RowBlockInfo, RowBlockResult};
-use crate::{AlgorithmProcessResult, MatrixElement, PreparedGemv, PreparedGemvError, multiply_add};
+use crate::{
+    AlgorithmProcessResult, MatrixElement, PreparedGemv, PreparedGemvError, SampleMetadata,
+};
 
 /// Invalid preparation or shape-preserving reconstructor replacement.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -111,18 +113,54 @@ impl From<IncrementalDenseReconstructionError> for IncrementalDenseReconstructio
     }
 }
 
-/// Immutable dense reconstruction with contiguous coefficients per input column.
-///
-/// Matrix columns retain the declared scientific coordinate order. Each block
-/// supplies zero-based column indices; accumulation follows the received order
-/// for deterministic per-output arithmetic in serial and helper execution.
+/// Metadata for one indexed block. Native row blocks supply their frame sequence;
+/// graph buffers may also carry a qualified camera acquisition identity.
+#[derive(Clone, Copy, Debug)]
+pub struct IndexedBlock {
+    metadata: SampleMetadata,
+    offset: u64,
+}
+
+impl From<SampleMetadata> for IndexedBlock {
+    fn from(metadata: SampleMetadata) -> Self {
+        Self {
+            metadata,
+            offset: u64::from(metadata.offset()),
+        }
+    }
+}
+
+impl From<RowBlockInfo> for IndexedBlock {
+    fn from(info: RowBlockInfo) -> Self {
+        Self {
+            metadata: SampleMetadata::new(info.sequence, 0)
+                .with_terminal(info.terminal)
+                .with_discontinuity(info.discontinuity)
+                .with_corrupted(info.corrupted),
+            offset: info.first_row as u64,
+        }
+    }
+}
+
+mod coefficients;
+use coefficients::{DenseColumns, StoredColumns};
+
+/// Immutable indexed reconstruction with contiguous coefficients per input column.
+/// `IncrementalDenseReconstructionPlan<T>` retains the native FP32/FP64 API.
 #[derive(Clone, Debug)]
-pub struct IncrementalDenseReconstructionPlan<T> {
-    reconstructor: PreparedGemv<T>,
-    by_column: Arc<[T]>,
+pub struct IndexedReconstructionPlan<C> {
+    coefficients: C,
+    rows: usize,
+    columns: usize,
     block_capacity: usize,
     blocks_per_sample: usize,
 }
+
+/// Native dense plan retaining its canonical row-major reconstructor.
+pub type IncrementalDenseReconstructionPlan<T> = IndexedReconstructionPlan<DenseColumns<T>>;
+/// Graph plan with the configured Float32 or row-scaled binary16 coefficients.
+pub type IncrementalDenseReconstructorF32Plan = IndexedReconstructionPlan<StoredColumns>;
+
 impl<T: MatrixElement> IncrementalDenseReconstructionPlan<T> {
     /// Packs matrix columns once during preparation.
     pub fn new(
@@ -130,63 +168,125 @@ impl<T: MatrixElement> IncrementalDenseReconstructionPlan<T> {
         block_capacity: usize,
         blocks_per_sample: usize,
     ) -> Result<Self, IncrementalDenseReconstructionPreparationError> {
-        if block_capacity == 0 || blocks_per_sample == 0 {
-            return Err(IncrementalDenseReconstructionPreparationError::EmptyBlockDimension);
-        }
-        if reconstructor.columns() - 1 > u32::MAX as usize {
-            return Err(IncrementalDenseReconstructionPreparationError::ColumnIndexRange);
-        }
-        let extent = reconstructor
-            .rows()
-            .checked_mul(reconstructor.columns())
-            .ok_or(IncrementalDenseReconstructionPreparationError::ExtentOverflow)?;
-        let mut by_column = Vec::with_capacity(extent);
-        for column in 0..reconstructor.columns() {
-            for row in 0..reconstructor.rows() {
-                by_column.push(reconstructor.matrix()[row * reconstructor.columns() + column]);
-            }
-        }
-        Ok(Self {
-            reconstructor,
-            by_column: Arc::from(by_column),
-            block_capacity,
-            blocks_per_sample,
+        let (rows, columns) = (reconstructor.rows(), reconstructor.columns());
+        Self::prepare(rows, columns, block_capacity, blocks_per_sample, || {
+            Ok(DenseColumns::new(reconstructor))
         })
     }
+
     /// Returns the canonical row-major reconstructor.
     pub const fn reconstructor(&self) -> &PreparedGemv<T> {
-        &self.reconstructor
+        &self.coefficients.reconstructor
     }
-    /// Returns the maximum measurements published in one block.
-    pub const fn block_capacity(&self) -> usize {
-        self.block_capacity
-    }
-    /// Returns the nominal input-to-output rate multiplier.
-    pub const fn blocks_per_sample(&self) -> usize {
-        self.blocks_per_sample
-    }
+
     /// Replaces a canonical row-major matrix without changing prepared extents.
     pub fn with_reconstructor(
         &self,
         values: &[T],
     ) -> Result<Self, IncrementalDenseReconstructionPreparationError> {
         Self::new(
-            PreparedGemv::new(
-                self.reconstructor.rows(),
-                self.reconstructor.columns(),
-                Arc::from(values),
-            )?,
+            PreparedGemv::new(self.rows, self.columns, values.into())?,
             self.block_capacity,
             self.blocks_per_sample,
         )
     }
+}
+
+impl IncrementalDenseReconstructorF32Plan {
+    fn from_calibration(
+        config: IncrementalDenseReconstructorF32Configuration,
+    ) -> Result<Self, IncrementalDenseReconstructionPreparationError> {
+        let rows = config.reconstructed_count;
+        let columns = config.measurement_count;
+        Self::prepare(
+            rows,
+            columns,
+            config.measurement_block_capacity,
+            config.blocks_per_sample,
+            || {
+                let extent = rows
+                    .checked_mul(columns)
+                    .filter(|&n| n <= u32::MAX as usize / size_of::<f32>())
+                    .ok_or(IncrementalDenseReconstructionPreparationError::ExtentOverflow)?;
+                let values = || {
+                    config
+                        .initial_reconstructor
+                        .unwrap_or_else(|| vec![0.0; extent])
+                };
+                match config.coefficient_storage.as_str() {
+                    "fp32" => Ok(StoredColumns::dense(rows, columns, values().into())?),
+                    "fp16" => Ok(StoredColumns::scaled(rows, columns, &values())?),
+                    _ => Err(PreparedGemvError::InvalidCoefficientStorage.into()),
+                }
+            },
+        )
+    }
+
+    /// Repack a complete Float32 calibration in the originally selected representation.
+    pub fn with_reconstructor(
+        &self,
+        values: &[f32],
+    ) -> Result<Self, IncrementalDenseReconstructionPreparationError> {
+        let coefficients = self.coefficients.replace(self.rows, self.columns, values)?;
+        Ok(Self {
+            coefficients,
+            ..*self
+        })
+    }
+}
+
+impl<C> IndexedReconstructionPlan<C> {
+    fn prepare(
+        rows: usize,
+        columns: usize,
+        block_capacity: usize,
+        blocks_per_sample: usize,
+        coefficients: impl FnOnce() -> Result<C, IncrementalDenseReconstructionPreparationError>,
+    ) -> Result<Self, IncrementalDenseReconstructionPreparationError> {
+        if rows == 0 || columns == 0 {
+            return Err(PreparedGemvError::EmptyDimension.into());
+        }
+        if block_capacity == 0 || blocks_per_sample == 0 {
+            return Err(IncrementalDenseReconstructionPreparationError::EmptyBlockDimension);
+        }
+        if columns - 1 > u32::MAX as usize {
+            return Err(IncrementalDenseReconstructionPreparationError::ColumnIndexRange);
+        }
+        Ok(Self {
+            coefficients: coefficients()?,
+            rows,
+            columns,
+            block_capacity,
+            blocks_per_sample,
+        })
+    }
+
+    /// Number of reconstructed coordinates.
+    pub const fn rows(&self) -> usize {
+        self.rows
+    }
+    /// Number of measurement columns.
+    pub const fn columns(&self) -> usize {
+        self.columns
+    }
+    /// Maximum measurements published in one block.
+    pub const fn block_capacity(&self) -> usize {
+        self.block_capacity
+    }
+    /// Nominal input-to-output rate multiplier.
+    pub const fn blocks_per_sample(&self) -> usize {
+        self.blocks_per_sample
+    }
+}
+
+impl<T: MatrixElement, C: coefficients::ColumnProduct<Element = T>> IndexedReconstructionPlan<C> {
     /// Allocates bounded single-owner candidate and column-coverage storage.
     pub fn workspace(&self) -> IncrementalDenseReconstructionWorkspace<T> {
         IncrementalDenseReconstructionWorkspace {
-            candidate: vec![T::zero(); self.reconstructor.rows()].into_boxed_slice(),
-            seen: vec![false; self.reconstructor.columns()].into_boxed_slice(),
+            candidate: vec![T::zero(); self.rows].into_boxed_slice(),
+            seen: vec![false; self.columns].into_boxed_slice(),
             seen_count: 0,
-            sequence: None,
+            sample: None,
             last_offset: 0,
             pending_discontinuity: false,
             current_discontinuity: false,
@@ -211,58 +311,27 @@ impl<T: MatrixElement> IncrementalDenseReconstructionPlan<T> {
         {
             return Err(IncrementalDenseReconstructionError::PartitionRange);
         }
-        let last_output = first_output
+        first_output
             .checked_add(output.len())
-            .filter(|&last| last <= self.reconstructor.rows())
+            .filter(|&last| last <= self.rows)
             .ok_or(IncrementalDenseReconstructionError::PartitionRange)?;
         for index in batch.clone() {
-            if columns[index] as usize >= self.reconstructor.columns() {
+            if columns[index] as usize >= self.columns {
                 return Err(IncrementalDenseReconstructionError::ColumnOutOfRange);
             }
             if !measurements[index].is_finite() {
                 return Err(IncrementalDenseReconstructionError::NonFiniteInput);
             }
         }
-        let rows = self.reconstructor.rows();
-        let mut first = batch.start;
-        // Keep the accumulator in registers across four columns. Apply their
-        // fused updates in the same order as the single-column path.
-        while batch.end - first >= 4 {
-            let input = |index: usize| {
-                let start = columns[index] as usize * rows;
-                &self.by_column[start + first_output..start + last_output]
-            };
-            let (a, b, c, d) = (
-                input(first),
-                input(first + 1),
-                input(first + 2),
-                input(first + 3),
-            );
-            let (wa, wb, wc, wd) = (
-                measurements[first],
-                measurements[first + 1],
-                measurements[first + 2],
-                measurements[first + 3],
-            );
-            for ((((out, &a), &b), &c), &d) in output.iter_mut().zip(a).zip(b).zip(c).zip(d) {
-                let z = a.mul_add(wa, *out);
-                let z = b.mul_add(wb, z);
-                let z = c.mul_add(wc, z);
-                *out = d.mul_add(wd, z);
-            }
-            first += 4;
-        }
-        for index in first..batch.end {
-            let start = columns[index] as usize * rows;
-            multiply_add(
-                measurements[index],
-                &self.by_column[start + first_output..start + last_output],
-                output,
-            );
-        }
+        self.coefficients.accumulate(
+            &measurements[batch.clone()],
+            &columns[batch],
+            output,
+            first_output,
+        );
         Ok(())
     }
-    /// Consumes one indexed block; `info.first_row` is a strictly increasing sample-piece offset.
+    /// Consumes one indexed block with a strictly increasing sample-piece offset.
     /// Caller-owned output is changed only for complete, finite sample coverage.
     pub fn process_block(
         &self,
@@ -271,7 +340,7 @@ impl<T: MatrixElement> IncrementalDenseReconstructionPlan<T> {
         measurements: &[T],
         columns: &[u32],
         count: u32,
-        info: RowBlockInfo,
+        block: impl Into<IndexedBlock>,
     ) -> Result<RowBlockResult, IncrementalDenseReconstructionError> {
         match self.process_block_with_reconstruction(
             output,
@@ -279,7 +348,7 @@ impl<T: MatrixElement> IncrementalDenseReconstructionPlan<T> {
             measurements,
             columns,
             count,
-            info,
+            block,
             |plan, values, indices, candidate| {
                 plan.accumulate_reconstruction_partition(
                     values,
@@ -310,18 +379,18 @@ impl<T: MatrixElement> IncrementalDenseReconstructionPlan<T> {
         measurements: &[T],
         columns: &[u32],
         count: u32,
-        info: RowBlockInfo,
+        block: impl Into<IndexedBlock>,
         reconstruct: F,
     ) -> Result<RowBlockResult, IncrementalDenseReconstructionExecutionError<E>>
     where
         F: FnOnce(&Self, &[T], &[u32], &mut [T]) -> Result<(), E>,
     {
         use IncrementalDenseReconstructionExecutionError::{Algorithm, Executor};
-        if output.len() != self.reconstructor.rows()
+        if output.len() != self.rows
             || measurements.len() != self.block_capacity
             || columns.len() != self.block_capacity
-            || workspace.candidate.len() != self.reconstructor.rows()
-            || workspace.seen.len() != self.reconstructor.columns()
+            || workspace.candidate.len() != self.rows
+            || workspace.seen.len() != self.columns
         {
             return Err(Algorithm(
                 IncrementalDenseReconstructionError::StorageExtent,
@@ -334,16 +403,13 @@ impl<T: MatrixElement> IncrementalDenseReconstructionPlan<T> {
                 IncrementalDenseReconstructionError::CountOutOfRange,
             ));
         }
-        if let Err(reason) = workspace.accept(info) {
-            workspace.clear_partial();
+        let block = block.into();
+        if let Err(reason) = workspace.accept(block) {
             return Ok(RowBlockResult::Dropped(reason));
-        }
-        if info.first_row == 0 {
-            workspace.clear_partial();
         }
         for index in 0..count {
             let column = columns[index] as usize;
-            let error = if column >= self.reconstructor.columns() {
+            let error = if column >= self.columns {
                 Some(IncrementalDenseReconstructionError::ColumnOutOfRange)
             } else if workspace.seen[column] {
                 Some(IncrementalDenseReconstructionError::DuplicateColumn)
@@ -376,10 +442,10 @@ impl<T: MatrixElement> IncrementalDenseReconstructionPlan<T> {
                 ));
             }
         }
-        if !info.terminal {
+        if !block.metadata.is_terminal() {
             return Ok(RowBlockResult::Pending);
         }
-        if workspace.seen_count != self.reconstructor.columns() {
+        if workspace.seen_count != self.columns {
             workspace.abandon();
             return Err(Algorithm(
                 IncrementalDenseReconstructionError::IncompleteSample,
@@ -387,10 +453,10 @@ impl<T: MatrixElement> IncrementalDenseReconstructionPlan<T> {
         }
         output.copy_from_slice(&workspace.candidate);
         let result = RowBlockResult::Complete {
-            sequence: info.sequence,
+            sequence: block.metadata.sequence(),
             discontinuity: workspace.current_discontinuity,
         };
-        workspace.sequence = None;
+        workspace.sample = None;
         workspace.last_offset = 0;
         workspace.current_discontinuity = false;
         workspace.pending_discontinuity = false;
@@ -405,15 +471,18 @@ pub struct IncrementalDenseReconstructionWorkspace<T> {
     candidate: Box<[T]>,
     seen: Box<[bool]>,
     seen_count: usize,
-    sequence: Option<u64>,
-    last_offset: usize,
+    sample: Option<SampleMetadata>,
+    last_offset: u64,
     pending_discontinuity: bool,
     current_discontinuity: bool,
 }
 impl<T: MatrixElement> IncrementalDenseReconstructionWorkspace<T> {
     /// Returns the active logical sample identity.
     pub const fn sequence(&self) -> Option<u64> {
-        self.sequence
+        match self.sample {
+            Some(sample) => Some(sample.sequence()),
+            None => None,
+        }
     }
     /// Returns the unique measurement columns consumed for the active sample.
     pub const fn seen_count(&self) -> usize {
@@ -425,42 +494,42 @@ impl<T: MatrixElement> IncrementalDenseReconstructionWorkspace<T> {
         self.pending_discontinuity = false;
     }
     fn abandon(&mut self) {
-        self.sequence = None;
+        self.sample = None;
         self.last_offset = 0;
         self.pending_discontinuity = true;
         self.current_discontinuity = false;
         self.clear_partial();
     }
-    fn accept(&mut self, info: RowBlockInfo) -> Result<(), RowBlockDropReason> {
-        let reason = if info.corrupted {
+    fn accept(&mut self, block: IndexedBlock) -> Result<(), RowBlockDropReason> {
+        let sample = block.metadata;
+        let reason = if sample.is_corrupted() {
             Some(RowBlockDropReason::Corrupted)
-        } else if info.first_row == 0 {
-            let superseded = self.sequence.is_some();
-            if superseded {
-                self.abandon();
-            }
+        } else if block.offset == 0 {
+            let superseded = self.sample.is_some();
             self.clear_partial();
-            self.sequence = Some(info.sequence);
             self.current_discontinuity =
-                self.pending_discontinuity || info.discontinuity || superseded;
+                self.pending_discontinuity || sample.is_discontinuous() || superseded;
             self.pending_discontinuity = false;
+            self.sample = Some(sample);
             None
-        } else if self.sequence.is_none() {
-            Some(RowBlockDropReason::MissingStart)
-        } else if self.sequence != Some(info.sequence) {
-            Some(RowBlockDropReason::Sequence)
-        } else if info.discontinuity {
-            Some(RowBlockDropReason::MidFrameDiscontinuity)
-        } else if info.first_row <= self.last_offset {
-            Some(RowBlockDropReason::RowGap)
+        } else if let Some(first) = self.sample {
+            if !first.same_acquisition(sample) {
+                Some(RowBlockDropReason::Sequence)
+            } else if sample.is_discontinuous() {
+                Some(RowBlockDropReason::MidFrameDiscontinuity)
+            } else if block.offset <= self.last_offset {
+                Some(RowBlockDropReason::RowGap)
+            } else {
+                None
+            }
         } else {
-            None
+            Some(RowBlockDropReason::MissingStart)
         };
         if let Some(reason) = reason {
             self.abandon();
             return Err(reason);
         }
-        self.last_offset = info.first_row;
+        self.last_offset = block.offset;
         Ok(())
     }
     fn clear_partial(&mut self) {
@@ -485,20 +554,23 @@ crate::filtergraph_algorithm! {
             measurement_count_schema: String = GraphRebuild;
             reconstructed_schema: String = GraphRebuild;
             reconstructor_schema: String = GraphRebuild;
+            coefficient_storage: String = GraphRebuild, default = String::from("fp32");
         }
-        plan = IncrementalDenseReconstructionPlan<f32>;
+        plan = IncrementalDenseReconstructorF32Plan;
         operation = IncrementalDenseReconstructionF32;
         workspace = IncrementalDenseReconstructionWorkspace<f32>;
         properties = none;
         dimensions |plan, _workspace| {
-            measurement_count = plan.reconstructor().columns();
+            measurement_count = plan.columns();
             measurement_block_capacity = plan.block_capacity();
-            reconstructed_count = plan.reconstructor().rows();
+            reconstructed_count = plan.rows();
             block_rate_multiplier = u32::try_from(plan.blocks_per_sample())
                 .map_err(|_| crate::DeclarationPreparationError::Format(crate::FormatError::Rate))?;
         }
         inputs {
-            measurements: f32 [measurement_block_capacity] = "measurements", schema = configuration.measurements_schema.as_str(), sample = measurement_sample, rate = [block_rate_multiplier, 1];
+            measurements: f32 [measurement_block_capacity] = "measurements", schema = configuration.measurements_schema.as_str(), sample = measurement_sample,
+                optional_sample_metadata = ["acquisition_identity", "exposure_start", "exposure_duration_nanoseconds",
+                    "reference_timestamp", "trigger_state", "chopped_image_kind"], rate = [block_rate_multiplier, 1];
             columns: u32 [measurement_block_capacity] = "columns", schema = configuration.column_indices_schema.as_str(), rate = [block_rate_multiplier, 1];
             count: u32 [1] = "count", schema = configuration.measurement_count_schema.as_str(), rate = [block_rate_multiplier, 1];
         }
@@ -510,13 +582,7 @@ crate::filtergraph_algorithm! {
         }
         parameter_error = IncrementalDenseReconstructionPreparationError;
         prepare |configuration| {
-            let extent = configuration.reconstructed_count.checked_mul(configuration.measurement_count)
-                .filter(|&n| n <= u32::MAX as usize / core::mem::size_of::<f32>())
-                .ok_or(IncrementalDenseReconstructionPreparationError::ExtentOverflow)?;
-            let matrix = configuration.initial_reconstructor.unwrap_or_else(|| vec![0.0; extent]);
-            let plan = IncrementalDenseReconstructionPlan::new(
-                PreparedGemv::new(configuration.reconstructed_count, configuration.measurement_count, Arc::from(matrix))?,
-                configuration.measurement_block_capacity, configuration.blocks_per_sample)?;
+            let plan = IncrementalDenseReconstructorF32Plan::from_calibration(configuration)?;
             let workspace = plan.workspace();
             Ok((plan, workspace))
         }
@@ -526,11 +592,7 @@ crate::filtergraph_algorithm! {
                 workspace.abandon();
                 return Err(IncrementalDenseReconstructionProcessError::MissingSampleMetadata);
             };
-            let result = plan.process_block(reconstructed, workspace, measurements, columns, count[0], RowBlockInfo {
-                sequence: sample.sequence(),
-                first_row: usize::try_from(sample.offset()).map_err(|_| IncrementalDenseReconstructionProcessError::OffsetOverflow)?,
-                terminal: sample.is_terminal(), discontinuity: sample.is_discontinuous(), corrupted: sample.is_corrupted(),
-            })?;
+            let result = plan.process_block(reconstructed, workspace, measurements, columns, count[0], sample)?;
             Ok(match result {
                 RowBlockResult::Pending | RowBlockResult::Dropped(_) => AlgorithmProcessResult::deferred(),
                 RowBlockResult::Complete { sequence: _, discontinuity } => AlgorithmProcessResult::complete_with_metadata(

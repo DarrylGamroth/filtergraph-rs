@@ -25,7 +25,7 @@ an instantiated Julia environment, run:
 python3 scripts/check_julia_catalog.py ../JuliaFilterGraph --project /path/to/julia-environment
 ```
 
-The two catalogs share 85 labels, 424 data and parameter ports, and 482
+The two catalogs share 85 labels, 424 data and parameter ports, and 483
 configuration field names. The 10 shared declarations with runtime scalar
 properties were also prepared and compared. All 37 property names, IDs, units, defaults and bounds matched.
 Prepared dimensions, bound schemas and numerical behavior require fixtures
@@ -37,7 +37,7 @@ for the particular algorithm and configuration.
 | Rust FGN | `exposure-match-f32` | A native adapter for matching asynchronously arriving frames. Julia exposes matching through its synchronized-inputs API. This adapter is outside the scientific declaration count. |
 | Rust | `vector-conditioning-f32` | Existing graphs may condition an arbitrary number of vector components with caller-selected schemas. The shared `tip-tilt-command-f32` uses the same limiter with two X/Y optical-path-difference coefficients in metres. |
 | Julia | `chopped-detector-difference-f32` | A detector-image operation with strict acquisition metadata, image-shaped output and NaNs for invalid pixels. The shared `chopped-image-difference-f32` publishes a flat difference with separate validity. Julia reuses the chop-pair state and differencing logic. |
-| Julia | `coefficient_storage` on incremental dense and pyramid pupil reconstructors | Julia also offers scaled `fp16` on these paths and `fp32-row-major` on the pyramid pupil reconstructor. Rust uses its prepared FP32 paths. |
+| Julia | `coefficient_storage` on `pwfs-pupil-reconstructor-f32` | Julia also offers scaled `fp16` and explicit `fp32-row-major` on this node. Rust uses its prepared FP32 pupil path. |
 | Julia | `sparse_feedback` on `pdm-feedback-to-vdm-f32` | Selects bounded sparse feedback projection. Rust's compiled experimental projection has a different contract. |
 | Rust compatibility | `ml-llowfs-f32` | The original string preset `legacy-simplechains-llowfs-v1` can omit its schema bindings. Both graph runtimes accept the topology and explicit bindings described below. |
 
@@ -473,13 +473,25 @@ mathematical marker, not a shared sensor-specific port declaration, supplies
 native dense execution.
 
 For `IncrementalDenseReconstructionF32`, the plan and workspace MUST be
-`IncrementalDenseReconstructionPlan<f32>` and
+`IncrementalDenseReconstructorF32Plan` and
 `IncrementalDenseReconstructionWorkspace<f32>`. The declaration MUST represent
 three synchronized inputs: F32 measurements, U32 zero-based reconstructor
 column indices and a U32 count, plus one conditional reconstructed-vector
 output. The typed state machine MUST retain sample admission, strict block
 ordinal order, unique scientific-column coverage, private accumulation state,
-finite checks, terminal publication and abandonment. A native adapter MAY
+finite checks, terminal publication and abandonment. When present, physical
+acquisition identity MUST match across the sample. Without it, publication
+sequence MUST match. Presence and value of exposure start, duration, reference
+timestamp, trigger state and chopped-image kind MUST agree. The terminal block
+supplies the published header sequence and timestamp.
+
+The shared graph setting `coefficient_storage` selects direct Float32
+coefficients (`"fp32"`, default) or row-scaled binary16 (`"fp16"`). Both
+accept the complete Float32 calibration at initialization and replacement and
+accumulate ordered Float32 fused products. A successful replacement abandons
+a partial sample. A rejected replacement preserves it.
+
+A native adapter MAY
 replace only accumulation of the accepted indexed measurement batch. Each lane
 MUST own a disjoint reconstructed-output range with cache-line-isolated
 internal boundaries and MUST preserve the serial batch order for every output.

@@ -159,6 +159,7 @@ fn missing_readout_metadata_abandons_partial_assembly_and_reconstruction() {
 fn incremental_missing_metadata_discards_partial_column_coverage() {
     let mut p =
         IncrementalDenseReconstructorF32::prepare(IncrementalDenseReconstructorF32Configuration {
+            coefficient_storage: "fp32".into(),
             measurement_count: 2,
             measurement_block_capacity: 1,
             blocks_per_sample: 3,
