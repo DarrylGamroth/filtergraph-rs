@@ -124,6 +124,7 @@ fn ml_model_readiness_parameter_validation_and_reset_keep_output_atomic() {
 #[test]
 fn dense_declaration_preserves_computed_overflow_and_recovers() {
     let mut d = DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
+        coefficient_storage: "fp32".into(),
         input_count: 2,
         output_count: 1,
         initial_reconstructor: Some(vec![1.0, 2.0]),
@@ -139,6 +140,65 @@ fn dense_declaration_preserves_computed_overflow_and_recovers() {
     assert_eq!(out, [f32::INFINITY]);
     DenseVectorReconstructorF32::process(&mut d, &[1.0, 2.0], &mut out).unwrap();
     assert_eq!(out, [5.0]);
+}
+
+#[test]
+fn dense_storage_is_preserved_on_replacement_and_failure() {
+    // Two omitted rows save at least 64 KiB. This also exercises the wide BLAS workspace.
+    let (rows, columns) = (6, 16_385);
+    let mut input = vec![0.0; columns];
+    input[columns - 1] = 2.0;
+    let mut matrix = vec![0.0; rows * columns];
+    let mut output = [0.0; 6];
+    let config = |storage: &str| DenseVectorReconstructorF32Configuration {
+        coefficient_storage: storage.into(),
+        input_count: columns,
+        output_count: rows,
+        initial_reconstructor: None,
+        input_schema: "org.example.input/1".into(),
+        output_schema: "org.example.output/1".into(),
+        reconstructor_schema: "org.example.matrix/1".into(),
+    };
+    assert!(DenseVectorReconstructorF32::prepare(config("unknown")).is_err());
+    for storage in ["fp32", "fp16"] {
+        let mut prepared = DenseVectorReconstructorF32::prepare(config(storage)).unwrap();
+        // Move from no calibration to scattered, consecutive, then fully dense rows.
+        for active in [&[1usize, 3, 5][..], &[2, 3], &[0, 1, 2, 3, 4, 5]] {
+            matrix.fill(0.0);
+            let mut expected = [0.0; 6];
+            for &row in active {
+                let coefficient = 1.0 + 1.0 / 2048.0;
+                matrix[(row + 1) * columns - 1] = coefficient;
+                expected[row] = if storage == "fp16" {
+                    2.0
+                } else {
+                    2.0 * coefficient
+                };
+            }
+            prepared
+                .replace_parameter(2, AlgorithmInput::from(matrix.as_slice()))
+                .unwrap()
+                .unwrap();
+            output.fill(-81.0);
+            DenseVectorReconstructorF32::process(&mut prepared, &input, &mut output).unwrap();
+            assert_eq!(output.map(f32::to_bits), expected.map(f32::to_bits));
+            matrix[0] = f32::NAN;
+            assert!(
+                prepared
+                    .replace_parameter(2, AlgorithmInput::from(matrix.as_slice()))
+                    .unwrap()
+                    .is_err()
+            );
+            input[0] = f32::INFINITY;
+            assert!(
+                DenseVectorReconstructorF32::process(&mut prepared, &input, &mut output).is_err()
+            );
+            assert_eq!(output, expected);
+            input[0] = 0.0;
+            DenseVectorReconstructorF32::process(&mut prepared, &input, &mut output).unwrap();
+            assert_eq!(output, expected);
+        }
+    }
 }
 
 #[test]

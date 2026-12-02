@@ -84,13 +84,43 @@ behavior; independent native instrumentation and source review qualify the
 private interface. These checks do not establish physical timing or arbitrary
 application thread-stack suitability.
 
+## Dense vector coefficient storage
+
+The `dense-vector-reconstructor-f32` configuration accepts
+`coefficient_storage = "fp32"` (default) or `"fp16"`. Existing graph
+configurations may omit the field. Native Rust configuration literals must
+supply it. The declaration's associated plan is now
+`DenseVectorReconstructorPlan`. Native callers can use the declaration's
+`process` method for either storage mode. Callers requiring direct access
+to row-major FP32 coefficients can match `AlgorithmOperationPlan::DenseF32`
+or construct a standalone `PreparedGemv<f32>`. Incoming matrix parameters, measurement and output ports use FP32
+in both modes. Replacing a parameter prepares a new representation off the
+processing path.
+
+The FP32 BLAS plan can omit rows containing only positive zero when that
+saves at least 64 KiB of coefficient reads per call. Consecutive retained
+rows borrow a slice of the original matrix. Other row selections use a
+compact matrix and expand the results back into coordinate order when the
+extra coefficient storage is no larger than the bytes skipped per product.
+Near-dense scattered matrices retain the full product. The
+ordinary full product handles extreme inputs, negative-zero-only rows,
+nondefault floating-point modes, and matrices without sufficient zero rows.
+Changing the product shape can change rounding on retained rows.
+
+FP16 stores two bytes per coefficient and one FP32 power-of-two scale per row.
+The declaration widens and scales each coefficient before ordered FP32 fused
+multiply-add, including in host deployments. Half storage changes the fitted
+matrix through rounding and can cost more CPU time. Qualify it against the
+original calibration before deployment. All repeated paths use caller-owned
+output and prepared storage.
+
 ## Execution and numerical behavior
 
-BLAS owns the complete DenseF32 operation at every PipeWire worker count.
+In the FP32 profile, BLAS owns the complete DenseF32 operation at every PipeWire worker count.
 The host's existing scalar dense callback otherwise bypasses the backend even
 with one lane. Selecting BLAS consistently also preserves the declaration
 contract's worker-count invariance; dense helper parallelism is unavailable in
-this profile. The no-BLAS profile retains the existing host callback. Other
+this profile. The no-BLAS profile retains the existing host callback for row-major FP32 storage. Other
 specialized host lane routes retain their established dispatch.
 
 Full GEMV may group or fuse reductions differently from scalar code. JFG is

@@ -132,12 +132,20 @@ pub enum AlgorithmOperationPlan<'a> {
     General,
     /// Prepared row-major F32 matrix-vector multiplication.
     DenseF32(&'a crate::PreparedGemv<f32>),
+    /// The declaration evaluates a dense projection using its own coefficient storage.
+    StoredDenseF32,
     /// Prepared image-backed F32 Shack-Hartmann measurement.
     ShackHartmannImageF32(&'a crate::ShackHartmannImagePlan<f32>),
     /// Prepared incremental F32 reconstruction from measurement batches.
     IncrementalDenseReconstructionF32(&'a crate::IncrementalDenseReconstructionPlan<f32>),
     /// Prepared row-block F32 pyramid normalization and reconstruction.
     PyramidRowReconstructionF32(&'a crate::PyramidRowReconstructionPlan<f32>),
+}
+
+impl<'a> From<&'a crate::PreparedGemv<f32>> for AlgorithmOperationPlan<'a> {
+    fn from(plan: &'a crate::PreparedGemv<f32>) -> Self {
+        Self::DenseF32(plan)
+    }
 }
 
 /// Exact mutable workspace selected by an optional operation marker.
@@ -2245,7 +2253,7 @@ macro_rules! filtergraph_algorithm {
         $crate::AlgorithmOperationPlan::General
     }};
     (@operation_plan $plan:ident, DenseF32) => {
-        $crate::AlgorithmOperationPlan::DenseF32($plan)
+        $crate::AlgorithmOperationPlan::from($plan)
     };
     (@operation_plan $plan:ident, ShackHartmannImageF32) => {
         $crate::AlgorithmOperationPlan::ShackHartmannImageF32($plan)

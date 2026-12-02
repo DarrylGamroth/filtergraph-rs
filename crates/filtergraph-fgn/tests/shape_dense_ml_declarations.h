@@ -1,5 +1,59 @@
 /* SPDX-License-Identifier: MIT */
 /* Native publication and sparse calibration for the remaining direct operators. */
+static void test_dense_fp16_declaration(const char *plugin)
+{
+	struct spa_fgn_graph *graph = NULL;
+	const struct spa_fgn_format *format;
+	char config[2200];
+	float values[3] = { 1, 2, 4 };
+	float result[2] = { 71, 71 };
+	float replacement[6] = { 2.0009765625f, -1, 0, 0, 0.25f, 0.500244140625f };
+	struct raw_test_buffer input, output, parameter;
+	struct spa_buffer *inputs[] = { &input.buffer, NULL };
+	struct spa_buffer *outputs[] = { &output.buffer };
+	/* The host supplies a dense executor. The quantized results distinguish
+	 * the stored-coefficient path from a GEMV over the original FP32 values. */
+	int res = snprintf(config, sizeof(config),
+		"{ workers = { helpers = 3 } nodes = [ { type = ndarray name = dense plugin = \"%s\""
+		" label = dense-vector-reconstructor-f32 config = { input_count = 3 output_count = 2"
+		" coefficient_storage = fp16 initial_reconstructor = [ 1.00048828125 2 3 -1024.5 512 256 ]"
+		" input_schema = org.example.vector/1 output_schema = org.example.result/1 reconstructor_schema = org.example.matrix/1 } } ]"
+		" inputs = [ \"dense:ordered-input\" \"dense:reconstructor\" ] outputs = [ \"dense:output\" ] }", plugin);
+	assert(res > 0 && (size_t)res < sizeof(config));
+	assert(spa_fgn_graph_new(config, &graph) == 0);
+	assert(spa_fgn_graph_get_port_format(graph, SPA_DIRECTION_INPUT, 1, &format) == 0);
+	assert(format->element_type == SPA_ELEMENT_TYPE_F32_LE && format->n_dimensions == 2 &&
+			format->shape[0] == 2 && format->shape[1] == 3);
+	assert(strcmp(format->schema, "org.example.matrix/1") == 0);
+	init_raw_buffer(&input, values, sizeof(values));
+	init_raw_buffer(&output, result, sizeof(result));
+	init_raw_buffer(&parameter, replacement, sizeof(replacement));
+	input.header.seq = 231;
+	assert(spa_fgn_graph_activate(graph) == 0);
+	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == 0);
+	assert(result[0] == 17 && result[1] == 1024 && output.header.seq == 231);
+
+	input.header.seq = 232;
+	assert(spa_fgn_graph_update_parameter(graph, 1, &parameter.buffer) == 0);
+	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == SPA_FGN_PROCESS_RESULT_PROPS_CHANGED);
+	assert(result[0] == 0 && result[1] == 2.5f && output.header.seq == 232);
+
+	/* A finite FP32 coefficient whose decoded FP16 value would overflow
+	 * cannot displace the active matrix. */
+	replacement[0] = FLT_MAX;
+	input.header.seq = 233;
+	assert(spa_fgn_graph_update_parameter(graph, 1, &parameter.buffer) < 0);
+	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == 0);
+	assert(result[0] == 0 && result[1] == 2.5f && output.header.seq == 233);
+
+	values[0] = FLT_MAX;
+	input.header.seq = 234;
+	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) < 0);
+	assert(output.header.seq == 0);
+	assert(spa_fgn_graph_deactivate(graph) == 0);
+	spa_fgn_graph_free(graph);
+}
+
 static void test_shape_dense_ml_declarations(const char *plugin)
 {
 	struct spa_fgn_graph *graph = NULL;

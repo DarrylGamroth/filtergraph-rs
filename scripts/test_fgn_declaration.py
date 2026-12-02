@@ -99,6 +99,9 @@ def main() -> None:
     parser.add_argument(
         "--debug", action="store_true", help="exercise the debug bundle for coverage"
     )
+    parser.add_argument(
+        "--no-default-features", action="store_true", help="exercise the bundle without BLAS"
+    )
     arguments = parser.parse_args()
 
     verify_production_selection(repository)
@@ -113,8 +116,10 @@ def main() -> None:
     build_environment = os.environ.copy()
     profile = "debug" if arguments.debug else "release"
     release_flag = [] if arguments.debug else ["--release"]
+    default_features = ["--no-default-features"] if arguments.no_default_features else []
+    metadata_features = default_features if arguments.no_default_features else ["--features", "blas"]
     bundle_command = [
-        "cargo", "build", *release_flag, "--locked", "-p", "filtergraph-fgn-bundle"
+        "cargo", "build", *release_flag, *default_features, "--locked", "-p", "filtergraph-fgn-bundle"
     ]
     run(bundle_command, repository, env=build_environment)
     run(
@@ -125,8 +130,7 @@ def main() -> None:
             "--locked",
             "-p",
             "filtergraph-fgn",
-            "--features",
-            "blas",
+            *metadata_features,
             "--example",
             "filtergraph-fgn-metadata-fixture",
             "--",

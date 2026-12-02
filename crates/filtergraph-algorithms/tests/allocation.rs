@@ -2548,27 +2548,38 @@ fn assert_equivalence_port_allocations() {
         }),
         0
     );
-    let mut dense =
-        DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
-            input_count: 2,
-            output_count: 2,
-            initial_reconstructor: Some(vec![1.0, 2.0, 3.0, 4.0]),
-            input_schema: "org.example.input/1".into(),
-            output_schema: "org.example.output/1".into(),
-            reconstructor_schema: "org.example.matrix/1".into(),
-        })
-        .unwrap();
-    assert_eq!(
-        allocations(|| {
-            DenseVectorReconstructorF32::process(&mut dense, &[1.0, 2.0], &mut output).unwrap();
-            dense.reset();
-            assert!(
-                DenseVectorReconstructorF32::process(&mut dense, &[f32::NAN, 2.0], &mut output)
-                    .is_err()
-            );
-        }),
-        0
-    );
+    for storage in ["fp32", "fp16"] {
+        let columns = 8192;
+        let mut matrix = vec![0.0; 4 * columns];
+        matrix[columns] = 2.0;
+        matrix[3 * columns] = -1.0;
+        let mut dense =
+            DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
+                coefficient_storage: storage.into(),
+                input_count: columns,
+                output_count: 4,
+                initial_reconstructor: Some(matrix),
+                input_schema: "org.example.input/1".into(),
+                output_schema: "org.example.output/1".into(),
+                reconstructor_schema: "org.example.matrix/1".into(),
+            })
+            .unwrap();
+        let mut input = vec![1.0; columns];
+        let mut output = [0.0; 4];
+        DenseVectorReconstructorF32::process(&mut dense, &input, &mut output).unwrap();
+        assert_eq!(
+            allocations(|| {
+                DenseVectorReconstructorF32::process(&mut dense, &input, &mut output).unwrap();
+                assert_eq!(output, [0.0, 2.0, 0.0, -1.0]);
+                dense.reset();
+                input[columns - 1] = f32::NAN;
+                assert!(
+                    DenseVectorReconstructorF32::process(&mut dense, &input, &mut output).is_err()
+                );
+            }),
+            0
+        );
+    }
     let mut pyramid = PyramidImageF32::prepare(PyramidImageF32Configuration {
         image_size: (2, 2),
         pupil_size: (1, 1),

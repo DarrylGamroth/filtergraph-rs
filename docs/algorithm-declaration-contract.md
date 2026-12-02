@@ -361,9 +361,11 @@ against the exact plan type by the declaration machinery, and MUST NOT contain
 a worker count, affinity, scheduling, NUMA, queue, callback, pointer, or ABI
 concept. Omitting the marker MUST retain ordinary serial typed processing.
 
-For `DenseF32`, the plan MUST be `PreparedGemv<f32>` and the declaration MUST
-represent one F32 data input, one F32 data output, and the prepared row-major
-matrix. Native FilterGraph processing MUST continue to use the declaration's
+For `DenseF32`, the declaration MUST represent one F32 data input, one F32
+data output, and a prepared matrix. Only plans that expose a
+`PreparedGemv<f32>` with row-major FP32 coefficients MAY use the host dense
+executor. A plan using row-scaled FP16 coefficients MUST evaluate its own
+product with FP32 ports and accumulation at every worker count. Native FilterGraph processing MUST continue to use the declaration's
 ordinary process body. An FGN adapter MAY route the marked operation to the
 host executor, but MUST preserve input validation, output completion, metadata,
 parameter adoption, numerical failure behavior, and the declared dense-F32
