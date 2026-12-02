@@ -60,7 +60,10 @@ unsafe extern "C" fn test_run_dense_f32(_data: *mut c_void, task: *const abi::De
     0
 }
 
-static LANE_CALLS: AtomicUsize = AtomicUsize::new(0);
+// The test executor runs its lane callbacks synchronously on the caller.
+thread_local! {
+    static LANE_CALLS: Cell<usize> = const { Cell::new(0) };
+}
 
 unsafe extern "C" fn test_run_lanes(_data: *mut c_void, task: *const abi::LanesTask) -> i32 {
     if task.is_null() {
@@ -79,7 +82,7 @@ unsafe extern "C" fn test_run_lanes(_data: *mut c_void, task: *const abi::LanesT
     {
         return -abi::EINVAL;
     }
-    LANE_CALLS.fetch_add(1, Ordering::Relaxed);
+    LANE_CALLS.set(LANE_CALLS.get() + 1);
     let mut result = 0;
     for lane in 0..task.n_lanes {
         // SAFETY: the adapter's callback and context remain borrowed through
@@ -1118,7 +1121,7 @@ fn generated_large_frame_shack_hartmann_node_matches_native_and_adopts_bool_para
             },
         ];
         let process = descriptor.process.unwrap();
-        LANE_CALLS.store(0, Ordering::Relaxed);
+        LANE_CALLS.set(0);
         assert_eq!(
             process(
                 instance,
@@ -1129,7 +1132,7 @@ fn generated_large_frame_shack_hartmann_node_matches_native_and_adopts_bool_para
             ),
             0
         );
-        assert_eq!(LANE_CALLS.load(Ordering::Relaxed), 1);
+        assert_eq!(LANE_CALLS.get(), 1);
         assert_eq!(slopes, native_slopes);
         assert_eq!(flux, native_flux);
         assert_eq!(
@@ -2523,7 +2526,7 @@ fn generated_incremental_reconstructor_defers_output_and_projects_sample_metadat
             format: formats[3],
         }];
         let process = descriptor.process.unwrap();
-        let lane_calls_before = LANE_CALLS.load(Ordering::Relaxed);
+        let lane_calls_before = LANE_CALLS.get();
 
         for block in 0..BLOCKS {
             measurements
@@ -2577,7 +2580,7 @@ fn generated_incremental_reconstructor_defers_output_and_projects_sample_metadat
                 .map(|value| value.to_bits())
                 .collect::<Vec<_>>()
         );
-        assert!(LANE_CALLS.load(Ordering::Relaxed) > lane_calls_before);
+        assert!(LANE_CALLS.get() > lane_calls_before);
         assert_eq!(output_header.seq, 91);
         assert_eq!(output_header.offset, 0);
         assert_eq!(output_header.pts, 456_789);
@@ -2945,7 +2948,7 @@ fn generated_pyramid_row_reconstructor_uses_workers_before_terminal_publication(
             },
         ];
         let process = descriptor.process.unwrap();
-        let lane_calls_before = LANE_CALLS.load(Ordering::Relaxed);
+        let lane_calls_before = LANE_CALLS.get();
 
         for sequence in 1..=2 {
             let image = (0..ROWS * COLUMNS)
@@ -2994,7 +2997,7 @@ fn generated_pyramid_row_reconstructor_uses_workers_before_terminal_publication(
             }
         }
 
-        assert!(LANE_CALLS.load(Ordering::Relaxed) > lane_calls_before);
+        assert!(LANE_CALLS.get() > lane_calls_before);
         assert_eq!(
             actual_pixels.map(f32::to_bits).as_slice(),
             expected_pixels
