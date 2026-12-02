@@ -170,3 +170,24 @@ fn default_mode_allows_unqualified_samples() {
         Ok((0.0, true, 1))
     );
 }
+
+#[test]
+fn detector_rejects_unrepresentable_geometry_before_allocating_image_history() {
+    use filtergraph_algorithms::{
+        ChoppedDetectorDifferenceF32, ChoppedDetectorDifferenceF32Configuration,
+    };
+    for image_size in [
+        (0, 3),
+        (2, 0),
+        (usize::MAX, 2),
+        (1, u32::MAX as usize / 4 + 1),
+    ] {
+        assert!(
+            ChoppedDetectorDifferenceF32::prepare(ChoppedDetectorDifferenceF32Configuration {
+                image_size,
+                input_schema: "test.calibrated/1".into(),
+            })
+            .is_err()
+        );
+    }
+}

@@ -122,3 +122,202 @@ static void test_acquisition_chopped_declaration(const char *plugin)
 	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 3) == 0 && status[0] == 0);
 	assert(spa_fgn_graph_deactivate(graph) == 0); spa_fgn_graph_free(graph);
 }
+
+struct chopped_detector_frame {
+	struct raw_test_buffer raw;
+	struct spa_meta metas[6];
+	struct spa_meta_acquisition_identity identity;
+	struct spa_meta_exposure_timing exposure;
+	struct spa_meta_reference_timestamp reference;
+	struct spa_meta_optical_chopping optical;
+	struct spa_meta_electrical_trigger trigger;
+};
+
+static void init_chopped_detector_frame(struct chopped_detector_frame *frame,
+		void *data, uint32_t bytes)
+{
+	memset(frame, 0, sizeof(*frame));
+	init_raw_buffer(&frame->raw, data, bytes);
+	frame->metas[0] = frame->raw.meta;
+	frame->metas[1] = (struct spa_meta){ SPA_META_AcquisitionIdentity,
+		sizeof(frame->identity), &frame->identity };
+	frame->metas[2] = (struct spa_meta){ SPA_META_ExposureTiming,
+		sizeof(frame->exposure), &frame->exposure };
+	frame->metas[3] = (struct spa_meta){ SPA_META_ReferenceTimestamp,
+		sizeof(frame->reference), &frame->reference };
+	frame->metas[4] = (struct spa_meta){ SPA_META_OpticalChopping,
+		sizeof(frame->optical), &frame->optical };
+	frame->metas[5] = (struct spa_meta){ SPA_META_ElectricalTrigger,
+		sizeof(frame->trigger), &frame->trigger };
+	frame->raw.buffer.metas = frame->metas;
+	frame->raw.buffer.n_metas = SPA_N_ELEMENTS(frame->metas);
+}
+
+static void assert_chopped_detector_metadata(const struct chopped_detector_frame *input,
+		const struct chopped_detector_frame *output)
+{
+	const struct spa_meta_header *source = &input->raw.header;
+	const struct spa_meta_header *header = &output->raw.header;
+
+	assert(header->flags == (source->flags & ~SPA_META_HEADER_FLAG_CORRUPTED));
+	assert(header->seq == source->seq && header->offset == source->offset &&
+		header->pts == source->pts);
+	assert(spa_acquisition_identity_equal(&input->identity, &output->identity));
+	assert(output->exposure.flags == SPA_META_EXPOSURE_DURATION_VALID);
+	assert(output->exposure.duration_nsec == input->exposure.duration_nsec);
+	assert(output->exposure.clock == 0 && output->exposure.start_nsec == 0);
+	for (size_t i = 3; i < SPA_N_ELEMENTS(output->metas); i++)
+		assert(spa_meta_bytes_zero(output->metas[i].data, output->metas[i].size));
+}
+
+static void test_chopped_detector_declaration(const char *plugin)
+{
+	struct spa_fgn_graph *graph = NULL;
+	const char *node_name;
+	const struct spa_fgn_port_info *port;
+	const struct spa_fgn_format *format;
+	char config[1200];
+	int res = snprintf(config, sizeof(config),
+		"{ nodes = [ { type = ndarray name = chopped plugin = \"%s\""
+		" label = chopped-detector-difference-f32"
+		" config = { image_size = [ 2 3 ] input_schema = org.example.adu/1 } } ]"
+		" inputs = [ \"chopped:image\" ]"
+		" outputs = [ \"chopped:difference\" \"chopped:pair-status\" ] }", plugin);
+	assert(res > 0 && (size_t)res < sizeof(config));
+	assert(spa_fgn_graph_new(config, &graph) == 0);
+	assert(spa_fgn_graph_get_n_inputs(graph) == 1 && spa_fgn_graph_get_n_outputs(graph) == 2);
+	assert(spa_fgn_graph_get_port_info(graph, SPA_DIRECTION_INPUT, 0, &node_name, &port) == 0);
+	size_t required = 0;
+	for (size_t i = 0; i < port->n_metas; i++) {
+		const struct spa_meta_requirement *meta = &port->metas[i];
+		bool expected = meta->type == SPA_META_AcquisitionIdentity ||
+			meta->type == SPA_META_ExposureTiming ||
+			meta->type == SPA_META_OpticalChopping;
+		assert(meta->flags == (expected ? SPA_META_REQUIREMENT_REQUIRED : 0));
+		required += expected;
+	}
+	assert(required == 3);
+	for (uint32_t i = 0; i < 2; i++) {
+		assert(spa_fgn_graph_get_port_info(graph, SPA_DIRECTION_OUTPUT, i, &node_name, &port) == 0);
+		bool has_identity = false, has_exposure = false;
+		for (size_t j = 0; j < port->n_metas; j++) {
+			has_identity |= port->metas[j].type == SPA_META_AcquisitionIdentity;
+			has_exposure |= port->metas[j].type == SPA_META_ExposureTiming;
+		}
+		assert(has_identity && has_exposure);
+	}
+	assert(spa_fgn_graph_get_port_format(graph, SPA_DIRECTION_INPUT, 0, &format) == 0);
+	assert(strcmp(format->schema, "org.example.adu/1") == 0);
+	assert(spa_fgn_graph_get_port_format(graph, SPA_DIRECTION_OUTPUT, 0, &format) == 0);
+	assert(format->element_type == SPA_ELEMENT_TYPE_F32_LE && format->n_dimensions == 2);
+	assert(format->shape[0] == 2 && format->shape[1] == 3);
+	assert(strcmp(format->schema, "pipewireao/scc-chopped-image-difference-f32/1") == 0);
+	assert(spa_fgn_graph_get_port_format(graph, SPA_DIRECTION_OUTPUT, 1, &format) == 0);
+	assert(format->element_type == SPA_ELEMENT_TYPE_U8 && format->n_dimensions == 1);
+	assert(format->shape[0] == 1);
+	assert(strcmp(format->schema, "pipewireao/scc-chopped-difference-status-u8/1") == 0);
+
+	float image[6] = { 10, NAN, 0, -FLT_MAX, 3, 0 };
+	const float fringed[6] = { 17, 2, INFINITY, FLT_MAX, -2, FLT_TRUE_MIN };
+	float difference[6], retained[6];
+	uint8_t status = 99;
+	struct chopped_detector_frame input, output[2];
+	struct spa_buffer *inputs[] = { &input.raw.buffer };
+	struct spa_buffer *outputs[] = { &output[0].raw.buffer, &output[1].raw.buffer };
+	init_chopped_detector_frame(&input, image, sizeof(image));
+	init_chopped_detector_frame(&output[0], difference, sizeof(difference));
+	init_chopped_detector_frame(&output[1], &status, sizeof(status));
+	input.raw.header = (struct spa_meta_header){
+		.flags = SPA_META_HEADER_FLAG_DISCONT,
+		.offset = UINT32_MAX, .pts = INT64_MIN + 1, .seq = UINT64_MAX - 3,
+	};
+	input.identity = (struct spa_meta_acquisition_identity){
+		.flags = SPA_META_RECORD_VALID, .domain = { [0] = 0x93, [15] = 0x69 },
+		.generation = UINT64_MAX, .sequence = UINT64_MAX - 4,
+	};
+	input.exposure = (struct spa_meta_exposure_timing){
+		.flags = SPA_META_EXPOSURE_START_VALID | SPA_META_EXPOSURE_DURATION_VALID,
+		.clock = SPA_META_CLOCK_MODEL, .start_nsec = INT64_MIN, .duration_nsec = UINT64_MAX,
+	};
+	input.reference = (struct spa_meta_reference_timestamp){
+		.clock = SPA_META_CLOCK_TAI, .timestamp_nsec = UINT64_MAX - 1, .duration_nsec = UINT64_MAX,
+	};
+	input.optical = (struct spa_meta_optical_chopping){
+		.flags = SPA_META_RECORD_VALID, .classification = SPA_META_OPTICAL_UNFRINGED,
+	};
+	input.trigger = (struct spa_meta_electrical_trigger){
+		.flags = SPA_META_RECORD_VALID, .classification = SPA_META_TRIGGER_HIGH,
+	};
+	assert(spa_fgn_graph_activate(graph) == 0);
+	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 2) == 0);
+	assert(status == 0);
+	for (size_t i = 0; i < SPA_N_ELEMENTS(difference); i++)
+		assert(isnan(difference[i]));
+	for (size_t i = 0; i < SPA_N_ELEMENTS(output); i++)
+		assert_chopped_detector_metadata(&input, &output[i]);
+
+	memcpy(image, fringed, sizeof(image));
+	input.identity.sequence++;
+	input.raw.header.seq++;
+	input.raw.header.offset--;
+	input.raw.header.pts = INT64_MAX;
+	input.raw.header.flags = SPA_META_HEADER_FLAG_MARKER;
+	input.optical.classification = SPA_META_OPTICAL_FRINGED;
+	input.trigger.classification = SPA_META_TRIGGER_LOW;
+	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 2) == 0);
+	assert(status == 1 && output[0].raw.chunk.size == sizeof(difference) &&
+		output[1].raw.chunk.size == sizeof(status));
+	assert(difference[0] == 7 && isnan(difference[1]) && isnan(difference[2]));
+	assert(isnan(difference[3]) && difference[4] == -5 && difference[5] == FLT_TRUE_MIN);
+	for (size_t i = 0; i < SPA_N_ELEMENTS(output); i++)
+		assert_chopped_detector_metadata(&input, &output[i]);
+
+	memcpy(retained, difference, sizeof(retained));
+	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 2) < 0);
+	assert(status == 1 && memcmp(difference, retained, sizeof(retained)) == 0);
+	for (size_t i = 0; i < SPA_N_ELEMENTS(output); i++)
+		assert(output[i].raw.chunk.size == 0 && output[i].raw.header.seq == 0);
+
+	input.identity.sequence++;
+	input.raw.header.seq++;
+	input.raw.header.pts = SPA_TIME_INVALID;
+	input.raw.header.flags = 0;
+	input.optical.classification = SPA_META_OPTICAL_UNFRINGED;
+	image[0] = 4;
+	uint32_t exposure_flags = input.exposure.flags;
+	uint64_t duration = input.exposure.duration_nsec;
+	input.exposure.flags = SPA_META_EXPOSURE_START_VALID;
+	input.exposure.duration_nsec = 0;
+	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 2) < 0);
+	assert(status == 1 && memcmp(difference, retained, sizeof(retained)) == 0);
+	for (size_t i = 0; i < SPA_N_ELEMENTS(output); i++)
+		assert(output[i].raw.chunk.size == 0 && output[i].raw.header.seq == 0);
+
+	input.exposure.flags = exposure_flags;
+	input.exposure.duration_nsec = duration;
+	input.raw.buffer.n_metas--;
+	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 2) == 0);
+	assert(status == 1 && difference[0] == 13);
+	for (size_t i = 0; i < SPA_N_ELEMENTS(output); i++)
+		assert_chopped_detector_metadata(&input, &output[i]);
+
+	input.identity.sequence++;
+	input.raw.header.seq = UINT64_MAX;
+	input.raw.header.flags = SPA_META_HEADER_FLAG_CORRUPTED;
+	input.optical.classification = SPA_META_OPTICAL_FRINGED;
+	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 2) == 0);
+	assert(status == 0);
+	for (size_t i = 0; i < SPA_N_ELEMENTS(difference); i++)
+		assert(isnan(difference[i]));
+	for (size_t i = 0; i < SPA_N_ELEMENTS(output); i++)
+		assert_chopped_detector_metadata(&input, &output[i]);
+
+	input.identity.sequence++;
+	input.raw.header.flags = 0;
+	input.optical.classification = SPA_META_OPTICAL_UNFRINGED;
+	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 2) == 0);
+	assert(status == 0 && isnan(difference[0]));
+
+	assert(spa_fgn_graph_deactivate(graph) == 0);
+	spa_fgn_graph_free(graph);
+}

@@ -75,7 +75,7 @@ type DeclarationPlans<D> =
         <D as AlgorithmDeclaration>::Parameters,
     >>::Plans;
 
-fn validate_declaration<D>() -> Result<(), i32>
+fn validate_declaration<D>() -> Result<u8, i32>
 where
     D: AlgorithmDeclaration,
 {
@@ -93,6 +93,7 @@ where
     {
         return Err(abi::EINVAL);
     }
+    let mut produced_sample_metadata = None;
     for (index, port) in D::PORTS.iter().enumerate() {
         if port.name().is_empty()
             || port.name().len() > abi::LOCAL_NAME_MAX
@@ -117,6 +118,13 @@ where
                 return Err(abi::EINVAL);
             }
             _ => {}
+        }
+        if port.direction() == PortDirection::Output {
+            let facts = crate::metadata::sample_fact_mask(port.produced_sample_metadata())?;
+            // One process result supplies the sample for every output.
+            if *produced_sample_metadata.get_or_insert(facts) != facts {
+                return Err(abi::EINVAL);
+            }
         }
     }
     let mut data_inputs = D::PORTS
@@ -209,7 +217,7 @@ where
             }
         }
     }
-    Ok(())
+    Ok(produced_sample_metadata.unwrap_or_default())
 }
 
 pub(crate) struct DeploymentFormat {
@@ -1506,6 +1514,7 @@ where
     portable_formats: Box<[AlgorithmFormat]>,
     fgn_formats: Box<[NdarrayFormat]>,
     required_sample_metadata: Box<[u8]>,
+    produced_sample_metadata: u8,
     acquisition_reset: Option<AcquisitionReset>,
     priming: Option<Priming>,
     declaration: PhantomData<D>,
@@ -1536,6 +1545,12 @@ where
         inputs: InputBuffers<'_>,
         outputs: &mut OutputBuffers<'_>,
     ) -> Result<(), i32> {
+        let produced = self.produced_sample_metadata;
+        if produced != 0 {
+            for index in 0..outputs.len() {
+                outputs.validate_sample_storage(index, produced)?;
+            }
+        }
         // SAFETY: FGN serializes the data-loop call and reset for this instance.
         let workspace = unsafe { &mut *self.workspace.get() };
         let adopted = self.plans.adopt();
@@ -1636,6 +1651,8 @@ where
             return Ok(());
         }
 
+        let sample = process_result.metadata();
+        crate::metadata::validate_sample(sample, produced)?;
         let mut output_index = 0;
         for (port, format) in D::PORTS.iter().zip(&self.portable_formats) {
             if port.direction() != PortDirection::Output {
@@ -1648,7 +1665,7 @@ where
                     input_index::<D>(source).ok_or(abi::EINVAL)?,
                 )?;
             }
-            if let Some(metadata) = process_result.metadata() {
+            if let Some(metadata) = sample {
                 outputs.set_sample_metadata(output_index, metadata)?;
             }
             finish_output(outputs, output_index, format)?;
@@ -1773,7 +1790,7 @@ where
     }
 
     fn instantiate(config: &CStr) -> Result<Self, i32> {
-        validate_declaration::<D>()?;
+        let produced_sample_metadata = validate_declaration::<D>()?;
         let (configuration, deployment, reset_on_acquisition_generation, prime_on_input) =
             decode_configuration(config)?;
         let prepared = D::prepare(configuration).map_err(|_| abi::EINVAL)?;
@@ -1865,11 +1882,7 @@ where
             .iter()
             .enumerate()
             .map(|(index, _port)| {
-                D::required_sample_metadata(&plan, index)
-                    .iter()
-                    .try_fold(0, |mask, fact| {
-                        crate::metadata::required_fact(fact).map(|(bit, _)| mask | bit)
-                    })
+                crate::metadata::sample_fact_mask(D::required_sample_metadata(&plan, index))
             })
             .collect::<Result<Vec<u8>, i32>>()?
             .into_boxed_slice();
@@ -1900,6 +1913,7 @@ where
             .transpose()?;
         Ok(Self {
             required_sample_metadata,
+            produced_sample_metadata,
             acquisition_reset,
             plans,
             priming,
@@ -1911,7 +1925,13 @@ where
     }
 
     fn required_sample_metadata(&self, port: u32) -> &'static [&'static str] {
-        D::required_sample_metadata(self.plans.active_plan(), port as usize)
+        let index = port as usize;
+        match D::PORTS.get(index) {
+            Some(port) if !port.produced_sample_metadata().is_empty() => {
+                port.produced_sample_metadata()
+            }
+            _ => D::required_sample_metadata(self.plans.active_plan(), index),
+        }
     }
 
     fn deployment_required_sample_metadata(&self, port: u32) -> &'static [&'static str] {
@@ -2175,6 +2195,7 @@ impl AlgorithmDescriptor {
             for (facts, required) in [
                 (port.optional_sample_metadata(), false),
                 (port.required_sample_metadata(), true),
+                (port.produced_sample_metadata(), true),
             ] {
                 for fact in facts {
                     let (_, type_) = crate::metadata::required_fact(fact)?;

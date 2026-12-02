@@ -460,6 +460,13 @@ fn warmed_cpu_processing_paths_allocate_no_heap_storage() {
             require_acquisition_identity: true,
         })
         .unwrap();
+    let mut detector = filtergraph_algorithms::ChoppedDetectorDifferenceF32::prepare(
+        filtergraph_algorithms::ChoppedDetectorDifferenceF32Configuration {
+            image_size: (2, 4),
+            input_schema: "test.image/1".into(),
+        },
+    )
+    .unwrap();
     let qualified_sample = |sequence, kind| {
         filtergraph_algorithms::SampleMetadata::new(100 - sequence, 0)
             .with_acquisition_identity(Some(
@@ -487,6 +494,27 @@ fn warmed_cpu_processing_paths_allocate_no_heap_storage() {
                     &mut qualified_status,
                 )
                 .unwrap();
+            }),
+            0
+        );
+    }
+    for (sequence, kind, accepted) in [
+        (1, ChoppedImageKind::Fringed, true),
+        (2, ChoppedImageKind::Unfringed, true),
+        (2, ChoppedImageKind::Fringed, false),
+        (3, ChoppedImageKind::Mixed, true),
+    ] {
+        assert_eq!(
+            allocations(|| {
+                let result =
+                    filtergraph_algorithms::ChoppedDetectorDifferenceF32::process_with_metadata(
+                        &mut detector,
+                        &[Some(qualified_sample(sequence, kind))],
+                        &calibrated,
+                        &mut chopped_pixels,
+                        &mut qualified_status,
+                    );
+                assert_eq!(result.is_ok(), accepted);
             }),
             0
         );

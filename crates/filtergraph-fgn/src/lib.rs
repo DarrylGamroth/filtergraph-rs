@@ -333,7 +333,7 @@ impl OutputBuffers<'_> {
         unsafe { copy_matching_metadata(source.buffer, destination.buffer) }
     }
 
-    /// Replace standard Header metadata on one output.
+    /// Replace scientific sample metadata on one output.
     pub fn set_sample_metadata(
         &mut self,
         output: usize,
@@ -344,8 +344,21 @@ impl OutputBuffers<'_> {
             return Err(abi::EINVAL);
         }
         // SAFETY: the callback lends this complete mutable SPA buffer. The
-        // helper validates metadata before changing the Header value.
+        // helper validates storage before changing the metadata values.
         unsafe { write_sample_metadata(destination.buffer, metadata) }
+    }
+
+    fn validate_sample_storage(&self, index: usize, produced: u8) -> Result<(), i32> {
+        let buffer = self.buffers.get(index).ok_or(abi::EINVAL)?;
+        // SAFETY: the callback admitted each connected output and all its
+        // record layouts before constructing OutputBuffers.
+        let raw = unsafe { buffer.buffer.as_ref() }.ok_or(abi::ENOBUFS)?;
+        let records = if raw.n_metas == 0 {
+            &[]
+        } else {
+            unsafe { core::slice::from_raw_parts(raw.metas, raw.n_metas as usize) }
+        };
+        metadata::validate_sample_storage(records, produced)
     }
 
     /// Return the number of plugin output ports supplied by the host.
@@ -626,9 +639,9 @@ pub unsafe trait PluginInstance: Send + Sync + Sized + 'static {
     /// Errors are positive errno values.
     fn instantiate(config: &CStr) -> Result<Self, i32>;
 
-    /// Return the prepared instance's scientific requirements for a local port.
-    /// Static descriptor layouts cover every admitted construction configuration;
-    /// conditional requirements are checked during instantiation and processing.
+    /// Return scientific facts required on input or supplied on publication.
+    /// Static descriptor layouts cover every admitted construction configuration.
+    /// Conditional requirements are checked during instantiation and processing.
     fn required_sample_metadata(&self, _port: u32) -> &'static [&'static str] {
         &[]
     }

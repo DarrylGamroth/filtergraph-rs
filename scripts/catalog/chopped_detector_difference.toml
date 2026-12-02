@@ -1,0 +1,61 @@
+[configuration]
+image_size = [2, 3]
+input_schema = "test.detector-electrons-f32/1"
+
+# Every image is listed in logical row order. Both operands contribute invalid
+# pixels, and subtracting the large finite values in opposite phases overflows.
+[images]
+fringed = [[8, nan, 12], [9, 2.0e38, 13]]
+fringed_later = [[21, 17, 31], [10, 12, 7]]
+unfringed = [[3, 2, inf], [1, -2.0e38, 6]]
+unfringed_later = [[2, 8, 7], [11, 2.0e38, 4]]
+
+[outputs]
+priming = [[nan, nan, nan], [nan, nan, nan]]
+first = [[5, nan, nan], [8, nan, 7]]
+overlapping = [[18, 15, nan], [9, 2.0e38, 1]]
+latest = [[6, nan, 5], [-2, 0, 9]]
+
+# The default publication sequence is zero. Pairing uses physical identity
+# instead, including sequences above the range of TOML's signed integers.
+[trace]
+steps = [
+    { name = "prime", image = "fringed", kind = "fringed", acquisition = "18446744073709551600", publication = 901, output = "priming" },
+    { name = "pair", image = "unfringed", kind = "unfringed", acquisition = "18446744073709551601", publication = 3, output = "first" },
+    { name = "duplicate", image = "fringed_later", kind = "fringed", acquisition = "18446744073709551601", publication = 1400, failure = "sequence-invalid" },
+    { name = "old-sequence", image = "fringed_later", kind = "fringed", acquisition = "18446744073709551600", failure = "sequence-invalid" },
+    { name = "missing-sample", image = "fringed_later", metadata = false, failure = "metadata-missing" },
+    { name = "missing-identity", image = "fringed_later", kind = "fringed", failure = "metadata-missing" },
+    { name = "missing-duration", image = "fringed_later", kind = "fringed", acquisition = "18446744073709551602", duration = 0, failure = "metadata-missing" },
+    { name = "wrong-duration", image = "fringed_later", kind = "fringed", acquisition = "18446744073709551602", duration = 18, failure = "exposure-mismatch" },
+    { name = "missing-role", image = "fringed_later", acquisition = "18446744073709551602", failure = "trigger-missing" },
+    { name = "absent-role", image = "fringed_later", kind = "absent", acquisition = "18446744073709551602", failure = "trigger-missing" },
+    { name = "overlapping-pair", image = "fringed_later", kind = "fringed", acquisition = "18446744073709551602", publication = 3, output = "overlapping" },
+    { name = "same-role", image = "fringed", kind = "fringed", acquisition = "18446744073709551603", output = "priming" },
+    { name = "pair-with-latest", image = "unfringed_later", kind = "unfringed", acquisition = "18446744073709551604", output = "latest" },
+    { name = "wrong-duration-across-gap", image = "fringed_later", kind = "fringed", acquisition = "18446744073709551607", duration = 18, failure = "exposure-mismatch" },
+    { name = "gap", image = "fringed_later", kind = "fringed", acquisition = "18446744073709551607", output = "priming" },
+    { name = "pair-after-gap", image = "unfringed", kind = "unfringed", acquisition = "18446744073709551608", output = "overlapping" },
+    { name = "discontinuous", image = "fringed", kind = "fringed", acquisition = "18446744073709551609", discontinuity = true, output = "priming" },
+    { name = "pair-after-discontinuity", image = "unfringed", kind = "unfringed", acquisition = "18446744073709551610", output = "first" },
+    { name = "mixed", image = "fringed_later", kind = "mixed", acquisition = "18446744073709551611", output = "priming" },
+    { name = "duplicate-mixed", image = "fringed_later", kind = "fringed", acquisition = "18446744073709551611", failure = "sequence-invalid" },
+    { name = "prime-after-mixed", image = "fringed_later", kind = "fringed", acquisition = "18446744073709551612", output = "priming" },
+    { name = "pair-after-mixed", image = "unfringed", kind = "unfringed", acquisition = "18446744073709551613", output = "overlapping" },
+    { name = "corrupted", image = "fringed", kind = "fringed", acquisition = "18446744073709551614", corrupted = true, output = "priming" },
+    { name = "prime-after-corruption", image = "unfringed_later", kind = "unfringed", acquisition = "18446744073709551615", output = "priming" },
+    { name = "no-wrap", image = "fringed", kind = "fringed", acquisition = "0", failure = "sequence-invalid" },
+    { name = "new-generation", image = "unfringed", kind = "unfringed", generation = 2, acquisition = "1", duration = 19, output = "priming" },
+    { name = "old-generation", image = "fringed", kind = "fringed", acquisition = "18446744073709551615", failure = "sequence-invalid" },
+    { name = "pair-in-new-generation", image = "fringed_later", kind = "fringed", generation = 2, acquisition = "2", duration = 19, output = "overlapping" },
+    { name = "new-domain", image = "unfringed_later", kind = "unfringed", domain = 2, acquisition = "0", output = "priming" },
+    { name = "pair-in-new-domain", image = "fringed", kind = "fringed", domain = 2, acquisition = "1", output = "latest" },
+    { name = "recover", action = "recover" },
+    { name = "duplicate-after-recovery", image = "unfringed_later", kind = "unfringed", domain = 2, acquisition = "1", failure = "sequence-invalid" },
+    { name = "wrong-duration-after-recovery", image = "unfringed_later", kind = "unfringed", domain = 2, acquisition = "2", duration = 18, failure = "exposure-mismatch" },
+    { name = "prime-after-recovery", image = "unfringed_later", kind = "unfringed", domain = 2, acquisition = "2", output = "priming" },
+    { name = "pair-after-recovery", image = "fringed", kind = "fringed", domain = 2, acquisition = "3", output = "latest" },
+    { name = "reset", action = "reset" },
+    { name = "prime-after-reset", image = "unfringed_later", kind = "unfringed", domain = 2, acquisition = "0", output = "priming" },
+    { name = "pair-after-reset", image = "fringed", kind = "fringed", domain = 2, acquisition = "1", output = "latest" },
+]

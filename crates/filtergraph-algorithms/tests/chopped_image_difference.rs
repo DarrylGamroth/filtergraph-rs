@@ -621,3 +621,71 @@ fn repeated_sequence_and_changed_exposure_do_not_replace_the_committed_pair_memb
     assert!(outcome.unwrap().is_complete());
     assert_eq!((difference, validity, status), ([7.0, 4.0], [true; 2], [1]));
 }
+
+#[test]
+fn detector_difference_marks_invalid_pixels_across_a_vector_block_and_tail() {
+    use filtergraph_algorithms::{
+        ChoppedDetectorDifferenceF32 as Detector, ChoppedDetectorDifferenceF32Configuration,
+        SampleAcquisitionIdentity, SampleMetadata,
+    };
+    let mut detector = Detector::prepare(ChoppedDetectorDifferenceF32Configuration {
+        image_size: (3, 6),
+        input_schema: "test.image/1".into(),
+    })
+    .unwrap();
+    // Eighteen pixels exercise full 8- and 16-lane blocks and their remainders.
+    let mut fringed = [5.0_f32; 18];
+    let mut unfringed = [2.0_f32; 18];
+    let mut expected = [3.0_f32; 18];
+    for (i, f, u, diff) in [
+        (0, 0.0, 2.0, -2.0),
+        (1, f32::NAN, 5.0, f32::NAN),
+        (2, 4.0, f32::INFINITY, f32::NAN),
+        (3, f32::MAX, -f32::MAX, f32::NAN),
+        (5, -0.0, 0.0, -0.0),
+        (16, -2.0, f32::NAN, f32::NAN),
+        (17, -3.0, 1.0, -4.0),
+    ] {
+        fringed[i] = f;
+        unfringed[i] = u;
+        expected[i] = diff;
+    }
+    let mut difference = [0.0; 18];
+    let mut status = [99];
+    for (index, (kind, image)) in [
+        (ChoppedImageKind::Fringed, &fringed),
+        (ChoppedImageKind::Unfringed, &unfringed),
+        (ChoppedImageKind::Fringed, &fringed),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let sample = SampleMetadata::new(index as u64, 0)
+            .with_acquisition_identity(Some(
+                SampleAcquisitionIdentity::new([1; 16], 1, index as u64).unwrap(),
+            ))
+            .with_exposure_duration_nanoseconds(core::num::NonZeroU64::new(17))
+            .with_chopped_image_kind(Some(kind));
+        Detector::process_with_metadata(
+            &mut detector,
+            &[Some(sample)],
+            image,
+            &mut difference,
+            &mut status,
+        )
+        .unwrap();
+        if index == 0 {
+            assert_eq!(status, [0]);
+            assert!(difference.iter().all(|x| x.is_nan()));
+        } else {
+            assert_eq!(status, [1]);
+            for (&actual, expected) in difference.iter().zip(expected) {
+                if expected.is_nan() {
+                    assert!(actual.is_nan());
+                } else {
+                    assert_eq!(actual.to_bits(), expected.to_bits());
+                }
+            }
+        }
+    }
+}

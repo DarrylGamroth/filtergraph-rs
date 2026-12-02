@@ -3393,6 +3393,7 @@ fn invalid_port_topologies_are_rejected_before_export() {
         AlgorithmOutputs, AlgorithmPort, AlgorithmProcessResult, ElementType, NoDeclaredParameters,
         NoDeclaredProperties, NoWorkspace, PortDirection, PortRole, PreparedAlgorithm,
     };
+    use filtergraph_fgn::{AlgorithmInstance, PluginInstance};
 
     const INPUT: AlgorithmPort = AlgorithmPort::new(
         "data",
@@ -3403,6 +3404,13 @@ fn invalid_port_topologies_are_rejected_before_export() {
     );
     const OUTPUT: AlgorithmPort = AlgorithmPort::new(
         "output",
+        PortDirection::Output,
+        PortRole::Data,
+        ElementType::F32,
+        None,
+    );
+    const SECOND_OUTPUT: AlgorithmPort = AlgorithmPort::new(
+        "second-output",
         PortDirection::Output,
         PortRole::Data,
         ElementType::F32,
@@ -3456,6 +3464,27 @@ fn invalid_port_topologies_are_rejected_before_export() {
                     None,
                 ),
             ],
+            8 => &[
+                INPUT,
+                OUTPUT,
+                SECOND_OUTPUT.with_produced_sample_metadata(&["exposure_duration_nanoseconds"]),
+            ],
+            9 => &[
+                INPUT,
+                OUTPUT.with_produced_sample_metadata(&["exposure_duration_nanoseconds"]),
+                SECOND_OUTPUT.with_produced_sample_metadata(&["exposure_start"]),
+            ],
+            10 => &[
+                INPUT,
+                OUTPUT.with_produced_sample_metadata(&[
+                    "acquisition_identity",
+                    "exposure_duration_nanoseconds",
+                ]),
+                SECOND_OUTPUT.with_produced_sample_metadata(&[
+                    "exposure_duration_nanoseconds",
+                    "acquisition_identity",
+                ]),
+            ],
             _ => &[INPUT, OUTPUT],
         };
         const OPERATION: AlgorithmOperation = if CASE == 5 || CASE == 6 {
@@ -3483,6 +3512,8 @@ fn invalid_port_topologies_are_rejected_before_export() {
         AlgorithmDescriptor::new::<Declaration<4>>(),
         AlgorithmDescriptor::new::<Declaration<5>>(),
         AlgorithmDescriptor::new::<Declaration<6>>(),
+        AlgorithmDescriptor::new::<Declaration<8>>(),
+        AlgorithmDescriptor::new::<Declaration<9>>(),
     ] {
         assert_eq!(result.err(), Some(abi::EINVAL));
     }
@@ -3493,4 +3524,9 @@ fn invalid_port_topologies_are_rejected_before_export() {
             .n_ports,
         2
     );
+    assert_eq!(
+        AlgorithmInstance::<Declaration<9>>::instantiate(c"null").err(),
+        Some(abi::EINVAL),
+    );
+    assert!(AlgorithmDescriptor::new::<Declaration<10>>().is_ok());
 }

@@ -324,19 +324,49 @@ pub(crate) unsafe fn write_sample(
     }
 }
 
-// Transport-neutral requirement names are owned by AlgorithmPort / Julia's
-// required_sample_metadata; only this boundary translates them to SPA records.
+// Transport-neutral fact names belong to the declaration. Only this boundary
+// translates them to SPA records.
+const SAMPLE_FACTS: [(&str, u8, u32); 7] = [
+    ("acquisition_identity", 1, abi::META_ACQUISITION_IDENTITY),
+    (
+        "exposure_duration_nanoseconds",
+        2,
+        abi::META_EXPOSURE_TIMING,
+    ),
+    ("exposure_start", 4, abi::META_EXPOSURE_TIMING),
+    ("reference_timestamp", 8, abi::META_REFERENCE_TIMESTAMP),
+    ("chopped_image_kind", 16, abi::META_OPTICAL_CHOPPING),
+    ("trigger_state", 32, abi::META_ELECTRICAL_TRIGGER),
+    ("timestamp_nanoseconds", 64, abi::META_HEADER),
+];
+
 pub(crate) fn required_fact(fact: &str) -> Result<(u8, u32), i32> {
-    Ok(match fact {
-        "acquisition_identity" => (1, abi::META_ACQUISITION_IDENTITY),
-        "exposure_duration_nanoseconds" => (2, abi::META_EXPOSURE_TIMING),
-        "exposure_start" => (4, abi::META_EXPOSURE_TIMING),
-        "reference_timestamp" => (8, abi::META_REFERENCE_TIMESTAMP),
-        "chopped_image_kind" => (16, abi::META_OPTICAL_CHOPPING),
-        "trigger_state" => (32, abi::META_ELECTRICAL_TRIGGER),
-        "timestamp_nanoseconds" => (64, abi::META_HEADER),
-        _ => return Err(abi::EINVAL),
+    SAMPLE_FACTS
+        .iter()
+        .find(|&&(name, _, _)| name == fact)
+        .map(|&(_, bit, type_)| (bit, type_))
+        .ok_or(abi::EINVAL)
+}
+
+pub(crate) fn sample_fact_mask(facts: &[&str]) -> Result<u8, i32> {
+    facts.iter().try_fold(0, |mask, fact| {
+        required_fact(fact).map(|(bit, _)| mask | bit)
     })
+}
+
+/// Check storage for produced sample facts before the scientific call. Payloads
+/// can be empty or stale until publication. The Header carries the sample
+/// sequence and flags even if no explicitly declared fact maps to it.
+pub(crate) fn validate_sample_storage(metas: &[abi::SpaMeta], produced: u8) -> Result<(), i32> {
+    let has_record = |type_| metas.iter().any(|meta| meta.type_ == type_);
+    if !has_record(abi::META_HEADER)
+        || SAMPLE_FACTS
+            .iter()
+            .any(|&(_, bit, type_)| produced & bit != 0 && !has_record(type_))
+    {
+        return Err(abi::ENOENT);
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_sample(sample: Option<SampleMetadata>, required: u8) -> Result<(), i32> {

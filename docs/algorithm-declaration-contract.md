@@ -27,7 +27,7 @@ python3 scripts/check_julia_catalog.py ../JuliaFilterGraph --project /path/to/ju
 
 Add `--blas` to replay the same fixtures with Rust’s default OpenBLAS backend.
 
-The two catalogs share 85 labels, 424 data and parameter ports, and 485
+The two catalogs share 86 labels, 427 data and parameter ports, and 487
 configuration field names. The 10 shared declarations with runtime scalar
 properties were also prepared and compared. All 37 property names, IDs, units, defaults and bounds matched.
 Prepared dimensions, bound schemas and numerical behavior require fixtures
@@ -38,7 +38,6 @@ for the particular algorithm and configuration.
 | Rust FGN | `ndarray-copy-f32` | An explicit schema- and metadata-preserving buffer copy. Julia routes buffers within a prepared graph. |
 | Rust FGN | `exposure-match-f32` | A native adapter for matching asynchronously arriving frames. Julia exposes matching through its synchronized-inputs API. This adapter is outside the scientific declaration count. |
 | Rust | `vector-conditioning-f32` | Existing graphs may condition an arbitrary number of vector components with caller-selected schemas. The shared `tip-tilt-command-f32` uses the same limiter with two X/Y optical-path-difference coefficients in metres. |
-| Julia | `chopped-detector-difference-f32` | A detector-image operation with strict acquisition metadata, image-shaped output and NaNs for invalid pixels. The shared `chopped-image-difference-f32` publishes a flat difference with separate validity. Julia reuses the chop-pair state and differencing logic. |
 | Rust compatibility | `ml-llowfs-f32` | The original string preset `legacy-simplechains-llowfs-v1` can omit its schema bindings. Both graph runtimes accept the topology and explicit bindings described below. |
 
 Other shared scientific labels distinguish input layout, measurement order or
@@ -46,6 +45,31 @@ publication behavior. In particular, an ordered-vector reconstruction, a
 Shack–Hartmann reconstruction and a progressive detector readout can share
 matrix arithmetic while accepting different measurements. Retain their graph
 contracts when sharing a numerical kernel.
+
+### Chopped detector images
+
+Both runtimes expose `chopped-detector-difference-f32` with `image_size` in
+row, column order and a calibrated `input_schema`. The detector and
+selected-pixel declarations share the rolling pair history and compute
+fringed minus unfringed. The detector publishes a two-dimensional
+`difference` and a scalar `pair-status` for every admitted exposure.
+
+A complete pair (status 1) requires consecutive physical exposure numbers,
+the same acquisition domain, generation and duration, and opposite pure
+optical roles. A completed pair's newer frame can start the next pair. On
+priming (status 0), the entire image is NaN. On a complete pair, a nonfinite
+operand or an overflowing subtraction makes only that pixel NaN.
+A gap, repeated role, discontinuity, or new cohort primes a fresh pair.
+Mixed and corrupted exposures consume their acquisition number and clear
+the retained image. A duplicate, backwards sequence or generation in the
+same domain, duration change in the same cohort, or missing required fact
+rejects without advancing history.
+
+Both outputs carry the newer frame's publication header, acquisition identity
+and exposure duration. The electrical trigger, optical classification,
+exposure start and reference timestamp are cleared, as is the corruption flag.
+Reset clears the acquisition history. Workspace recovery clears the retained
+image while preserving the last admitted identity and duration.
 
 ### Physical-DM feedback projection
 
@@ -208,6 +232,13 @@ an interpretation-profile pointer. Deployment configuration MUST reject any
 legacy `profiles` setting, including an empty object; it MUST NOT translate an
 old `interpretation_profile` assignment. The adapter MUST preserve the declared
 metadata source and propagation policy for each output.
+
+An output that constructs sample metadata can declare the facts it supplies
+on every publication with `produced_sample_metadata`. A process call returns
+one sample for all outputs, so each output must declare the same set of produced
+facts. The native adapter reserves those record types and checks each output
+buffer for the necessary storage before processing can advance the scientific
+state.
 
 The declaration surface MUST expose transport-independent queries for
 configuration defaults and requiredness, preserving the distinction between a
