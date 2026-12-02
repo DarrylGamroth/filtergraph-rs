@@ -103,6 +103,47 @@ fn allocations(operation: impl FnOnce()) -> usize {
     ALLOCATIONS.load(Ordering::Relaxed)
 }
 
+fn assert_structured_reconstruction_allocations() {
+    use filtergraph_algorithms::{
+        DenseVectorReconstructorF32, DenseVectorReconstructorF32Configuration,
+    };
+
+    for matrix in [
+        vec![1.0, 0.0, 0.0, 1.0],
+        vec![0.0, 0.0, 0.0, -2.0],
+        vec![0.0, 1.0, 0.0, 1.0],
+    ] {
+        let mut prepared =
+            DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
+                coefficient_storage: "structured-fp32".into(),
+                input_count: 2,
+                output_count: 2,
+                initial_reconstructor: Some(matrix),
+                input_schema: "org.example.input/1".into(),
+                output_schema: "org.example.output/1".into(),
+                reconstructor_schema: "org.example.matrix/1".into(),
+            })
+            .unwrap();
+        let mut output = [0.0; 2];
+        DenseVectorReconstructorF32::process(&mut prepared, &[1.0, 2.0], &mut output).unwrap();
+        assert_eq!(
+            allocations(|| {
+                DenseVectorReconstructorF32::process(&mut prepared, &[1.0, 2.0], &mut output)
+                    .unwrap();
+                assert!(
+                    DenseVectorReconstructorF32::process(
+                        &mut prepared,
+                        &[f32::NAN, 2.0],
+                        &mut output
+                    )
+                    .is_err()
+                );
+            }),
+            0
+        );
+    }
+}
+
 #[test]
 fn warmed_cpu_processing_paths_allocate_no_heap_storage() {
     let mut copy = NdarrayCopyF32::prepare(NdarrayCopyF32Configuration {
@@ -2503,6 +2544,7 @@ fn assert_synchronized_input_allocations() {
 
 fn assert_equivalence_port_allocations() {
     use filtergraph_algorithms::*;
+    assert_structured_reconstruction_allocations();
     let ml = MlLlowfsPlan::new(ML_LLOWFS_MODEL)
         .unwrap()
         .with_parameters(&vec![0.0; ML_LLOWFS_PARAMETER_COUNT])

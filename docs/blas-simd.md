@@ -87,14 +87,14 @@ application thread-stack suitability.
 ## Dense vector coefficient storage
 
 The `dense-vector-reconstructor-f32` configuration accepts
-`coefficient_storage = "fp32"` (default) or `"fp16"`. Existing graph
+`coefficient_storage = "fp32"` (default), `"fp16"`, or `"structured-fp32"`. Existing graph
 configurations may omit the field. Native Rust configuration literals must
 supply it. The declaration's associated plan is now
 `DenseVectorReconstructorPlan`. Native callers can use the declaration's
-`process` method for either storage mode. Callers requiring direct access
+`process` method for any storage mode. Callers requiring direct access
 to row-major FP32 coefficients can match `AlgorithmOperationPlan::DenseF32`
 or construct a standalone `PreparedGemv<f32>`. Incoming matrix parameters, measurement and output ports use FP32
-in both modes. Replacing a parameter prepares a new representation off the
+in every mode. Replacing a parameter prepares a new representation off the
 processing path.
 
 The FP32 BLAS plan can omit rows containing only positive zero when that
@@ -113,6 +113,24 @@ multiply-add, including in host deployments. Half storage changes the fitted
 matrix through rounding and can cost more CPU time. Qualify it against the
 original calibration before deployment. All repeated paths use caller-owned
 output and prepared storage.
+
+`"structured-fp32"` recognizes exact structure in the row-major Float32
+matrix at construction and on every rebind. A square diagonal stores one
+coefficient per output, or a single coefficient when all diagonal entries
+are bitwise equal. An identity copies the input directly and other diagonals
+use scalar Float32 products. A selection stores one index per output when
+each row contains exactly one `+1` and all remaining coefficients are
+positive zero. Selection copies values in declared output order, including
+repeated input indices. Both forms preserve the signed zeros produced by
+scalar multiplication or copy. A negative-zero diagonal coefficient
+participates in the scalar product. A negative zero in a position that
+would be omitted prevents compaction. Other patterns use the ordinary FP32
+representation and dispatch.
+Every input is checked for finiteness, including inputs unreferenced by a
+selection. The parameter port still requires the complete matrix with its
+original dimensions and schema. A structured plan retains no dense
+coefficient copy. Wide plans still reserve shape-compatible dense execution
+scratch so an ordinary FP32 matrix can be rebound.
 
 ## Execution and numerical behavior
 
