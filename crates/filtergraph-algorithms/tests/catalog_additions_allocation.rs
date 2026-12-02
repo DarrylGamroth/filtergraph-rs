@@ -1,57 +1,39 @@
 //! Zero-allocation prepared processing for current JFG catalog additions.
+
+#[path = "support/allocation.rs"]
+mod allocation;
+
+use allocation::allocations;
 use filtergraph_algorithms::*;
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-struct CountingAllocator;
 
-static COUNTING: AtomicBool = AtomicBool::new(false);
-static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-static DEALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
+#[test]
+fn allocation_measurement_counts_only_the_calling_thread() {
+    use std::hint::black_box;
+    use std::sync::Barrier;
+    use std::thread;
 
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let pointer = unsafe { System.alloc(layout) };
-        if COUNTING.load(Ordering::Relaxed) && !pointer.is_null() {
-            ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        }
-        pointer
-    }
+    let ready = Barrier::new(2);
+    let finished = Barrier::new(2);
+    thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            ready.wait();
+            drop(black_box(Box::new(17_u64)));
+            finished.wait();
+        });
+        let count = allocations(|| {
+            ready.wait();
+            finished.wait();
+        });
+        worker.join().unwrap();
+        assert_eq!(count, 0);
+    });
 
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        let pointer = unsafe { System.alloc_zeroed(layout) };
-        if COUNTING.load(Ordering::Relaxed) && !pointer.is_null() {
-            ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        }
-        pointer
-    }
-
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        if COUNTING.load(Ordering::Relaxed) {
-            DEALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        }
-        unsafe { System.dealloc(pointer, layout) };
-    }
-
-    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let new_pointer = unsafe { System.realloc(pointer, layout, new_size) };
-        if COUNTING.load(Ordering::Relaxed) && !new_pointer.is_null() {
-            ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        }
-        new_pointer
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
-
-fn allocations(operation: impl FnOnce()) -> usize {
-    ALLOCATIONS.store(0, Ordering::Relaxed);
-    DEALLOCATIONS.store(0, Ordering::Relaxed);
-    COUNTING.store(true, Ordering::Relaxed);
-    operation();
-    COUNTING.store(false, Ordering::Relaxed);
-    assert_eq!(DEALLOCATIONS.load(Ordering::Relaxed), 0);
-    ALLOCATIONS.load(Ordering::Relaxed)
+    let mut value = None;
+    let count = allocations(|| {
+        value = Some(black_box(Box::new(17_u64)));
+    });
+    assert_eq!(value.as_deref(), Some(&17));
+    assert_eq!(count, 1);
 }
 
 #[test]

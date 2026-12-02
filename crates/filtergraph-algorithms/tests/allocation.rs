@@ -1,10 +1,11 @@
 //! Steady-state heap-allocation checks for qualified CPU processing paths.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
-};
+#[path = "support/allocation.rs"]
+mod allocation;
+
+use allocation::allocations;
+
+use std::sync::Arc;
 
 use filtergraph_algorithms::schemas::{CONTROLLER_RESIDUAL_ERROR_V1, REQUESTED_PDM_COMMAND_V1};
 use filtergraph_algorithms::{
@@ -50,58 +51,6 @@ use filtergraph_algorithms::{
     VdmFeedbackToControllerPlan, VdmToPdmF32, VdmToPdmF32Configuration, VdmToPdmPlan,
     VdmToPdmProjection, ZonalInteractionMatrixPlan, ZonalPushPullPlan,
 };
-
-struct CountingAllocator;
-
-static COUNTING: AtomicBool = AtomicBool::new(false);
-static ALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-static DEALLOCATIONS: AtomicUsize = AtomicUsize::new(0);
-
-unsafe impl GlobalAlloc for CountingAllocator {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let pointer = unsafe { System.alloc(layout) };
-        if COUNTING.load(Ordering::Relaxed) && !pointer.is_null() {
-            ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        }
-        pointer
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        let pointer = unsafe { System.alloc_zeroed(layout) };
-        if COUNTING.load(Ordering::Relaxed) && !pointer.is_null() {
-            ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        }
-        pointer
-    }
-
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        if COUNTING.load(Ordering::Relaxed) {
-            DEALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        }
-        unsafe { System.dealloc(pointer, layout) };
-    }
-
-    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        let new_pointer = unsafe { System.realloc(pointer, layout, new_size) };
-        if COUNTING.load(Ordering::Relaxed) && !new_pointer.is_null() {
-            ALLOCATIONS.fetch_add(1, Ordering::Relaxed);
-        }
-        new_pointer
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: CountingAllocator = CountingAllocator;
-
-fn allocations(operation: impl FnOnce()) -> usize {
-    ALLOCATIONS.store(0, Ordering::Relaxed);
-    DEALLOCATIONS.store(0, Ordering::Relaxed);
-    COUNTING.store(true, Ordering::Relaxed);
-    operation();
-    COUNTING.store(false, Ordering::Relaxed);
-    assert_eq!(DEALLOCATIONS.load(Ordering::Relaxed), 0);
-    ALLOCATIONS.load(Ordering::Relaxed)
-}
 
 fn assert_structured_reconstruction_allocations() {
     use filtergraph_algorithms::{
