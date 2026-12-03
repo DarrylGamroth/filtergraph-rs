@@ -202,7 +202,12 @@ static void test_shape_dense_ml_declarations(const char *plugin)
 	for (unsigned i = 0; i < 14; i++) assert(modes[i] == (float)i - 3);
 	assert(output.header.seq == 221);
 	pixels[399] = NAN; input.header.seq = 222;
-	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) < 0);
+	res = spa_fgn_graph_process(graph, inputs, 2, outputs, 1);
+#ifdef SPA_FGN_SAMPLE_REJECTED
+	assert(res == SPA_FGN_PROCESS_RESULT_SAMPLE_REJECTED);
+#else
+	assert(res == -ENODATA);
+#endif
 	assert(modes[0] == -3 && output.header.seq == 0);
 	pixels[399] = 1; parameters[42] = NAN;
 	assert(spa_fgn_graph_update_parameter(graph, 1, &parameter.buffer) < 0);
@@ -219,16 +224,20 @@ static void test_ml_topology_declaration(const char *plugin)
 	const struct spa_fgn_format *format;
 	char config[1800];
 	int res = snprintf(config, sizeof(config),
-		"{ nodes = [ { type = ndarray name = model plugin = \"%s\" label = ml-llowfs-f32"
+		"{ nodes = ["
+		" { type = ndarray name = crop plugin = \"%s\" label = region-extraction-f32"
+		" config = { image_size = [ 2 4 ] region_size = [ 2 3 ] origins = [ [ 0 0 ] ] } }"
+		" { type = ndarray name = model plugin = \"%s\" label = ml-llowfs-f32"
 		" config = { model = { image_size = [ 2 3 ] layers = ["
 		" { type = flatten } { type = dense outputs = 2 activation = identity } ] }"
 		" modes_schema = org.example.llowfs-modes/1 parameters_schema = org.example.llowfs-parameters/1 } } ]"
-		" inputs = [ \"model:region-pixels\" \"model:model-parameters\" ] outputs = [ \"model:modes\" ] }", plugin);
+		" links = [ { output = \"crop:regions\" input = \"model:region-pixels\" } ]"
+		" inputs = [ \"crop:calibrated\" \"model:model-parameters\" ] outputs = [ \"model:modes\" ] }", plugin, plugin);
 	assert(res > 0 && (size_t)res < sizeof(config));
 	assert(spa_fgn_graph_new(config, &graph) == 0);
 	assert(spa_fgn_graph_get_port_format(graph, SPA_DIRECTION_INPUT, 0, &format) == 0);
-	assert(format->n_dimensions == 3 && format->shape[0] == 1 && format->shape[1] == 2 && format->shape[2] == 3);
-	assert(strcmp(format->schema, "pipewireao/region-pixels-f32/1") == 0);
+	assert(format->n_dimensions == 2 && format->shape[0] == 2 && format->shape[1] == 4);
+	assert(strcmp(format->schema, "pipewireao/calibrated-pixels-f32/1") == 0);
 	assert(spa_fgn_graph_get_port_format(graph, SPA_DIRECTION_INPUT, 1, &format) == 0);
 	assert(format->n_dimensions == 1 && format->shape[0] == 14);
 	assert(strcmp(format->schema, "org.example.llowfs-parameters/1") == 0);
@@ -236,17 +245,19 @@ static void test_ml_topology_declaration(const char *plugin)
 	assert(format->n_dimensions == 1 && format->shape[0] == 2);
 	assert(strcmp(format->schema, "org.example.llowfs-modes/1") == 0);
 
-	float pixels[6] = { 1, 4, 16, 2, 8, 32 }, modes[2] = { 71, 71 };
+	const float nominal[] = { 1, 4, 16, 0, 2, 8, 32, 0 };
+	float pixels[8], modes[2] = { 71, 71 };
 	float parameters[14] = { [2] = 1, [9] = -2, [12] = 0.125f, [13] = -0.5f };
 	struct raw_test_buffer input, output, parameter;
 	struct spa_buffer *inputs[] = { &input.buffer, NULL };
 	struct spa_buffer *outputs[] = { &output.buffer };
+	memcpy(pixels, nominal, sizeof(pixels));
 	init_raw_buffer(&input, pixels, sizeof(pixels));
 	init_raw_buffer(&output, modes, sizeof(modes));
 	init_raw_buffer(&parameter, parameters, sizeof(parameters));
 	assert(spa_fgn_graph_activate(graph) == 0);
 	input.header.seq = 223;
-	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) < 0);
+	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == -EINVAL);
 	assert(modes[0] == 71 && modes[1] == 71 && output.header.seq == 0);
 	assert(spa_fgn_graph_update_parameter(graph, 1, &parameter.buffer) == 0);
 	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == SPA_FGN_PROCESS_RESULT_PROPS_CHANGED);
@@ -255,6 +266,36 @@ static void test_ml_topology_declaration(const char *plugin)
 	assert(fabsf(modes[0] - ((2 - mean) / deviation + 0.125f)) < 1e-6f);
 	assert(fabsf(modes[1] - (-2 * (16 - mean) / deviation - 0.5f)) < 1e-6f);
 	assert(output.header.seq == 223);
+	const float rejected[][8] = {
+		{ 0 },
+		{ 1, 4, 16, 0, 2, 8, NAN, 0 },
+		{ 1, 1, 1, 0, 1, 1, 1, 0 },
+	};
+	const float expected_modes[] = { modes[0], modes[1] };
+	for (size_t i = 0; i < sizeof(rejected) / sizeof(rejected[0]); i++) {
+		memcpy(pixels, rejected[i], sizeof(pixels));
+		input.header.seq++;
+		res = spa_fgn_graph_process(graph, inputs, 2, outputs, 1);
+#ifdef SPA_FGN_SAMPLE_REJECTED
+		assert(res == SPA_FGN_PROCESS_RESULT_SAMPLE_REJECTED);
+#else
+		assert(res == -ENODATA);
+#endif
+		assert(output.chunk.size == 0 && output.header.seq == 0);
+		assert(memcmp(modes, expected_modes, sizeof(modes)) == 0);
+		memcpy(pixels, nominal, sizeof(pixels));
+		pixels[7] = NAN;
+		input.header.seq++;
+		assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == 0);
+		assert(output.chunk.size == sizeof(modes) && output.header.seq == input.header.seq);
+		assert(memcmp(modes, expected_modes, sizeof(modes)) == 0);
+	}
+	/* Overflow one inferred mode using a finite weight on the brightest pixel. */
+	parameters[11] = FLT_MAX;
+	assert(spa_fgn_graph_update_parameter(graph, 1, &parameter.buffer) == 0);
+	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == -EINVAL);
+	assert(output.chunk.size == 0 && output.header.seq == 0);
+	assert(memcmp(modes, expected_modes, sizeof(modes)) == 0);
 	assert(spa_fgn_graph_deactivate(graph) == 0);
 	spa_fgn_graph_free(graph);
 }

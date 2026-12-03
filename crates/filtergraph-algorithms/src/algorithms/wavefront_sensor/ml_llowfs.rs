@@ -547,6 +547,14 @@ crate::filtergraph_algorithm! {
         prepare_error = MlLlowfsError;
         process |plan, workspace| { plan.process(modes, workspace, region_pixels) }
         process_error = MlLlowfsError;
+        sample_rejection |error| {
+            matches!(
+                error,
+                MlLlowfsError::NonFiniteInput
+                    | MlLlowfsError::InvalidFlux
+                    | MlLlowfsError::InvalidStandardDeviation
+            )
+        }
         reset |_plan, workspace| { workspace.reset(); }
     }
 }
