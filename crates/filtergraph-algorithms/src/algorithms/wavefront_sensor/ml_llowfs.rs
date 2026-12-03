@@ -523,7 +523,12 @@ crate::filtergraph_algorithm! {
             mode_count = plan.model.mode_count();
             parameter_count = plan.model.parameter_count();
         }
-        inputs { region_pixels: f32 [regions, rows, columns] = "region-pixels", schema = crate::schemas::REGION_PIXELS_V1; }
+        inputs {
+            region_pixels: f32 [regions, rows, columns] = "region-pixels",
+                schema = crate::schemas::REGION_PIXELS_V1,
+                optional_sample_metadata = ["chopped_image_kind", "trigger_state",
+                    "acquisition_identity", "exposure_duration_nanoseconds"];
+        }
         outputs { modes: f32 [mode_count] = "modes", schema = configuration.modes_schema.as_deref().unwrap_or(crate::schemas::LLOWFS_MODES_V1), metadata_from = "region-pixels"; }
         parameters { model_parameters: f32 [parameter_count] = "model-parameters", schema = configuration.parameters_schema.as_deref().unwrap_or(crate::schemas::ML_LLOWFS_PARAMETERS_V1), replace |plan, values| { plan.with_parameters(values) }; }
         parameter_error = MlLlowfsError;
@@ -547,6 +552,14 @@ crate::filtergraph_algorithm! {
         prepare_error = MlLlowfsError;
         process |plan, workspace| { plan.process(modes, workspace, region_pixels) }
         process_error = MlLlowfsError;
+        sample_rejection |error| {
+            matches!(
+                error,
+                MlLlowfsError::NonFiniteInput
+                    | MlLlowfsError::InvalidFlux
+                    | MlLlowfsError::InvalidStandardDeviation
+            )
+        }
         reset |_plan, workspace| { workspace.reset(); }
     }
 }

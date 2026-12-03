@@ -691,7 +691,9 @@ crate::filtergraph_algorithm! {
         }
         inputs {
             calibrated: f32 [image_rows, image_columns] = "calibrated",
-                schema = crate::schemas::CALIBRATED_PIXELS_V1;
+                schema = crate::schemas::CALIBRATED_PIXELS_V1,
+                optional_sample_metadata = ["chopped_image_kind", "trigger_state",
+                    "acquisition_identity", "exposure_duration_nanoseconds"];
         }
         outputs {
             regions: f32 [region_count, region_rows, region_columns] = "regions",

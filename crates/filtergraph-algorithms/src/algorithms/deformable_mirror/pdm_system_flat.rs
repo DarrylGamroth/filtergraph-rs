@@ -165,7 +165,9 @@ crate::filtergraph_algorithm! {
         }
         inputs {
             requested: f32 [actuator_count] = "requested",
-                schema = crate::schemas::REQUESTED_PDM_COMMAND_V1;
+                schema = crate::schemas::REQUESTED_PDM_COMMAND_V1,
+                optional_sample_metadata = ["chopped_image_kind", "trigger_state",
+                    "acquisition_identity", "exposure_duration_nanoseconds"];
         }
         outputs {
             requested_with_system_flat: f32 [actuator_count] = "requested-with-system-flat",
