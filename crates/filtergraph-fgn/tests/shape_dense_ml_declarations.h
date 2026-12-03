@@ -230,9 +230,15 @@ static void test_ml_topology_declaration(const char *plugin)
 		" { type = ndarray name = model plugin = \"%s\" label = ml-llowfs-f32"
 		" config = { model = { image_size = [ 2 3 ] layers = ["
 		" { type = flatten } { type = dense outputs = 2 activation = identity } ] }"
-		" modes_schema = org.example.llowfs-modes/1 parameters_schema = org.example.llowfs-parameters/1 } } ]"
-		" links = [ { output = \"crop:regions\" input = \"model:region-pixels\" } ]"
-		" inputs = [ \"crop:calibrated\" \"model:model-parameters\" ] outputs = [ \"model:modes\" ] }", plugin, plugin);
+		" modes_schema = org.example.llowfs-modes/1 parameters_schema = org.example.llowfs-parameters/1 } }"
+		" { type = ndarray name = project plugin = \"%s\" label = dense-vector-reconstructor-f32"
+		" config = { input_count = 2 output_count = 2 initial_reconstructor = [ 1 0 0 1 ]"
+		" input_schema = org.example.llowfs-modes/1 output_schema = org.example.llowfs-modes/1"
+		" reconstructor_schema = org.example.matrix/1 } } ]"
+		" links = [ { output = \"crop:regions\" input = \"model:region-pixels\" }"
+		" { output = \"model:modes\" input = \"project:ordered-input\" } ]"
+		" inputs = [ \"crop:calibrated\" \"model:model-parameters\" ]"
+		" outputs = [ \"project:output\" ] }", plugin, plugin, plugin);
 	assert(res > 0 && (size_t)res < sizeof(config));
 	assert(spa_fgn_graph_new(config, &graph) == 0);
 	assert(spa_fgn_graph_get_port_format(graph, SPA_DIRECTION_INPUT, 0, &format) == 0);
@@ -255,10 +261,31 @@ static void test_ml_topology_declaration(const char *plugin)
 	init_raw_buffer(&input, pixels, sizeof(pixels));
 	init_raw_buffer(&output, modes, sizeof(modes));
 	init_raw_buffer(&parameter, parameters, sizeof(parameters));
+	struct spa_meta_acquisition_identity identity = {
+		.flags = SPA_META_RECORD_VALID, .domain = { 0x18 },
+		.generation = 5, .sequence = 223,
+	}, output_identity;
+	struct spa_meta_exposure_timing exposure = {
+		.flags = SPA_META_EXPOSURE_DURATION_VALID, .duration_nsec = 4000000,
+	}, output_exposure;
+	struct spa_meta input_metas[] = {
+		input.meta,
+		{ SPA_META_AcquisitionIdentity, sizeof(identity), &identity },
+		{ SPA_META_ExposureTiming, sizeof(exposure), &exposure },
+	};
+	struct spa_meta output_metas[] = {
+		output.meta,
+		{ SPA_META_AcquisitionIdentity, sizeof(output_identity), &output_identity },
+		{ SPA_META_ExposureTiming, sizeof(output_exposure), &output_exposure },
+	};
+	output.buffer.metas = output_metas;
+	output.buffer.n_metas = SPA_N_ELEMENTS(output_metas);
 	assert(spa_fgn_graph_activate(graph) == 0);
 	input.header.seq = 223;
 	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == -EINVAL);
 	assert(modes[0] == 71 && modes[1] == 71 && output.header.seq == 0);
+	input.buffer.metas = input_metas;
+	input.buffer.n_metas = SPA_N_ELEMENTS(input_metas);
 	assert(spa_fgn_graph_update_parameter(graph, 1, &parameter.buffer) == 0);
 	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == SPA_FGN_PROCESS_RESULT_PROPS_CHANGED);
 	const float mean = 10.5f;
@@ -266,6 +293,8 @@ static void test_ml_topology_declaration(const char *plugin)
 	assert(fabsf(modes[0] - ((2 - mean) / deviation + 0.125f)) < 1e-6f);
 	assert(fabsf(modes[1] - (-2 * (16 - mean) / deviation - 0.5f)) < 1e-6f);
 	assert(output.header.seq == 223);
+	assert(spa_acquisition_identity_equal(&output_identity, &identity));
+	assert(output_exposure.flags == exposure.flags && output_exposure.duration_nsec == exposure.duration_nsec);
 	const float rejected[][8] = {
 		{ 0 },
 		{ 1, 4, 16, 0, 2, 8, NAN, 0 },
@@ -274,7 +303,7 @@ static void test_ml_topology_declaration(const char *plugin)
 	const float expected_modes[] = { modes[0], modes[1] };
 	for (size_t i = 0; i < sizeof(rejected) / sizeof(rejected[0]); i++) {
 		memcpy(pixels, rejected[i], sizeof(pixels));
-		input.header.seq++;
+		identity.sequence = ++input.header.seq;
 		res = spa_fgn_graph_process(graph, inputs, 2, outputs, 1);
 #ifdef SPA_FGN_SAMPLE_REJECTED
 		assert(res == SPA_FGN_PROCESS_RESULT_SAMPLE_REJECTED);
@@ -282,12 +311,16 @@ static void test_ml_topology_declaration(const char *plugin)
 		assert(res == -ENODATA);
 #endif
 		assert(output.chunk.size == 0 && output.header.seq == 0);
+		assert(output_identity.flags == 0 && output_exposure.flags == 0);
 		assert(memcmp(modes, expected_modes, sizeof(modes)) == 0);
 		memcpy(pixels, nominal, sizeof(pixels));
 		pixels[7] = NAN;
-		input.header.seq++;
+		identity.sequence = ++input.header.seq;
+		exposure.duration_nsec += 1000000;
 		assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == 0);
 		assert(output.chunk.size == sizeof(modes) && output.header.seq == input.header.seq);
+		assert(spa_acquisition_identity_equal(&output_identity, &identity));
+		assert(output_exposure.flags == exposure.flags && output_exposure.duration_nsec == exposure.duration_nsec);
 		assert(memcmp(modes, expected_modes, sizeof(modes)) == 0);
 	}
 	/* Overflow one inferred mode using a finite weight on the brightest pixel. */
