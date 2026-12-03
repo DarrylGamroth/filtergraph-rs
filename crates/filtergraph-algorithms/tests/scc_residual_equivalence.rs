@@ -1,8 +1,8 @@
 //! Source-derived SCC selected-pixel dispositions and dense controller reconstruction.
 use filtergraph_algorithms::{
-    AlgorithmInput, AlgorithmPlan, NoWorkspace, SccPixelResidualError as E,
-    SccPixelResidualF32 as D, SccPixelResidualF32Configuration as C, SccPixelResidualPlan as P,
-    SccReconstructorF32 as R, SccReconstructorF32Configuration as RC,
+    AlgorithmInput, AlgorithmPlan, DeclarationProcessError, NoWorkspace, PortError,
+    SccPixelResidualError as E, SccPixelResidualF32 as D, SccPixelResidualF32Configuration as C,
+    SccPixelResidualPlan as P, SccReconstructorF32 as R, SccReconstructorF32Configuration as RC,
 };
 fn plan() -> P<f32> {
     P::new(
@@ -108,7 +108,7 @@ fn incomplete_undefined_status_and_shape_errors_precede_writes() {
         minimum_valid_fraction: 0.75,
     })
     .unwrap();
-    assert!(
+    assert_eq!(
         D::process(
             &mut prepared,
             &[0.0; 7],
@@ -117,10 +117,13 @@ fn incomplete_undefined_status_and_shape_errors_precede_writes() {
             &mut out,
             &mut valid,
             &mut []
-        )
-        .is_err()
+        ),
+        Err(DeclarationProcessError::Port(PortError::Extent {
+            expected: 1,
+            actual: 0
+        }))
     );
-    assert!(
+    assert_eq!(
         D::process(
             &mut prepared,
             &[0.0; 7],
@@ -129,8 +132,23 @@ fn incomplete_undefined_status_and_shape_errors_precede_writes() {
             &mut out,
             &mut valid,
             &mut [-1.0]
-        )
-        .is_err()
+        ),
+        Err(DeclarationProcessError::Port(PortError::Extent {
+            expected: 1,
+            actual: 0
+        }))
+    );
+    assert_eq!(
+        D::process(
+            &mut prepared,
+            &[0.0; 7],
+            &[true; 7],
+            &[0],
+            &mut out,
+            &mut valid,
+            &mut [-1.0]
+        ),
+        Err(DeclarationProcessError::Algorithm(E::IncompletePair))
     );
     assert_eq!(out, [71.0; 4]);
 }

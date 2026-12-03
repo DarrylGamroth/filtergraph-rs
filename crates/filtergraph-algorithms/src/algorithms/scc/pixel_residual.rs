@@ -341,6 +341,14 @@ crate::filtergraph_algorithm! {
             plan.process((selected_residuals,selected_validity,&mut valid_fraction[0]),workspace,(difference,difference_validity,pair_status[0]))
         }
         process_error=SccPixelResidualError;
+        sample_rejection |error| {
+            match error {
+                SccPixelResidualError::IncompletePair
+                | SccPixelResidualError::InvalidPairStatus
+                | SccPixelResidualError::InsufficientValidPixels => true,
+                SccPixelResidualError::DimensionMismatch => false,
+            }
+        }
     }
 }
 

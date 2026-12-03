@@ -532,13 +532,25 @@ static void test_scc_residual_and_reconstruction(const char *plugin)
 	assert(spa_fgn_graph_activate(graph) == 0); assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 3) == 0);
 	assert(residual[0] == 0.5f && residual[1] == 3.25f && selected_valid[0] && selected_valid[1] && fraction[0] == 1);
 	pair_status[0] = 0; input.header.seq = 112;
-	assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 3) < 0);
+	res = spa_fgn_graph_process(graph, inputs, 3, outputs, 3);
+#ifdef SPA_FGN_SAMPLE_REJECTED
+	assert(res == SPA_FGN_PROCESS_RESULT_SAMPLE_REJECTED);
+#else
+	assert(res == -ENODATA);
+#endif
+	assert(output.chunk.size == 0 && validity_output.chunk.size == 0 && fraction_output.chunk.size == 0);
 	assert(residual[0] == 0.5f && residual[1] == 3.25f && output.header.seq == 0);
 	pair_status[0] = 1; upstream[2] = false;
 	assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 3) == 0);
 	assert(residual[0] == 0.5f && residual[1] == 0 && selected_valid[0] && !selected_valid[1] && fraction[0] == 0.5f);
 	upstream[0] = false; input.header.seq = 113;
-	assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 3) < 0);
+	res = spa_fgn_graph_process(graph, inputs, 3, outputs, 3);
+#ifdef SPA_FGN_SAMPLE_REJECTED
+	assert(res == SPA_FGN_PROCESS_RESULT_SAMPLE_REJECTED);
+#else
+	assert(res == -ENODATA);
+#endif
+	assert(output.chunk.size == 0 && validity_output.chunk.size == 0 && fraction_output.chunk.size == 0);
 	/* JFG computes complete-pair diagnostic outputs even when validity is insufficient. */
 	assert(residual[0] == 0 && residual[1] == 0 && !selected_valid[0] && !selected_valid[1] && fraction[0] == 0);
 	assert(output.header.seq == 0 && fraction_output.header.seq == 0);

@@ -1695,6 +1695,10 @@ pub trait AlgorithmDeclaration: Sized + 'static {
     const PROPERTIES: PropertyPolicy = Self::ScalarProperties::POLICY;
     /// Optional mathematical operation shape recognized by deployment adapters.
     const OPERATION: AlgorithmOperation = AlgorithmOperation::General;
+    /// Opt in to graph sample rejection by classifying expected scientific errors.
+    /// A rejection withdraws every output from this call. Native callers still
+    /// receive the original processing error.
+    const SAMPLE_REJECTION: Option<fn(&Self::ProcessError) -> bool> = None;
     /// Whether `reset` may run on the data loop. Opted-in resets must perform
     /// bounded work with prepared storage and must not allocate, deallocate,
     /// block, or unwind.
@@ -1977,6 +1981,7 @@ macro_rules! filtergraph_algorithm {
             prepare_error = $prepare_error:ty;
             process |$process_plan:ident, $process_workspace:ident| $process:block
             process_error = $process_error:ty;
+            $(sample_rejection |$rejection_error:ident| $sample_rejection:block)?
             $(reset |$reset_plan:ident, $reset_workspace:ident| $reset:block
                 $(data_loop_reset = $data_loop_reset:literal;)?
             )?
@@ -2154,6 +2159,15 @@ macro_rules! filtergraph_algorithm {
                     .map($crate::IntoAlgorithmProcessResult::into_algorithm_process_result)
                     .map_err($crate::DeclarationProcessError::Algorithm)
             }
+
+            $(
+                const SAMPLE_REJECTION: Option<fn(&Self::ProcessError) -> bool> =
+                    Some(|error| match error {
+                        $crate::DeclarationProcessError::Algorithm($rejection_error) =>
+                            $sample_rejection,
+                        $crate::DeclarationProcessError::Port(_) => false,
+                    });
+            )?
 
             $(
                 $(const DATA_LOOP_RESET: bool = $data_loop_reset;)?

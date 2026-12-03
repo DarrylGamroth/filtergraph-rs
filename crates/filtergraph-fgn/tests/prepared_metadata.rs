@@ -1,9 +1,9 @@
-//! Configuration-dependent requirements apply at native admission and before science.
+//! Native buffer admission, sample metadata, and publication.
 use core::ffi::{CStr, c_void};
 use filtergraph_algorithms::{
     AlgorithmConfiguration, AlgorithmDeclaration, AlgorithmInputs, AlgorithmOutputs, AlgorithmPort,
     AlgorithmProcessResult, ChoppedDetectorDifferenceF32, ChoppedImageDifferenceF32 as Chopped,
-    LeakyIntegratorF32, PreparedAlgorithm,
+    LeakyIntegratorF32, PreparedAlgorithm, SccPixelResidualF32,
 };
 use filtergraph_fgn::{AlgorithmDescriptor, abi};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -308,6 +308,115 @@ const ALL: &[u32] = &[
     abi::META_ACQUISITION_IDENTITY,
     abi::META_EXPOSURE_TIMING,
 ];
+
+#[test]
+fn scc_residual_rejects_unusable_samples_and_keeps_buffer_faults_fatal() {
+    let owned = AlgorithmDescriptor::new::<SccPixelResidualF32>().unwrap();
+    let descriptor = owned.as_abi();
+    assert_eq!(descriptor.process_flags, abi::PROCESS_FLAG_SAMPLE_REJECTION);
+    assert_eq!(
+        AlgorithmDescriptor::new::<LeakyIntegratorF32>()
+            .unwrap()
+            .as_abi()
+            .process_flags,
+        0
+    );
+    let instance = Instance::new(
+        descriptor,
+        c"{\"pixel_count\":3,\"mask\":[true,false,true],\"initial_reference_image\":[0.5,0,-0.25],\"minimum_valid_fraction\":0.5}",
+    )
+    .unwrap();
+    let formats = instance.formats::<8>();
+    let mut invalid_reference = Packet::new(vec![f32::NAN, 0., 0.], &[]);
+    let mut prepared = core::ptr::null_mut();
+    // SAFETY: the parameter, instance, and writable token pointer are live.
+    assert_eq!(
+        unsafe {
+            descriptor.prepare_parameter.unwrap()(
+                instance.data,
+                6,
+                &invalid_reference.abi(formats[6]),
+                &mut prepared,
+            )
+        },
+        -abi::EINVAL
+    );
+    assert!(prepared.is_null());
+
+    let mut difference = Packet::new(vec![1.0f32, 2., 3.], &[]);
+    let mut upstream_validity = Packet::new(vec![1u8; 3], &[]);
+    let mut pair = Packet::new(vec![1u8], &[]);
+    let mut residuals = Packet::new(vec![71.0f32; 2], &[]);
+    let mut selected_validity = Packet::new(vec![1u8; 2], &[]);
+    let mut fraction = Packet::new(vec![71.0f32], &[]);
+
+    let bytes = difference.chunk.size;
+    let cases = [
+        (1, [1, 1, 1], bytes, 0),
+        (0, [1, 1, 1], bytes, abi::SAMPLE_REJECTED),
+        (255, [1, 1, 1], bytes, abi::SAMPLE_REJECTED),
+        (1, [0, 1, 0], bytes, abi::SAMPLE_REJECTED),
+        (0, [1, 1, 1], bytes - 4, -abi::EMSGSIZE),
+        (0, [2, 1, 1], bytes, -abi::EINVAL),
+        (1, [1, 1, 0], bytes, 0),
+    ];
+    for (index, (status, validity, difference_bytes, expected)) in cases.into_iter().enumerate() {
+        difference.chunk.size = difference_bytes;
+        difference.header.seq = index as u64 + 101;
+        upstream_validity.payload.copy_from_slice(&validity);
+        pair.payload[0] = status;
+        let disconnected = abi::Buffer {
+            buffer: core::ptr::null_mut(),
+            format: core::ptr::null(),
+        };
+        let inputs = [
+            difference.abi(formats[0]),
+            upstream_validity.abi(formats[1]),
+            pair.abi(formats[2]),
+            disconnected,
+            disconnected,
+        ];
+        let mut outputs = [
+            residuals.abi(formats[3]),
+            selected_validity.abi(formats[4]),
+            fraction.abi(formats[5]),
+        ];
+        // SAFETY: each ABI buffer borrows distinct, live packet storage.
+        assert_eq!(
+            unsafe {
+                descriptor.process.unwrap()(
+                    instance.data,
+                    inputs.as_ptr(),
+                    5,
+                    outputs.as_mut_ptr(),
+                    3,
+                )
+            },
+            expected,
+            "sample {index}"
+        );
+        let chunks = [
+            residuals.chunk.size,
+            selected_validity.chunk.size,
+            fraction.chunk.size,
+        ];
+        let sequences = [
+            residuals.header.seq,
+            selected_validity.header.seq,
+            fraction.header.seq,
+        ];
+        if expected == 0 {
+            assert_eq!(chunks, [8, 2, 4]);
+            assert_eq!(sequences, [difference.header.seq; 3]);
+        } else {
+            assert_eq!(chunks, [0; 3]);
+            assert_eq!(sequences, [0; 3]);
+        }
+    }
+    assert_eq!(&*residuals.payload, &[0.5, 0.]);
+    assert_eq!(&*selected_validity.payload, &[1, 0]);
+    assert_eq!(&*fraction.payload, &[0.5]);
+}
 
 #[test]
 fn missing_produced_record_does_not_consume_the_exposure() {

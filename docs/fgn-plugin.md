@@ -70,6 +70,25 @@ commit, failure, and numerical behavior continue to follow the existing
 [declaration contract](algorithm-declaration-contract.md) and
 [property contract](scalar-property-contract.md).
 
+## SCC residual sample rejection
+
+`scc-pixel-residual-f32` rejects the graph sample when `pair-status` is
+priming or unrecognized, or when too few selected pixels are valid. On hosts
+that support sample rejection, the graph withdraws every output from that
+cycle and reports `SPA_FGN_PROCESS_RESULT_SAMPLE_REJECTED`. A later usable
+pair can publish normally. Buffer layout and storage failures still return
+negative errors. An invalid calibration fails preparation and leaves the
+active calibration in place.
+
+The descriptor sets `SPA_FGN_PROCESS_FLAG_SAMPLE_REJECTION` in the optional
+ABI 8 `process_flags` field. The callback returns `SPA_FGN_SAMPLE_REJECTED`
+(`-ENODATA`) with zero output chunk sizes. Hosts that predate this extension
+treat that status as a process failure. Direct Rust calls retain the typed
+SCC errors and, for a complete pair with insufficient valid pixels, the
+calculated diagnostic values.
+
+## Controller reset and priming
+
 `reset_on_acquisition_generation` names the input that supplies physical
 acquisition identity to a node. Nodes that declare a bounded, allocation-free
 data-loop reset can enable it. The modal LQG configuration is described in
