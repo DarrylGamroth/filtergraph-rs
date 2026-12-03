@@ -23,20 +23,20 @@ jobs:
       JULIA_PKG_PRECOMPILE_AUTO: '0'
       JULIA_LOAD_PATH: '@:@stdlib'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
       - name: Select the Rust toolchain
         run: |
           rustup toolchain install 1.100.0 --profile minimal
           rustup override set 1.100.0
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           repository: DarrylGamroth/JuliaFilterGraph
           ref: main
           path: .julia-filtergraph
           persist-credentials: false
-      - uses: julia-actions/setup-julia@v3
+      - uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # v3.0.3
         with:
           version: '1.13'
       - name: Compare the public catalogs
@@ -72,15 +72,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gfortran gettext meson ninja-build pkg-config
 
-      - name: Install Rust and coverage tooling
+      - name: Install Rust
         run: |
           rustup toolchain install 1.100.0 --profile minimal --component llvm-tools,rustfmt
           rustup override set 1.100.0
-          tool="$RUNNER_TEMP/cargo-llvm-cov.tar.gz"
-          curl --fail --silent --show-error --location --retry 3 --output "$tool" \
-            https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.1/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
-          printf '%s  %s\n' b3f68e625481fed9b16444174f3fa5ebcdbde4a1878803a35eabe2dcefcdc41a "$tool" | sha256sum --strict --check -
-          tar -xzf "$tool" -C "$HOME/.cargo/bin"
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@25f51f6b1bf4e18876107cece836f4f77ac17c8c # v2.90.7
+        with:
+          tool: cargo-llvm-cov
+          fallback: none
 
       - name: Check formatting
         run: cargo fmt --all --check
