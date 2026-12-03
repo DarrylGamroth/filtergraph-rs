@@ -153,7 +153,7 @@ fn incomplete_undefined_status_and_shape_errors_precede_writes() {
     assert_eq!(out, [71.0; 4]);
 }
 #[test]
-fn all_selected_preserves_residual_bits_and_validity_through_the_tail() {
+fn full_and_partial_masks_match_the_same_residual_oracle() {
     let snan = f32::from_bits(0x7f80_0001);
     let subnormal = f32::from_bits(1);
     // (sample, reference, input validity, residual, output validity)
@@ -172,33 +172,42 @@ fn all_selected_preserves_residual_bits_and_validity_through_the_tail() {
     let sample: [_; LEN] = core::array::from_fn(|i| cases[i % cases.len()].0);
     let reference: [_; LEN] = core::array::from_fn(|i| cases[i % cases.len()].1);
     let input_validity: [_; LEN] = core::array::from_fn(|i| cases[i % cases.len()].2);
-    let plan = P::new(reference.to_vec(), vec![true; LEN], 0.5).unwrap();
-    let mut output = [71.0; LEN];
-    let mut validity = [true; LEN];
-    let mut fraction = -1.0;
-    assert_eq!(
-        plan.process(
-            (&mut output, &mut validity, &mut fraction),
-            &mut NoWorkspace,
-            (&sample, &input_validity, 1)
-        ),
-        Err(E::InsufficientValidPixels)
-    );
-    let mut count = 0;
-    for (i, (&output, &valid)) in output.iter().zip(&validity).enumerate() {
-        let (_, _, _, expected, expected_valid) = cases[i % cases.len()];
-        assert_eq!(output.to_bits(), expected.to_bits(), "pixel {i}");
-        assert_eq!(valid, expected_valid, "pixel {i}");
-        count += usize::from(expected_valid);
+    for mask in [vec![true; LEN], (0..LEN).map(|i| i % 5 != 2).collect()] {
+        let plan = P::new(reference.to_vec(), mask.clone(), 0.5).unwrap();
+        let mut output = vec![71.0; plan.selected_count()];
+        let mut validity = vec![true; plan.selected_count()];
+        let mut fraction = -1.0;
+        assert_eq!(
+            plan.process(
+                (&mut output, &mut validity, &mut fraction),
+                &mut NoWorkspace,
+                (&sample, &input_validity, 1)
+            ),
+            Err(E::InsufficientValidPixels)
+        );
+        let selected = mask.iter().enumerate().filter(|(_, selected)| **selected);
+        let mut count = 0;
+        for ((i, _), (&output, &valid)) in selected.zip(output.iter().zip(&validity)) {
+            let (_, _, _, expected, expected_valid) = cases[i % cases.len()];
+            assert_eq!(output.to_bits(), expected.to_bits(), "pixel {i}");
+            assert_eq!(valid, expected_valid, "pixel {i}");
+            count += usize::from(expected_valid);
+        }
+        assert_eq!(
+            fraction.to_bits(),
+            (count as f32 / output.len() as f32).to_bits()
+        );
     }
-    assert_eq!(fraction.to_bits(), (count as f32 / LEN as f32).to_bits());
 }
 
 // Exercise the packed classifier. Debug builds of the original scalar
 // classifier can set FP flags even though they never subtract invalid inputs.
-#[cfg(all(feature = "blas", target_arch = "x86_64", target_feature = "avx2"))]
+#[cfg(all(feature = "blas", target_arch = "x86_64"))]
 #[test]
 fn all_selected_rejected_operands_and_exact_tiny_results_do_not_raise_fp_flags() {
+    if !std::is_x86_feature_detected!("avx2") {
+        return;
+    }
     fn read_mxcsr() -> u32 {
         let mut value = 0_u32;
         // SAFETY: SSE2 is guaranteed on x86_64, and the instruction writes one u32.

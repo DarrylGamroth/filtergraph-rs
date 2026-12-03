@@ -216,9 +216,12 @@ fn rolling_pairs_preserve_float32_bits_and_normalize_retained_validity() {
     }
 }
 
-#[cfg(all(feature = "blas", target_arch = "x86_64", target_feature = "avx2"))]
+#[cfg(all(feature = "blas", target_arch = "x86_64"))]
 #[test]
 fn inactive_float32_lanes_do_not_raise_exceptions_and_scalar_fallback_matches() {
+    if !std::is_x86_feature_detected!("avx2") {
+        return;
+    }
     fn read_mxcsr() -> u32 {
         let mut value = 0;
         // SAFETY: SSE2 is guaranteed on x86_64; the instruction writes a u32.

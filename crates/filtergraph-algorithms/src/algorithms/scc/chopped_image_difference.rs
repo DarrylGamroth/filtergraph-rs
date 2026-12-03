@@ -3,6 +3,8 @@
 use alloc::{boxed::Box, vec};
 use core::{fmt, marker::PhantomData};
 
+#[cfg(all(feature = "blas", target_arch = "x86_64"))]
+use filtergraph_blas::f32_lanes::{LANES, PackedF32};
 use num_traits::Float;
 
 use crate::{AlgorithmPlan, SampleAcquisitionIdentity, SampleMetadata};
@@ -259,6 +261,8 @@ pub struct ChoppedImageDifferencePlan<T> {
     pixel_count: usize,
     trigger_high_kind: ChoppedImageKind,
     require_acquisition_identity: bool,
+    #[cfg(all(feature = "blas", target_arch = "x86_64"))]
+    packed: Option<PackedF32>,
     pixel: PhantomData<fn(T)>,
 }
 
@@ -272,6 +276,12 @@ impl<T> ChoppedImageDifferencePlan<T> {
             pixel_count,
             trigger_high_kind: ChoppedImageKind::Fringed,
             require_acquisition_identity: false,
+            #[cfg(all(feature = "blas", target_arch = "x86_64"))]
+            packed: if pixel_count >= LANES {
+                PackedF32::detect()
+            } else {
+                None
+            },
             pixel: PhantomData,
         })
     }
@@ -403,34 +413,25 @@ impl<T: Float + 'static> ChoppedImageDifferencePlan<T> {
                 .retained_kind
                 .is_some_and(|retained_kind| retained_kind != input.kind);
         let processed = if complete {
-            #[cfg(all(feature = "blas", target_arch = "x86_64", target_feature = "avx2"))]
-            let processed = {
-                use filtergraph_blas::f32_lanes::{LANES, exceptions_masked};
-                // Keep scalar store order when an active subtraction can trap.
-                if self.pixel_count >= LANES
-                    && core::any::TypeId::of::<T>() == core::any::TypeId::of::<f32>()
-                    && exceptions_masked()
-                {
-                    if input.kind == ChoppedImageKind::Fringed {
-                        packed::stage_complete::<T, true>(
-                            &mut *output.difference,
-                            &mut *output.validity,
-                            workspace,
-                            &input,
-                        )
-                    } else {
-                        packed::stage_complete::<T, false>(
-                            &mut *output.difference,
-                            &mut *output.validity,
-                            workspace,
-                            &input,
-                        )
-                    }
+            #[cfg(all(feature = "blas", target_arch = "x86_64"))]
+            let processed = self.packed.map_or(0, |packed| {
+                let output = (&mut *output.difference, &mut *output.validity);
+                let candidate = (
+                    workspace.candidate_image.as_mut(),
+                    workspace.candidate_validity.as_mut(),
+                );
+                let current = (input.image, input.validity);
+                let retained = (
+                    workspace.retained_image.as_ref(),
+                    workspace.retained_validity.as_ref(),
+                );
+                if input.kind == ChoppedImageKind::Fringed {
+                    packed.subtract_chopped::<T, true>(output, candidate, current, retained)
                 } else {
-                    0
+                    packed.subtract_chopped::<T, false>(output, candidate, current, retained)
                 }
-            };
-            #[cfg(not(all(feature = "blas", target_arch = "x86_64", target_feature = "avx2")))]
+            });
+            #[cfg(not(all(feature = "blas", target_arch = "x86_64")))]
             let processed = 0;
             let (fringed, unfringed) = match input.kind {
                 ChoppedImageKind::Fringed => (input.image, workspace.retained_image.as_ref()),
@@ -479,65 +480,6 @@ impl<T: Float + 'static> ChoppedImageDifferencePlan<T> {
         workspace.candidate_duration = 0;
         workspace.candidate_ready = true;
         Ok(())
-    }
-}
-
-#[cfg(all(feature = "blas", target_arch = "x86_64", target_feature = "avx2"))]
-mod packed {
-    use super::{ChoppedImageDifferenceInput, ChoppedImageDifferenceWorkspace};
-    use core::any::Any;
-    use filtergraph_blas::f32_lanes::{LANES, subtract_chopped};
-
-    pub(super) fn stage_complete<T: 'static, const CURRENT_FRINGED: bool>(
-        difference: &mut [T],
-        validity: &mut [bool],
-        workspace: &mut ChoppedImageDifferenceWorkspace<T>,
-        input: &ChoppedImageDifferenceInput<'_, T>,
-    ) -> usize {
-        let difference = difference.as_chunks_mut::<LANES>().0;
-        let processed = difference.len() * LANES;
-        let differences = difference
-            .iter_mut()
-            .zip(validity.as_chunks_mut::<LANES>().0);
-        let candidates = workspace
-            .candidate_image
-            .as_chunks_mut::<LANES>()
-            .0
-            .iter_mut()
-            .zip(workspace.candidate_validity.as_chunks_mut::<LANES>().0);
-        let currents = input
-            .image
-            .as_chunks::<LANES>()
-            .0
-            .iter()
-            .zip(input.validity.as_chunks::<LANES>().0);
-        let retained = workspace
-            .retained_image
-            .as_chunks::<LANES>()
-            .0
-            .iter()
-            .zip(workspace.retained_validity.as_chunks::<LANES>().0);
-        for (
-            (
-                ((difference, validity), (candidate, candidate_validity)),
-                (current, current_validity),
-            ),
-            (retained, retained_validity),
-        ) in differences.zip(candidates).zip(currents).zip(retained)
-        {
-            // The plan selects this path only for Float32.
-            let difference = (difference as &mut dyn Any).downcast_mut().unwrap();
-            let candidate = (candidate as &mut dyn Any).downcast_mut().unwrap();
-            let current = (current as &dyn Any).downcast_ref().unwrap();
-            let retained = (retained as &dyn Any).downcast_ref().unwrap();
-            subtract_chopped::<CURRENT_FRINGED>(
-                (difference, validity),
-                (candidate, candidate_validity),
-                (current, current_validity),
-                (retained, retained_validity),
-            );
-        }
-        processed
     }
 }
 

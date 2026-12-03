@@ -351,7 +351,15 @@ pub(crate) fn fgn_format(
 unsafe fn bool8_input(buffer: &abi::Buffer, elements: usize) -> Result<&[bool], i32> {
     // SAFETY: the checked FGN Bool8 storage is borrowed for this call.
     let values = unsafe { crate::typed_slice::<Bool8>(buffer, elements) }?;
-    if values.iter().any(|value| value.get().is_none()) {
+    // A byte is 0 or 1 exactly when its high seven bits are clear. Test
+    // eight bytes at once without requiring an aligned input pointer.
+    const INVALID_BITS: u64 = u64::from_ne_bytes([0xfe; 8]);
+    let (words, tail) = values.as_chunks::<8>();
+    if words
+        .iter()
+        .any(|word| u64::from_ne_bytes(word.map(|value| value.0)) & INVALID_BITS != 0)
+        || tail.iter().any(|value| value.get().is_none())
+    {
         return Err(abi::EINVAL);
     }
     // SAFETY: Bool8 and bool both have one-byte alignment and size. Every byte
@@ -2486,7 +2494,8 @@ macro_rules! export_algorithm_declarations {
 
 #[cfg(test)]
 mod tests {
-    use super::checked_partition_range;
+    use super::{Bool8, NdarrayFormat, abi, bool8_input, checked_partition_range};
+    use core::ptr;
 
     #[test]
     fn lane_partition_covers_extreme_extents_without_wrapping() {
@@ -2499,5 +2508,60 @@ mod tests {
             next = last;
         }
         assert_eq!(next, extent);
+    }
+
+    #[test]
+    fn bool8_input_rejects_every_invalid_byte_in_words_and_tail() {
+        const LEN: usize = 19;
+        let format =
+            NdarrayFormat::packed::<Bool8>(Box::new([LEN as u32]), abi::LAYOUT_ROW_MAJOR, None)
+                .unwrap();
+        let expected: [bool; LEN] = core::array::from_fn(|i| i % 2 == 0);
+        let check = |storage: &mut [u8], offset: usize| {
+            let mut chunk = abi::SpaChunk {
+                offset: offset as u32,
+                size: LEN as u32,
+                stride: 1,
+                flags: 0,
+            };
+            let mut data = abi::SpaData {
+                type_: 0,
+                flags: 0,
+                fd: -1,
+                mapoffset: 0,
+                maxsize: storage.len() as u32,
+                data: storage.as_mut_ptr().cast(),
+                chunk: &mut chunk,
+            };
+            let mut spa = abi::SpaBuffer {
+                n_metas: 0,
+                n_datas: 1,
+                metas: ptr::null_mut(),
+                datas: &mut data,
+            };
+            let buffer = abi::Buffer {
+                buffer: &mut spa,
+                format: format.as_abi(),
+            };
+            // SAFETY: the descriptors and input bytes remain live and immutable
+            // for the duration of the view, including when validation fails.
+            let view = unsafe { bool8_input(&buffer, LEN) }?;
+            assert_eq!(view, expected);
+            Ok(())
+        };
+        // Sweep byte alignments and leave invalid padding on both sides.
+        for offset in 1..=8 {
+            let mut storage = [0xff; LEN + 9];
+            storage[offset..offset + LEN].copy_from_slice(&expected.map(u8::from));
+            assert_eq!(check(&mut storage, offset), Ok(()));
+            for (i, &valid) in expected.iter().enumerate() {
+                for invalid in 2..=u8::MAX {
+                    storage[offset + i] = invalid;
+                    assert_eq!(check(&mut storage, offset), Err(abi::EINVAL));
+                }
+                storage[offset + i] = u8::from(valid);
+            }
+            assert_eq!(check(&mut storage, offset), Ok(()));
+        }
     }
 }

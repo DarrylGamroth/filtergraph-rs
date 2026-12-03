@@ -1,6 +1,9 @@
 //! Packed Float32 operations whose floating-point status must remain observable.
 
-use core::arch::{asm, x86_64::*};
+use core::{
+    any::{Any, TypeId},
+    arch::{asm, x86_64::*},
+};
 
 /// Float32 lanes in the native packed subtraction.
 pub const LANES: usize = if cfg!(all(
@@ -15,12 +18,130 @@ pub const LANES: usize = if cfg!(all(
 
 /// Whether the current thread masks every SIMD floating-point exception.
 #[inline]
-pub fn exceptions_masked() -> bool {
+fn exceptions_masked() -> bool {
     const EXCEPTION_MASKS: u32 = 0x1f80;
     let mut mxcsr = 0_u32;
     // SAFETY: The enabled SIMD target supports STMXCSR, which writes one u32.
     unsafe { asm!("stmxcsr [{0}]", in(reg) &mut mxcsr, options(nostack)) };
     mxcsr & EXCEPTION_MASKS == EXCEPTION_MASKS
+}
+
+/// A prepared selection of the packed Float32 kernels.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PackedF32(());
+
+impl PackedF32 {
+    /// Select the supported kernel, including operating-system AVX state support.
+    pub fn detect() -> Option<Self> {
+        std::is_x86_feature_detected!("avx2").then_some(Self(()))
+    }
+
+    /// Write the packed prefix and return (valid count, processed count).
+    pub fn subtract_finite<T: 'static>(
+        self,
+        output: (&mut [T], &mut [bool]),
+        input: (&[T], &[bool]),
+        reference: &[T],
+    ) -> (usize, usize) {
+        // Preserve scalar store order when an active subtraction can trap.
+        if TypeId::of::<T>() != TypeId::of::<f32>() || !exceptions_masked() {
+            return (0, 0);
+        }
+        // SAFETY: Only detect constructs this token. T is f32, and slices
+        // are zipped in complete, bounded chunks.
+        unsafe { subtract_finite_prefix(output, input, reference) }
+    }
+
+    /// Stage and subtract the packed prefix, returning the processed count.
+    pub fn subtract_chopped<T: 'static, const CURRENT_FRINGED: bool>(
+        self,
+        output: (&mut [T], &mut [bool]),
+        candidate: (&mut [T], &mut [bool]),
+        current: (&[T], &[bool]),
+        retained: (&[T], &[bool]),
+    ) -> usize {
+        if TypeId::of::<T>() != TypeId::of::<f32>() || !exceptions_masked() {
+            return 0;
+        }
+        // SAFETY: Only detect constructs this token. T is f32, and slices
+        // are zipped in complete, bounded chunks.
+        unsafe {
+            subtract_chopped_prefix::<T, CURRENT_FRINGED>(output, candidate, current, retained)
+        }
+    }
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn subtract_finite_prefix<T: 'static>(
+    (output, output_validity): (&mut [T], &mut [bool]),
+    (difference, validity): (&[T], &[bool]),
+    reference: &[T],
+) -> (usize, usize) {
+    let chunks = output
+        .as_chunks_mut::<LANES>()
+        .0
+        .iter_mut()
+        .zip(output_validity.as_chunks_mut::<LANES>().0)
+        .zip(difference.as_chunks::<LANES>().0)
+        .zip(validity.as_chunks::<LANES>().0)
+        .zip(reference.as_chunks::<LANES>().0);
+    let processed = chunks.len() * LANES;
+    let mut count = 0;
+    for ((((output, output_validity), difference), validity), reference) in chunks {
+        let output = (output as &mut dyn Any).downcast_mut().unwrap();
+        let difference = (difference as &dyn Any).downcast_ref().unwrap();
+        let reference = (reference as &dyn Any).downcast_ref().unwrap();
+        count += subtract_finite(output, output_validity, difference, validity, reference);
+    }
+    (count, processed)
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn subtract_chopped_prefix<T: 'static, const CURRENT_FRINGED: bool>(
+    (output, output_validity): (&mut [T], &mut [bool]),
+    (candidate, candidate_validity): (&mut [T], &mut [bool]),
+    (current, current_validity): (&[T], &[bool]),
+    (retained, retained_validity): (&[T], &[bool]),
+) -> usize {
+    let outputs = output
+        .as_chunks_mut::<LANES>()
+        .0
+        .iter_mut()
+        .zip(output_validity.as_chunks_mut::<LANES>().0);
+    let candidates = candidate
+        .as_chunks_mut::<LANES>()
+        .0
+        .iter_mut()
+        .zip(candidate_validity.as_chunks_mut::<LANES>().0);
+    let currents = current
+        .as_chunks::<LANES>()
+        .0
+        .iter()
+        .zip(current_validity.as_chunks::<LANES>().0);
+    let retained = retained
+        .as_chunks::<LANES>()
+        .0
+        .iter()
+        .zip(retained_validity.as_chunks::<LANES>().0);
+    let chunks = outputs.zip(candidates).zip(currents).zip(retained);
+    let processed = chunks.len() * LANES;
+    for (
+        (((output, output_validity), (candidate, candidate_validity)), (current, current_validity)),
+        (retained, retained_validity),
+    ) in chunks
+    {
+        let output = (output as &mut dyn Any).downcast_mut().unwrap();
+        let candidate = (candidate as &mut dyn Any).downcast_mut().unwrap();
+        let current = (current as &dyn Any).downcast_ref().unwrap();
+        let retained = (retained as &dyn Any).downcast_ref().unwrap();
+        subtract_chopped::<CURRENT_FRINGED>(
+            (output, output_validity),
+            (candidate, candidate_validity),
+            (current, current_validity),
+            (retained, retained_validity),
+        );
+    }
+    processed
 }
 
 /// Subtract the reference from each finite, valid sample. Write positive zero
@@ -33,7 +154,8 @@ pub fn exceptions_masked() -> bool {
     target_feature = "avx512vl"
 )))]
 #[inline]
-pub fn subtract_finite(
+#[target_feature(enable = "avx2")]
+fn subtract_finite(
     output: &mut [f32; LANES],
     output_validity: &mut [bool; LANES],
     difference: &[f32; LANES],
@@ -69,7 +191,8 @@ pub fn subtract_finite(
     target_feature = "avx512vl"
 )))]
 #[inline]
-pub fn subtract_chopped<const CURRENT_FRINGED: bool>(
+#[target_feature(enable = "avx2")]
+fn subtract_chopped<const CURRENT_FRINGED: bool>(
     (output, output_validity): (&mut [f32; LANES], &mut [bool; LANES]),
     (candidate, candidate_validity): (&mut [f32; LANES], &mut [bool; LANES]),
     (current, current_validity): (&[f32; LANES], &[bool; LANES]),
@@ -114,6 +237,7 @@ pub fn subtract_chopped<const CURRENT_FRINGED: bool>(
     target_feature = "avx512vl"
 )))]
 #[inline]
+#[target_feature(enable = "avx2")]
 fn subtract_active(samples: __m256, reference: __m256, inactive: __m256i) -> __m256 {
     // SAFETY: AVX2 is enabled.
     unsafe {
@@ -138,6 +262,7 @@ fn subtract_active(samples: __m256, reference: __m256, inactive: __m256i) -> __m
     target_feature = "avx512vl"
 )))]
 #[inline]
+#[target_feature(enable = "avx2")]
 fn write_validity(output_validity: &mut [bool; LANES], invalid: __m256i) {
     // SAFETY: AVX2 is enabled. The store writes eight valid Bool bytes (0/1).
     unsafe {
@@ -159,6 +284,7 @@ fn write_validity(output_validity: &mut [bool; LANES], invalid: __m256i) {
     target_feature = "avx512vl"
 )))]
 #[inline]
+#[target_feature(enable = "avx2")]
 fn nonfinite_lanes(values: __m256) -> __m256i {
     let mask: __m256i;
     // SAFETY: AVX2 is enabled. Comparing only integer exponent bits keeps
@@ -187,7 +313,7 @@ fn nonfinite_lanes(values: __m256) -> __m256i {
     target_feature = "avx512vl"
 ))]
 #[inline]
-pub fn subtract_finite(
+fn subtract_finite(
     output: &mut [f32; LANES],
     output_validity: &mut [bool; LANES],
     difference: &[f32; LANES],
@@ -220,7 +346,7 @@ pub fn subtract_finite(
     target_feature = "avx512vl"
 ))]
 #[inline]
-pub fn subtract_chopped<const CURRENT_FRINGED: bool>(
+fn subtract_chopped<const CURRENT_FRINGED: bool>(
     (output, output_validity): (&mut [f32; LANES], &mut [bool; LANES]),
     (candidate, candidate_validity): (&mut [f32; LANES], &mut [bool; LANES]),
     (current, current_validity): (&[f32; LANES], &[bool; LANES]),

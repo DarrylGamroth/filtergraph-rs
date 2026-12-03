@@ -2,6 +2,8 @@
 use crate::{AlgorithmPlan, NoWorkspace};
 use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::fmt;
+#[cfg(all(feature = "blas", target_arch = "x86_64"))]
+use filtergraph_blas::f32_lanes::{LANES, PackedF32};
 use num_traits::Float;
 
 /// Invalid SCC reference, selection mask, or required valid fraction.
@@ -73,6 +75,8 @@ pub struct SccPixelResidualPlan<T> {
     selected_indices: Box<[usize]>,
     minimum_valid_fraction: T,
     minimum_valid_count: usize,
+    #[cfg(all(feature = "blas", target_arch = "x86_64"))]
+    packed: Option<PackedF32>,
 }
 impl<T: Float> SccPixelResidualPlan<T> {
     /// Prepare finite reference pixels, a nonempty selection, and fraction in (0,1].
@@ -112,12 +116,20 @@ impl<T: Float> SccPixelResidualPlan<T> {
             .expect("Float fraction converts to f64")
             * selected_indices.len() as f64)
             .ceil() as usize;
+        #[cfg(all(feature = "blas", target_arch = "x86_64"))]
+        let packed = if selected_indices.len() == mask.len() && mask.len() >= LANES {
+            PackedF32::detect()
+        } else {
+            None
+        };
         Ok(Self {
             reference_image,
             mask,
             selected_indices,
             minimum_valid_fraction,
             minimum_valid_count,
+            #[cfg(all(feature = "blas", target_arch = "x86_64"))]
+            packed,
         })
     }
     /// Complete chopped-image pixel count.
@@ -196,8 +208,16 @@ impl<T: Float + 'static> AlgorithmPlan for SccPixelResidualPlan<T> {
             1 => {}
             _ => return Err(SccPixelResidualError::InvalidPairStatus),
         }
-        let (mut count, processed) =
-            self.write_contiguous_prefix(residuals, selected_validity, difference, validity);
+        #[cfg(all(feature = "blas", target_arch = "x86_64"))]
+        let (mut count, processed) = self.packed.map_or((0, 0), |packed| {
+            packed.subtract_finite(
+                (&mut *residuals, &mut *selected_validity),
+                (difference, validity),
+                &self.reference_image,
+            )
+        });
+        #[cfg(not(all(feature = "blas", target_arch = "x86_64")))]
+        let (mut count, processed) = (0, 0);
         for (offset, &pixel) in self.selected_indices[processed..].iter().enumerate() {
             let mut valid = validity[pixel];
             let mut value = T::zero();
@@ -220,76 +240,6 @@ impl<T: Float + 'static> AlgorithmPlan for SccPixelResidualPlan<T> {
             return Err(SccPixelResidualError::InsufficientValidPixels);
         }
         Ok(())
-    }
-}
-
-impl<T: Float + 'static> SccPixelResidualPlan<T> {
-    fn write_contiguous_prefix(
-        &self,
-        residuals: &mut [T],
-        selected_validity: &mut [bool],
-        difference: &[T],
-        validity: &[bool],
-    ) -> (usize, usize) {
-        #[cfg(all(feature = "blas", target_arch = "x86_64", target_feature = "avx2"))]
-        // Keep the scalar store order if a valid lane can trap before publication.
-        if self.selected_count() == self.pixel_count()
-            && core::any::TypeId::of::<T>() == core::any::TypeId::of::<f32>()
-            && filtergraph_blas::f32_lanes::exceptions_masked()
-        {
-            return packed::write_all_selected(
-                residuals,
-                selected_validity,
-                difference,
-                validity,
-                &self.reference_image,
-            );
-        }
-        let _ = (residuals, selected_validity, difference, validity);
-        (0, 0)
-    }
-}
-
-#[cfg(all(feature = "blas", target_arch = "x86_64", target_feature = "avx2"))]
-mod packed {
-    use core::any::Any;
-    use filtergraph_blas::f32_lanes::{LANES, subtract_finite};
-
-    pub(super) fn write_all_selected<T: 'static>(
-        residuals: &mut [T],
-        selected_validity: &mut [bool],
-        difference: &[T],
-        validity: &[bool],
-        reference_image: &[T],
-    ) -> (usize, usize) {
-        let (residuals, _) = residuals.as_chunks_mut::<LANES>();
-        let mut count = 0;
-        for ((((residuals, selected_validity), difference), validity), reference) in residuals
-            .iter_mut()
-            .zip(selected_validity.as_chunks_mut::<LANES>().0)
-            .zip(difference.as_chunks::<LANES>().0)
-            .zip(validity.as_chunks::<LANES>().0)
-            .zip(reference_image.as_chunks::<LANES>().0)
-        {
-            // The caller selects this path only for Float32 plans.
-            let residuals = (residuals as &mut dyn Any)
-                .downcast_mut::<[f32; LANES]>()
-                .unwrap();
-            let difference = (difference as &dyn Any)
-                .downcast_ref::<[f32; LANES]>()
-                .unwrap();
-            let reference = (reference as &dyn Any)
-                .downcast_ref::<[f32; LANES]>()
-                .unwrap();
-            count += subtract_finite(
-                residuals,
-                selected_validity,
-                difference,
-                validity,
-                reference,
-            );
-        }
-        (count, residuals.len() * LANES)
     }
 }
 
