@@ -10,9 +10,6 @@ use num_traits::Float;
 use crate::algorithms::linear_algebra::multiply_row_major;
 use crate::{AlgorithmPlan, MatrixElement, PropertyConstraint, PropertyValue};
 
-#[cfg(all(feature = "blas", target_arch = "x86_64"))]
-mod hidden_projection;
-
 const GAIN_PROPERTY: u32 = 0;
 const POLE_PROPERTY: u32 = 1;
 const ANTI_WINDUP_GAIN_PROPERTY: u32 = 2;
@@ -131,7 +128,7 @@ pub struct ClosedLoopCorrectionInput<'a, T> {
 /// state = u - k_aw * f - k_h * J * H * realized
 /// output = p * state + g * x
 /// ```
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ClosedLoopCorrectionPlan<T> {
     pole: T,
     gain: T,
@@ -142,24 +139,6 @@ pub struct ClosedLoopCorrectionPlan<T> {
     hidden_mode_count: usize,
     shape_to_hidden: Arc<[T]>,
     hidden_to_shape: Arc<[T]>,
-    #[cfg(all(feature = "blas", target_arch = "x86_64"))]
-    hidden_diagonal: Option<hidden_projection::RepeatedDiagonal<T>>,
-}
-
-// Prepared acceleration metadata can distinguish signed-zero coefficients
-// that compare equal in the public projection matrices.
-impl<T: PartialEq> PartialEq for ClosedLoopCorrectionPlan<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.pole == other.pole
-            && self.gain == other.gain
-            && self.anti_windup_gain == other.anti_windup_gain
-            && self.hidden_mode_gain == other.hidden_mode_gain
-            && self.closed == other.closed
-            && self.state_length == other.state_length
-            && self.hidden_mode_count == other.hidden_mode_count
-            && self.shape_to_hidden == other.shape_to_hidden
-            && self.hidden_to_shape == other.hidden_to_shape
-    }
 }
 
 impl<T> ClosedLoopCorrectionPlan<T>
@@ -222,15 +201,7 @@ where
             return Err(ClosedLoopCorrectionPlanError::NonFiniteHiddenModeProjection);
         }
 
-        #[cfg(all(feature = "blas", target_arch = "x86_64"))]
-        let hidden_diagonal = hidden_projection::RepeatedDiagonal::prepare(
-            state_length,
-            hidden_mode_count,
-            &hidden_to_shape,
-        );
         Ok(Self {
-            #[cfg(all(feature = "blas", target_arch = "x86_64"))]
-            hidden_diagonal,
             pole,
             gain,
             anti_windup_gain,
@@ -361,7 +332,13 @@ where
                 &workspace.realized,
                 &mut workspace.hidden_modes,
             );
-            self.project_hidden_modes(&workspace.hidden_modes, &mut workspace.hidden_in_state);
+            multiply_row_major(
+                &self.hidden_to_shape,
+                self.state_length,
+                self.hidden_mode_count,
+                &workspace.hidden_modes,
+                &mut workspace.hidden_in_state,
+            );
             for (next_state, hidden) in workspace
                 .next_state
                 .iter_mut()
@@ -370,22 +347,6 @@ where
                 *next_state = (-self.hidden_mode_gain).mul_add(hidden, *next_state);
             }
         }
-    }
-
-    fn project_hidden_modes(&self, hidden: &[T], shape: &mut [T]) {
-        #[cfg(all(feature = "blas", target_arch = "x86_64"))]
-        if let Some(diagonal) = &self.hidden_diagonal
-            && diagonal.project(hidden, shape)
-        {
-            return;
-        }
-        multiply_row_major(
-            &self.hidden_to_shape,
-            self.state_length,
-            self.hidden_mode_count,
-            hidden,
-            shape,
-        );
     }
 
     fn workspace_is_compatible(&self, workspace: &ClosedLoopCorrectionWorkspace<T>) -> bool {

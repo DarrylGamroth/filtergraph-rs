@@ -13,7 +13,6 @@ default = ["blas"]
 blas = ["dep:filtergraph-blas", "num-traits/std"]
 # Compatibility with existing deployment commands; selects the current BLAS backend.
 oxiblas = ["blas"]
-experimental-simd-gemv = ["blas", "filtergraph-blas/experimental-simd-gemv"]
 # Experimental Float32 full-to-active VDM reduction with compact coefficients.
 experimental-compact-projection = ["blas"]
 
