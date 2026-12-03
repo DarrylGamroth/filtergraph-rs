@@ -13,7 +13,7 @@ use cblas::{Layout, Transpose};
 use core::ffi::{CStr, c_char, c_int};
 use openblas_src as _;
 
-#[cfg(all(target_arch = "x86_64", target_feature = "avx2"))]
+#[cfg(target_arch = "x86_64")]
 #[doc(hidden)]
 pub mod f32_lanes;
 
