@@ -93,6 +93,9 @@ where
     {
         return Err(abi::EINVAL);
     }
+    if D::SAMPLE_REJECTION.is_some() && D::OPERATION != AlgorithmOperation::General {
+        return Err(abi::EINVAL);
+    }
     let mut produced_sample_metadata = None;
     for (index, port) in D::PORTS.iter().enumerate() {
         if port.name().is_empty()
@@ -523,8 +526,13 @@ where
         }
         reset.identity.set(Some(identity));
     }
-    D::process(plan, workspace, inputs, AlgorithmOutputs::new(output_views))
-        .map_err(|_| abi::EINVAL)
+    D::process(plan, workspace, inputs, AlgorithmOutputs::new(output_views)).map_err(|error| {
+        if D::SAMPLE_REJECTION.is_some_and(|rejects| rejects(&error)) {
+            abi::ENODATA
+        } else {
+            abi::EINVAL
+        }
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -1774,6 +1782,7 @@ where
     const NAME: &'static CStr = c"";
     const PORTS: &'static [abi::PortInfo] = &[];
     const PARAMETER_TRANSACTIONS: bool = D::Parameters::ENABLED;
+    const SAMPLE_REJECTION: bool = D::SAMPLE_REJECTION.is_some();
 
     fn input_port_count(&self) -> usize {
         D::PORTS

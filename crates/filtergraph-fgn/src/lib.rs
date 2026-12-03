@@ -617,6 +617,8 @@ pub unsafe trait PluginInstance: Send + Sync + Sized + 'static {
     /// Whether this instance admits coherent local parameter transactions and
     /// graph-cycle adoption through the ABI batch callbacks.
     const PARAMETER_TRANSACTIONS: bool = false;
+    /// Whether the process callback may reject a sample with `abi::ENODATA`.
+    const SAMPLE_REJECTION: bool = false;
 
     /// Return the number of input ports expected by the process callback.
     fn input_port_count(&self) -> usize {
@@ -786,6 +788,11 @@ pub const fn descriptor_with<I: PluginInstance>(
         process: Some(process::<I>),
         prepare_process_thread: None,
         get_port_metadata: Some(get_port_metadata::<I>),
+        process_flags: if I::SAMPLE_REJECTION {
+            abi::PROCESS_FLAG_SAMPLE_REJECTION
+        } else {
+            0
+        },
     }
 }
 

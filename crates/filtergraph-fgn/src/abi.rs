@@ -25,6 +25,9 @@ pub const PORT_CONDITIONAL: u32 = 1 << 2;
 
 pub const PLUGIN_RETAIN_LIBRARY: u32 = 1 << 0;
 
+pub const PROCESS_FLAG_SAMPLE_REJECTION: u32 = 1 << 0;
+pub const SAMPLE_REJECTED: i32 = -ENODATA;
+
 pub const PROPERTY_READONLY: u32 = 1 << 0;
 pub const PROPERTY_RANGE: u32 = 1 << 1;
 pub const PROPERTY_RUNTIME: u32 = 1 << 2;
@@ -80,6 +83,7 @@ pub const EBUSY: i32 = 16;
 pub const EEXIST: i32 = 17;
 pub const EINVAL: i32 = 22;
 pub const ENOENT: i32 = 2;
+pub const ENODATA: i32 = 61;
 pub const EOVERFLOW: i32 = 75;
 pub const EPERM: i32 = 1;
 pub const ERANGE: i32 = 34;
@@ -405,6 +409,8 @@ pub struct Descriptor {
     pub prepare_process_thread: Option<Lifecycle>,
     /// Optional preparation-time instance metadata requirements.
     pub get_port_metadata: Option<GetPortMetadata>,
+    /// Optional ABI-v8 process capabilities, absent in older descriptors.
+    pub process_flags: u32,
 }
 
 // SAFETY: descriptors and callback tables have immutable static storage.
