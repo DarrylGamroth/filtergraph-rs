@@ -61,7 +61,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
       CARGO_INCREMENTAL: 0
-      PIPEWIREAO_REVISION: 14a64e1db579b2d4e3d257ff7aa10b6a35de3f5f # v4.0.10
+      PIPEWIREAO_REVISION: 5f1ec67a169d660f562f711d6bfa88bccad38a32 # v4.0.11
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:

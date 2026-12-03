@@ -73,9 +73,9 @@ commit, failure, and numerical behavior continue to follow the existing
 ## SCC residual sample rejection
 
 `scc-pixel-residual-f32` rejects the graph sample when `pair-status` is
-priming or unrecognized, or when too few selected pixels are valid. On hosts
-that support sample rejection, the graph withdraws every output from that
-cycle and reports `SPA_FGN_PROCESS_RESULT_SAMPLE_REJECTED`. A later usable
+priming or unrecognized, or when too few selected pixels are valid. In
+PipeWireAO 4.0.11, the graph withdraws every output from that cycle and
+reports `SPA_FGN_PROCESS_RESULT_SAMPLE_REJECTED`. A later usable
 pair can publish normally. Buffer layout and storage failures still return
 negative errors. An invalid calibration fails preparation and leaves the
 active calibration in place.
@@ -121,7 +121,7 @@ It is an optional control-path query, independent of plugin instances and
 processing. Example:
 
 ```json
-{"version":"0.2.0","git_commit":"<40-digit Git commit>","git_dirty":true}
+{"version":"0.3.0","git_commit":"<40-digit Git commit>","git_dirty":true}
 ```
 
 `version` is Cargo's package version. `git_commit` and `git_dirty` are captured

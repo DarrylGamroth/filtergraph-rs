@@ -7,7 +7,7 @@ licensed under MIT. The upstream license is included in
 [PipeWireAO/COPYING](third-party-licenses/PipeWireAO/COPYING). The Rust adapter
 and its C tests use these interfaces. The bundle does not ship the native host.
 
-[Native ABI header](https://github.com/DarrylGamroth/PipeWireAO/blob/v4.0.10/spa/include/spa/filter-graph/ndarray-plugin.h) · [Executor header](https://github.com/DarrylGamroth/PipeWireAO/blob/v4.0.10/spa/include/spa/filter-graph/ndarray-executor.h)
+[Native ABI header](https://github.com/DarrylGamroth/PipeWireAO/blob/v4.0.11/spa/include/spa/filter-graph/ndarray-plugin.h) · [Executor header](https://github.com/DarrylGamroth/PipeWireAO/blob/v4.0.11/spa/include/spa/filter-graph/ndarray-executor.h)
 
 The default shared library statically includes OpenBLAS 0.3.32 and Rust
 libraries. Keep this file and the accompanying `third-party-licenses/` directory
@@ -28,6 +28,8 @@ sources. This inventory does not grant a license for filtergraph-rs itself.
 |---|---|---|---|
 | cblas | 0.5.0 | Apache-2.0 OR MIT | LICENSE.md |
 | cblas-sys | 0.2.0 | Apache-2.0 OR MIT | LICENSE.md |
+| cfg-if | 1.0.5 | MIT OR Apache-2.0 | LICENSE-APACHE,LICENSE-MIT |
+| half | 2.7.1 | MIT OR Apache-2.0 | LICENSE-APACHE,LICENSE-MIT |
 | itoa | 1.0.18 | MIT OR Apache-2.0 | LICENSE-APACHE,LICENSE-MIT |
 | libc | 0.2.191 | MIT OR Apache-2.0 | LICENSE-APACHE,LICENSE-MIT |
 | libm | 0.2.16 | MIT | LICENSE.txt |
@@ -41,8 +43,11 @@ sources. This inventory does not grant a license for filtergraph-rs itself.
 | serde_core | 1.0.229 | MIT OR Apache-2.0 | LICENSE-APACHE,LICENSE-MIT |
 | serde_derive | 1.0.229 | MIT OR Apache-2.0 | LICENSE-APACHE,LICENSE-MIT |
 | serde_json | 1.0.151 | MIT OR Apache-2.0 | LICENSE-APACHE,LICENSE-MIT |
+| syn | 2.0.119 | MIT OR Apache-2.0 | LICENSE-APACHE,LICENSE-MIT |
 | syn | 3.0.3 | MIT OR Apache-2.0 | LICENSE-APACHE,LICENSE-MIT |
 | unicode-ident | 1.0.24 | (MIT OR Apache-2.0) AND Unicode-3.0 | LICENSE-APACHE,LICENSE-MIT,LICENSE-UNICODE |
+| zerocopy | 0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT | LICENSE-APACHE,LICENSE-BSD,LICENSE-MIT |
+| zerocopy-derive | 0.8.63 | BSD-2-Clause OR Apache-2.0 OR MIT | LICENSE-APACHE,LICENSE-BSD,LICENSE-MIT |
 | zmij | 1.0.23 | MIT | LICENSE-MIT |
 
 The openblas-src crate omits its workspace license from the registry archive;
