@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "filtergraph-algorithms"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "filtergraph-blas",
  "half",
@@ -150,7 +150,7 @@ dependencies = [
 
 [[package]]
 name = "filtergraph-blas"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "cblas",
  "cc",
@@ -159,7 +159,7 @@ dependencies = [
 
 [[package]]
 name = "filtergraph-fgn"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "filtergraph-algorithms",
  "serde",
@@ -168,7 +168,7 @@ dependencies = [
 
 [[package]]
 name = "filtergraph-fgn-bundle"
-version = "0.3.1"
+version = "0.3.2"
 dependencies = [
  "filtergraph-algorithms",
  "filtergraph-fgn",
