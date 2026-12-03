@@ -1274,9 +1274,13 @@ static void test_pdm_system_flat(const char *plugin)
 
 	res = snprintf(config, sizeof(config),
 		"{ nodes = [ { type = ndarray name = flat plugin = \"%s\""
-		" label = pdm-system-flat-f32 config = { actuator_count = 2 } } ]"
+		" label = pdm-system-flat-f32 config = { actuator_count = 2 } }"
+		" { type = ndarray name = limit plugin = \"%s\" label = pdm-command-f32"
+		" config = { actuator_count = 2 command_limits = [ -3.0 3.0 ]"
+		" slew_limit = null initial_current = null } } ]"
+		" links = [ { output = \"flat:requested-with-system-flat\" input = \"limit:requested\" } ]"
 		" inputs = [ \"flat:requested\" \"flat:system-flat\" ]"
-		" outputs = [ \"flat:requested-with-system-flat\" ] }", plugin);
+		" outputs = [ \"limit:demanded\" ] }", plugin, plugin);
 	assert(res > 0 && (size_t)res < sizeof(config));
 	assert(spa_fgn_graph_new(config, &graph) == 0);
 	{
@@ -1285,6 +1289,13 @@ static void test_pdm_system_flat(const char *plugin)
 		float output_values[2] = { 0.0f };
 		struct raw_test_buffer requested_buffer, system_flat_buffer, output_buffer;
 		struct spa_buffer *inputs[2], *outputs[1];
+		struct spa_meta_acquisition_identity requested_identity = {
+			.flags = SPA_META_RECORD_VALID, .domain = { 0x5d },
+			.generation = 7, .sequence = 92,
+		}, output_identity;
+		struct spa_meta_exposure_timing requested_exposure = {
+			.flags = SPA_META_EXPOSURE_DURATION_VALID, .duration_nsec = 10000000,
+		}, output_exposure;
 
 		init_raw_buffer(&requested_buffer, requested_values, sizeof(requested_values));
 		init_raw_buffer(&system_flat_buffer, system_flat_values, sizeof(system_flat_values));
@@ -1301,6 +1312,34 @@ static void test_pdm_system_flat(const char *plugin)
 			SPA_FGN_PROCESS_RESULT_PROPS_CHANGED);
 		assert(output_values[0] == 1.5f && output_values[1] == 1.0f);
 		assert(output_buffer.header.seq == 91);
+
+		struct spa_meta requested_metas[] = {
+			requested_buffer.meta,
+			{ SPA_META_AcquisitionIdentity, sizeof(requested_identity), &requested_identity },
+			{ SPA_META_ExposureTiming, sizeof(requested_exposure), &requested_exposure },
+		};
+		struct spa_meta output_metas[] = {
+			output_buffer.meta,
+			{ SPA_META_AcquisitionIdentity, sizeof(output_identity), &output_identity },
+			{ SPA_META_ExposureTiming, sizeof(output_exposure), &output_exposure },
+		};
+		requested_buffer.buffer.metas = requested_metas;
+		requested_buffer.buffer.n_metas = SPA_N_ELEMENTS(requested_metas);
+		output_buffer.buffer.metas = output_metas;
+		output_buffer.buffer.n_metas = SPA_N_ELEMENTS(output_metas);
+		requested_buffer.header.seq = 92;
+		assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == 0);
+		assert(output_values[0] == 1.5f && output_values[1] == 1.0f);
+		assert(output_buffer.header.seq == 92);
+		assert(spa_acquisition_identity_equal(&requested_identity, &output_identity));
+		assert(output_exposure.flags == SPA_META_EXPOSURE_DURATION_VALID);
+		assert(output_exposure.duration_nsec == requested_exposure.duration_nsec);
+
+		requested_buffer.buffer.n_metas = 1;
+		requested_buffer.header.seq = 93;
+		assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == 0);
+		assert(output_buffer.header.seq == 93);
+		assert(output_identity.flags == 0 && output_exposure.flags == 0);
 		assert(spa_fgn_graph_deactivate(graph) == 0);
 	}
 	spa_fgn_graph_free(graph);
