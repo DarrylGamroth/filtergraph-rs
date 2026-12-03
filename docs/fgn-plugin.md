@@ -121,7 +121,7 @@ It is an optional control-path query, independent of plugin instances and
 processing. Example:
 
 ```json
-{"version":"0.3.2","git_commit":"<40-digit Git commit>","git_dirty":true}
+{"version":"0.3.3","git_commit":"<40-digit Git commit>","git_dirty":true}
 ```
 
 `version` is Cargo's package version. `git_commit` and `git_dirty` are captured
