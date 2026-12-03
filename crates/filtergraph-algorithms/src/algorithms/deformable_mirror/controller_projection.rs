@@ -419,7 +419,8 @@ mod tests {
         };
         use alloc::vec;
 
-        let (woofer, tweeter, full) = (97, 1412, 1509);
+        let (woofer, tweeter) = (5, 29);
+        let full = woofer + tweeter;
         let mut forward = vec![0.0_f32; tweeter * full];
         let mut reverse = forward.clone();
         for index in 0..tweeter {

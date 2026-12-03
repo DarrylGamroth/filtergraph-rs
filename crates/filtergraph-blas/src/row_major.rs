@@ -2,8 +2,8 @@
 #![forbid(unsafe_code)]
 
 // Two groups of eight partial sums can be combined into wider vectors by LLVM.
-pub(super) const HALF_BLOCK: usize = 8;
-pub(super) const ROW_BLOCK: usize = 4;
+const HALF_BLOCK: usize = 8;
+const ROW_BLOCK: usize = 4;
 
 /// Multiply contiguous FP32 rows with a blocked reduction.
 /// The caller selects this reduction only within its numerical error budget.
@@ -34,7 +34,7 @@ fn add_product(coefficient: f32, input: f32, sum: f32) -> f32 {
 }
 
 #[inline(always)]
-pub(super) fn dot_rows<const ROWS: usize>(
+fn dot_rows<const ROWS: usize>(
     matrix_rows: [&[f32]; ROWS],
     input: &[f32],
     output: &mut [f32; ROWS],
@@ -75,5 +75,44 @@ pub(super) fn dot_rows<const ROWS: usize>(
             dot = add_product(coefficient, x, dot);
         }
         *output = dot;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_blocks_and_column_tails() {
+        for (rows, columns) in [
+            (1, HALF_BLOCK - 1),
+            (3, HALF_BLOCK),
+            (4, 2 * HALF_BLOCK),
+            (5, 3 * HALF_BLOCK + 1),
+            (9, 2 * HALF_BLOCK + 3),
+        ] {
+            let input: Vec<_> = (0..columns).map(|j| (j % 17) as f32 - 8.0).collect();
+            let matrix: Vec<_> = (0..rows * columns)
+                .map(|i| (i % 37) as f32 - 18.0)
+                .collect();
+            let mut output = vec![f32::NAN; rows];
+            row_major_sgemv(&matrix, &input, &mut output);
+            for (row, &actual) in matrix.chunks_exact(columns).zip(&output) {
+                // Small integer products and sums are exact in Float32.
+                let expected = row.iter().zip(&input).map(|(a, x)| a * x).sum::<f32>();
+                assert_eq!(actual, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn reduction_preserves_small_term_during_cancellation() {
+        let mut matrix = [0.0; 33];
+        matrix[0] = 16_777_216.0;
+        matrix[2] = 1.0;
+        matrix[4] = -16_777_216.0;
+        let mut output = [f32::NAN];
+        row_major_sgemv(&matrix, &[1.0; 33], &mut output);
+        assert_eq!(output, [1.0]);
     }
 }

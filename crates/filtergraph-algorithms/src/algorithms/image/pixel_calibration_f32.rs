@@ -3,6 +3,8 @@ use super::pixel_calibration::{PixelCalibrationError, PixelCalibrationPlan};
 use alloc::{string::String, vec, vec::Vec};
 use core::fmt;
 
+const TILE_PIXELS: usize = 256;
+
 /// Invalid signed Float32 calibration construction or frame arithmetic.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PixelCalibrationF32Error {
@@ -71,10 +73,10 @@ fn process_pixel_calibration_f32(
     // separately rounded subtraction and multiplication.
     let mut finite = true;
     for (((raw, flat), background), candidate) in raw
-        .chunks(256)
-        .zip(plan.flat().chunks(256))
-        .zip(plan.background().chunks(256))
-        .zip(workspace.calibrated.chunks_mut(256))
+        .chunks(TILE_PIXELS)
+        .zip(plan.flat().chunks(TILE_PIXELS))
+        .zip(plan.background().chunks(TILE_PIXELS))
+        .zip(workspace.calibrated.chunks_mut(TILE_PIXELS))
     {
         let mut tile_finite = true;
         for (((&value, &gain), &offset), result) in

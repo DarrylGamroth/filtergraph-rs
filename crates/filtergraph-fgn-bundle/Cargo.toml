@@ -12,7 +12,6 @@ default = ["blas"]
 blas = ["filtergraph-fgn/blas"]
 # Compatibility feature; the selected backend is now OpenBLAS.
 oxiblas = ["blas"]
-experimental-simd-gemv = ["blas", "filtergraph-algorithms/experimental-simd-gemv"]
 experimental-compact-projection = ["blas", "filtergraph-algorithms/experimental-compact-projection"]
 
 [lib]

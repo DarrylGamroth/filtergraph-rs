@@ -310,9 +310,10 @@ impl<T: Float> BiquadCascadePlan<T> {
     // Every iteration owns a separate mode. Tiling bounds the output working
     // set while the public state remains state, element, then section order.
     fn stage<const SHARED: bool>(&self, workspace: &mut BiquadCascadeWorkspace<T>) -> bool {
+        const TILE_ELEMENTS: usize = 4096;
         let sets = self.coefficient_set_count;
-        for first_element in (0..self.extent).step_by(4096) {
-            let last_element = first_element + (self.extent - first_element).min(4096);
+        for first_element in (0..self.extent).step_by(TILE_ELEMENTS) {
+            let last_element = first_element + (self.extent - first_element).min(TILE_ELEMENTS);
             for section in 0..self.section_count {
                 let c = &self.mode_coefficients[5 * sets * section..5 * sets * (section + 1)];
                 let b0 = &c[..sets];

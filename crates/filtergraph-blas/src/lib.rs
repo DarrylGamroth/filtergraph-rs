@@ -17,41 +17,6 @@ use openblas_src as _;
 #[doc(hidden)]
 pub mod f32_lanes;
 
-#[cfg(all(
-    feature = "experimental-simd-gemv",
-    target_arch = "x86_64",
-    any(
-        target_feature = "avx512f",
-        all(target_feature = "avx2", target_feature = "fma")
-    ),
-))]
-mod simd;
-
-#[cfg(feature = "experimental-simd-gemv")]
-type SgemvKernel = fn(&[f32], &[f32], &mut [f32]);
-
-/// Return the opt-in SIMD kernel for the specialized pupil matrix on supported targets.
-///
-/// The caller must bound intermediate Float32 arithmetic in both this kernel
-/// and OpenBLAS, require finite operands and check the thread's floating-point
-/// mode. The kernel checks slice extents and overwrites the output.
-#[cfg(feature = "experimental-simd-gemv")]
-#[inline]
-pub fn pupil_sgemv_kernel(rows: usize, columns: usize) -> Option<SgemvKernel> {
-    #[cfg(all(
-        target_arch = "x86_64",
-        any(
-            target_feature = "avx512f",
-            all(target_feature = "avx2", target_feature = "fma")
-        ),
-    ))]
-    if (rows, columns) == (simd::PUPIL_ROWS, simd::PUPIL_COLUMNS) {
-        return Some(simd::multiply);
-    }
-    let _ = (rows, columns);
-    None
-}
-
 /// Whether compact Float64 matrix extents fit the bounded BLAS backend.
 ///
 /// The margin bounds Float64 scratch within the private 64 KiB stack
@@ -372,10 +337,10 @@ mod tests {
     }
 
     #[test]
-    fn float32_scratch_limit_admits_pupil_matrix_and_rejects_the_next_extent() {
+    fn float32_scratch_limit_admits_larger_extents_than_float64() {
         let limit = 64 * 1024 / size_of::<f32>() - 128;
-        assert!(supports_sgemv_dimensions(1509, 11104));
-        assert!(!supports_dimensions(1509, 11104));
+        assert!(supports_sgemv_dimensions(5, 8192));
+        assert!(!supports_dimensions(5, 8192));
         for (rows, columns) in [(1, limit - 1), (limit - 1, 1)] {
             assert!(supports_sgemv_dimensions(rows, columns));
             assert!(!supports_sgemv_dimensions(rows, columns + 1));

@@ -73,28 +73,13 @@ impl core::error::Error for GemvError {}
 /// precision-specific execution boundary without turning the primitive into an
 /// [`crate::AlgorithmPlan`]. Scientific reconstruction and projection plans
 /// call this primitive while retaining their own operation contracts.
-#[derive(Clone, Debug)]
-#[cfg_attr(not(feature = "experimental-simd-gemv"), derive(PartialEq))]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PreparedGemv<T> {
     #[cfg(feature = "blas")]
     pupil_rows: Option<PupilRows>,
-    #[cfg(feature = "experimental-simd-gemv")]
-    pupil_simd_input_limit: Option<f32>,
     rows: usize,
     columns: usize,
     matrix: Arc<[T]>,
-}
-
-// Equality follows the released plan, irrespective of an experimental
-// kernel being available when the pupil declaration was prepared.
-#[cfg(feature = "experimental-simd-gemv")]
-impl<T: PartialEq> PartialEq for PreparedGemv<T> {
-    fn eq(&self, other: &Self) -> bool {
-        self.rows == other.rows
-            && self.columns == other.columns
-            && self.pupil_rows == other.pupil_rows
-            && self.matrix == other.matrix
-    }
 }
 
 impl<T> PreparedGemv<T>
@@ -118,8 +103,6 @@ where
         Ok(Self {
             #[cfg(feature = "blas")]
             pupil_rows: None,
-            #[cfg(feature = "experimental-simd-gemv")]
-            pupil_simd_input_limit: None,
             rows,
             columns,
             matrix,
@@ -251,24 +234,6 @@ impl RowMajorPupil {
     }
 }
 
-#[cfg(feature = "experimental-simd-gemv")]
-fn pupil_simd_input_limit(matrix: &[f32], columns: usize) -> f32 {
-    let row_bound = max_abs_row_sum(matrix, columns);
-    if row_bound == 0.0 {
-        return f32::MAX;
-    }
-    // For either reduction, at most 2n rounded Float32 operations bound
-    // the absolute forward error by gamma(2n) times the absolute dot
-    // product bound, plus an allowance for gradual underflow. Budget half
-    // of the 2e-6 absolute pupil parity tolerance for the difference
-    // between the two reductions. The remainder covers underflow and
-    // rounding of this bound. The same bound keeps all partial sums far
-    // inside the finite Float32 range regardless of cancellation.
-    let rounding = columns as f64 * f64::from(f32::EPSILON);
-    let gamma = rounding / (1.0 - rounding);
-    (1.0e-6 / (2.0 * gamma * row_bound)).min(f64::from(f32::MAX)) as f32
-}
-
 impl PreparedGemv<f32> {
     pub(crate) fn new_pupil(
         rows: usize,
@@ -280,13 +245,6 @@ impl PreparedGemv<f32> {
         let plan = {
             let mut plan = plan;
             plan.pupil_rows = plan.active_pupil_rows();
-            // In particular, widening a subnormal coefficient must preserve it.
-            #[cfg(feature = "experimental-simd-gemv")]
-            if filtergraph_blas::pupil_sgemv_kernel(rows, columns).is_some()
-                && filtergraph_blas::sgemv_default_float_mode()
-            {
-                plan.pupil_simd_input_limit = Some(pupil_simd_input_limit(&plan.matrix, columns));
-            }
             plan
         };
         Ok(plan)
@@ -332,15 +290,6 @@ impl PreparedGemv<f32> {
         input: &[f32],
     ) -> Result<(), GemvError> {
         self.multiply_with(output, input, |output, input| {
-            #[cfg(feature = "experimental-simd-gemv")]
-            if let Some(input_limit) = self.pupil_simd_input_limit
-                && let Some(kernel) = filtergraph_blas::pupil_sgemv_kernel(self.rows, self.columns)
-                && filtergraph_blas::sgemv_default_float_mode()
-                && input.iter().all(|value| value.abs() <= input_limit)
-            {
-                kernel(&self.matrix, input, output);
-                return;
-            }
             #[cfg(feature = "blas")]
             if let Some(active) = &self.pupil_rows
                 && filtergraph_blas::sgemv_default_float_mode()

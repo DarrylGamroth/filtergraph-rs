@@ -440,12 +440,13 @@ where
             return Err(DocrimeCovarianceError::NonFiniteCalculation);
         }
 
+        const TILE_SIDE: usize = 16;
         let width = self.corrector_sample_count;
         // Calculate contiguous upper rows before mirroring. A lower destination
         // never overwrites an upper source, and each copied coefficient retains
         // the original weight * delta[row] multiplication and FMA rounding.
-        for row_start in (0..width).step_by(16) {
-            let row_end = row_start.saturating_add(16).min(width);
+        for row_start in (0..width).step_by(TILE_SIDE) {
+            let row_end = row_start.saturating_add(TILE_SIDE).min(width);
             for row in row_start..row_end {
                 let start = row * width + row;
                 let end = (row + 1) * width;
@@ -464,8 +465,8 @@ where
                     return Err(DocrimeCovarianceError::NonFiniteCalculation);
                 }
             }
-            for column_start in (row_start..width).step_by(16) {
-                let column_end = column_start.saturating_add(16).min(width);
+            for column_start in (row_start..width).step_by(TILE_SIDE) {
+                let column_end = column_start.saturating_add(TILE_SIDE).min(width);
                 for column in column_start..column_end {
                     for row in row_start..row_end.min(column) {
                         workspace.next_corrector_covariance_sum[column * width + row] =

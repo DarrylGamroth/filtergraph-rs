@@ -1,8 +1,8 @@
 # BLAS and SIMD integration
 
-Optional experimental features select a shape-specialized pupil GEMV and
-compact feedback. Default builds use OpenBLAS for supported dense
-matrix–vector multiplication and use the full feedback matrix.
+Default builds use OpenBLAS for supported dense matrix–vector multiplication
+and use the full feedback matrix. The experimental compact projection feature
+can pack feedback coefficients based on their sparsity.
 
 The `blas` feature selects statically linked OpenBLAS 0.3.32 using the CBLAS
 API and `cblas` 0.5.0 types for prepared Float32 and Float64 matrix/vector multiplication. It is the
@@ -27,12 +27,6 @@ RUSTFLAGS="-C target-feature=+avx2,+fma" \
 Every machine loading that bundle must support AVX2 and FMA. A generic build
 without these flags keeps the portable Rust paths available. OpenBLAS
 selects its own CPU kernel at runtime independently of the Rust build flags.
-
-The experimental pupil GEMV uses a fixed reduction tree in safe Rust. The
-compiler chooses whether to pack its independent accumulators into 256-bit or
-512-bit vectors. The `experimental-simd-gemv` feature enables this kernel
-for the supported shape and numerical envelope. Other pupil inputs fall back
-to the ordinary matrix–vector path.
 
 ## Boundary and build policy
 

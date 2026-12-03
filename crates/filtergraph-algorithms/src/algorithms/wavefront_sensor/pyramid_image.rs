@@ -6,6 +6,9 @@ use crate::AlgorithmPlan;
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::fmt;
 
+// Match the JFG CPU and GPU normalization reduction order.
+const NORMALIZATION_LANES: usize = 256;
+
 /// Current-frame pyramid normalization policy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PyramidImageNormalization {
@@ -185,7 +188,7 @@ impl PyramidImagePlan {
     pub fn workspace(&self) -> PyramidImageWorkspace {
         PyramidImageWorkspace {
             staged_signal: vec![0.0; 2 * self.selected_count()].into_boxed_slice(),
-            normalization_partials: Box::new([0.0; 256]),
+            normalization_partials: Box::new([0.0; NORMALIZATION_LANES]),
         }
     }
     /// Replace zero-based origin pairs in logical row-major port order.
@@ -286,13 +289,13 @@ impl PyramidImagePlan {
                 w.normalization_partials.fill(0.0);
                 // Preserve each reference reduction lane's selected-coordinate
                 // order while traversing adjacent selected pixels together.
-                for selected in self.selected_offsets.chunks(256) {
+                for selected in self.selected_offsets.chunks(NORMALIZATION_LANES) {
                     for (partial, &offset) in w.normalization_partials.iter_mut().zip(selected) {
                         let [a, b, c, d] = self.pupil_values(image, offset);
                         *partial += a + b + c + d;
                     }
                 }
-                let mut stride = 128;
+                let mut stride = NORMALIZATION_LANES / 2;
                 while stride > 0 {
                     for lane in 0..stride {
                         w.normalization_partials[lane] += w.normalization_partials[lane + stride];
@@ -327,7 +330,7 @@ impl PyramidImagePlan {
 #[derive(Clone, Debug)]
 pub struct PyramidImageWorkspace {
     staged_signal: Box<[f32]>,
-    normalization_partials: Box<[f32; 256]>,
+    normalization_partials: Box<[f32; NORMALIZATION_LANES]>,
 }
 impl PyramidImageWorkspace {
     /// Stateless reset retains calibration and has no numerical effect.
