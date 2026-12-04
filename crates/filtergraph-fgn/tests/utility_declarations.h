@@ -168,6 +168,83 @@ static void test_frame_delay_and_vector_conditioning(const char *plugin)
 	assert(spa_fgn_graph_deactivate(graph) == 0); spa_fgn_graph_free(graph);
 }
 
+static void test_mirror_command_units(const char *plugin)
+{
+	const char *const requested_um = "pipewireao/requested-pdm-command-f32/1";
+	const char *const feedback_um = "pipewireao/pdm-constraint-feedback-f32/1";
+	const struct {
+		const char *requested, *demanded, *feedback;
+		const char *to_limiter, *from_limiter;
+		float limit, second_command;
+	} conversions[] = {
+		{
+			"pipewireao/requested-pdm-command-opd-m-f32/1",
+			"pipewireao/actuator-command-opd-m-f32/1",
+			"pipewireao/pdm-constraint-feedback-opd-m-f32/1",
+			"[ 0.000001 0 0 0.000001 ]", "[ 1000000 0 0 1000000 ]",
+			1e-6f, -0.5e-6f,
+		},
+		{
+			"pipewireao/requested-native-pdm-command-f32/1",
+			"pipewireao/demanded-pdm-command-f32/1",
+			"pipewireao/native-pdm-constraint-feedback-f32/1",
+			"[ 4 0 0 2 ]", "[ 0.25 0 0 0.5 ]",
+			4.0f, -1.0f,
+		},
+	};
+	for (size_t i = 0; i < SPA_N_ELEMENTS(conversions); i++) {
+		for (unsigned mismatch = 0; mismatch < 3; mismatch++) {
+			struct spa_fgn_graph *graph = NULL;
+			char config[3200];
+			int res = snprintf(config, sizeof(config),
+				"{ nodes = ["
+				" { type = ndarray name = forward plugin = \"%s\" label = dense-vector-reconstructor-f32"
+				" config = { input_count = 2 output_count = 2 coefficient_storage = structured-fp32"
+				" input_schema = %s output_schema = %s reconstructor_schema = test.command-map/1"
+				" initial_reconstructor = %s } }"
+				" { type = ndarray name = limit plugin = \"%s\" label = pdm-command-f32"
+				" config = { actuator_count = 2 demanded_schema = %s command_limits = [ %g %g ]"
+				" slew_limit = null initial_current = null } }"
+				" { type = ndarray name = reverse plugin = \"%s\" label = dense-vector-reconstructor-f32"
+				" config = { input_count = 2 output_count = 2 coefficient_storage = structured-fp32"
+				" input_schema = %s output_schema = %s reconstructor_schema = test.feedback-map/1"
+				" initial_reconstructor = %s } } ]"
+				" links = [ { output = \"forward:output\" input = \"limit:requested\" }"
+				" { output = \"limit:constraint-feedback\" input = \"reverse:ordered-input\" } ]"
+				" inputs = [ \"forward:ordered-input\" ] outputs = [ \"limit:demanded\" \"reverse:output\" ] }",
+				plugin, requested_um, mismatch == 1 ? requested_um : conversions[i].requested,
+				conversions[i].to_limiter, plugin, conversions[i].demanded, -conversions[i].limit,
+				conversions[i].limit, plugin, mismatch == 2 ? feedback_um : conversions[i].feedback,
+				feedback_um, conversions[i].from_limiter);
+			assert(res > 0 && (size_t)res < sizeof(config));
+			if (mismatch != 0) {
+				assert(spa_fgn_graph_new(config, &graph) < 0);
+				continue;
+			}
+
+			assert(spa_fgn_graph_new(config, &graph) == 0);
+			float requested[2] = { 1.5f, -0.5f }, demanded[2] = { 0 }, feedback[2] = { 0 };
+			struct raw_test_buffer input, command, constraint;
+			struct spa_buffer *inputs[] = { &input.buffer };
+			struct spa_buffer *outputs[] = { &command.buffer, &constraint.buffer };
+			init_raw_buffer(&input, requested, sizeof(requested));
+			init_raw_buffer(&command, demanded, sizeof(demanded));
+			init_raw_buffer(&constraint, feedback, sizeof(feedback));
+			assert(spa_fgn_graph_activate(graph) == 0);
+			assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 2) == 0);
+			assert(fabsf(demanded[0] / conversions[i].limit - 1.0f) < 1e-6f);
+			assert(fabsf(demanded[1] / conversions[i].second_command - 1.0f) < 1e-6f);
+			assert(fabsf(feedback[0] - 0.5f) < 1e-6f && feedback[1] == 0.0f);
+			requested[0] = INFINITY;
+			assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 2) < 0);
+			assert(fabsf(demanded[0] / conversions[i].limit - 1.0f) < 1e-6f);
+			assert(fabsf(feedback[0] - 0.5f) < 1e-6f);
+			assert(spa_fgn_graph_deactivate(graph) == 0);
+			spa_fgn_graph_free(graph);
+		}
+	}
+}
+
 static void test_tip_tilt_command(const char *plugin)
 {
 	struct spa_fgn_graph *graph = NULL;

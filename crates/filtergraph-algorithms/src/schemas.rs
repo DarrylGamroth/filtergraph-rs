@@ -142,17 +142,85 @@ pub const TIP_TILT_OPD_COEFFICIENTS_M_V1: &str = "pipewireao/tip-tilt-opd-coeffi
 /// F32 native device command values in physical-actuator order with no displacement unit.
 pub const NATIVE_PDM_COMMAND_V1: &str = "pipewireao/demanded-pdm-command-f32/1";
 
-/// F32 requested-minus-demanded PDM constraint feedback in actuator order.
+/// F32 requested-minus-demanded PDM constraint feedback in actuator order, in µm wavefront OPD.
 pub const PDM_CONSTRAINT_FEEDBACK_V1: &str = "pipewireao/pdm-constraint-feedback-f32/1";
 
-/// F32 requested physical deformable-mirror commands in actuator order.
+/// F32 requested-minus-demanded PDM constraint feedback in actuator order, in metres wavefront OPD.
+pub const PDM_CONSTRAINT_FEEDBACK_OPD_M_V1: &str = "pipewireao/pdm-constraint-feedback-opd-m-f32/1";
+
+/// F32 requested-minus-demanded PDM constraint feedback in native actuator units.
+pub const NATIVE_PDM_CONSTRAINT_FEEDBACK_V1: &str =
+    "pipewireao/native-pdm-constraint-feedback-f32/1";
+
+/// F32 requested physical deformable-mirror commands in actuator order, in µm wavefront OPD.
 pub const REQUESTED_PDM_COMMAND_V1: &str = "pipewireao/requested-pdm-command-f32/1";
+
+/// F32 requested physical deformable-mirror commands in actuator order, in metres wavefront OPD.
+pub const REQUESTED_PDM_COMMAND_OPD_M_V1: &str = "pipewireao/requested-pdm-command-opd-m-f32/1";
+
+/// F32 requested physical deformable-mirror commands in native actuator units.
+pub const REQUESTED_NATIVE_PDM_COMMAND_V1: &str = "pipewireao/requested-native-pdm-command-f32/1";
 
 /// F32 physical deformable-mirror system flat in actuator order.
 pub const PDM_SYSTEM_FLAT_V1: &str = "pipewireao/pdm-system-flat-f32/1";
 
 /// F32 physical-DM engineering offset in actuator order, in µm wavefront.
 pub const PDM_ENGINEERING_OFFSET_V1: &str = "pipewireao/dm-offset-opd-um-f32/1";
+
+/// F32 applied physical-DM commands in actuator order, in µm wavefront OPD.
+pub const APPLIED_DM_COMMAND_OPD_UM_V1: &str = "pipewireao/applied-dm-command-opd-um-f32/1";
+
+pub(crate) struct PdmCommandSchemas {
+    pub(crate) requested: &'static str,
+    demanded: &'static str,
+    pub(crate) feedback: &'static str,
+}
+
+const PDM_COMMAND_SCHEMAS: [PdmCommandSchemas; 3] = [
+    PdmCommandSchemas {
+        requested: REQUESTED_PDM_COMMAND_V1,
+        demanded: DEMANDED_PDM_COMMAND_V1,
+        feedback: PDM_CONSTRAINT_FEEDBACK_V1,
+    },
+    PdmCommandSchemas {
+        requested: REQUESTED_PDM_COMMAND_OPD_M_V1,
+        demanded: ACTUATOR_COMMAND_OPD_M_V1,
+        feedback: PDM_CONSTRAINT_FEEDBACK_OPD_M_V1,
+    },
+    PdmCommandSchemas {
+        requested: REQUESTED_NATIVE_PDM_COMMAND_V1,
+        demanded: NATIVE_PDM_COMMAND_V1,
+        feedback: NATIVE_PDM_CONSTRAINT_FEEDBACK_V1,
+    },
+];
+
+pub(crate) fn pdm_command_schemas(demanded: &str) -> Option<&'static PdmCommandSchemas> {
+    PDM_COMMAND_SCHEMAS
+        .iter()
+        .find(|schemas| schemas.demanded == demanded)
+}
+
+fn pdm_unit_schema(schema: &str) -> Option<&'static str> {
+    if matches!(
+        schema,
+        PDM_ENGINEERING_OFFSET_V1 | APPLIED_DM_COMMAND_OPD_UM_V1
+    ) {
+        return Some(DEMANDED_PDM_COMMAND_V1);
+    }
+    PDM_COMMAND_SCHEMAS
+        .iter()
+        .find(|schemas| [schemas.requested, schemas.demanded, schemas.feedback].contains(&schema))
+        .map(|schemas| schemas.demanded)
+}
+
+/// Check a same-unit operation between known mirror-command schemas.
+/// Caller-defined schemas retain their declared meanings.
+pub(crate) fn same_pdm_command_units(input: &str, output: &str) -> bool {
+    match (pdm_unit_schema(input), pdm_unit_schema(output)) {
+        (Some(input), Some(output)) => input == output,
+        _ => true,
+    }
+}
 
 /// F32 maximum absolute command difference per prepared physical-actuator
 /// adjacency edge.
