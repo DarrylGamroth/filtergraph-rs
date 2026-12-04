@@ -278,7 +278,14 @@ def compare(rust, julia):
         rf = {f["name"]: f for f in r["fields"]}
         jf = {f["name"]: f for f in j["fields"]}
         check(f"{label} Rust-only fields", rf.keys() - jf.keys(), set())
-        check(f"{label} Julia-only fields", jf.keys() - rf.keys(), set())
+        julia_only = jf.keys() - rf.keys()
+        if label == "frame-delay-f32" and "metadata_mode" in julia_only:
+            # Omission selects the tick-aligned behavior shared by both backends.
+            check(f"{label}.metadata_mode", jf["metadata_mode"], {
+                "name": "metadata_mode", "required": False, "rebuild": False, "default": "tick-aligned",
+            })
+            julia_only.remove("metadata_mode")
+        check(f"{label} Julia-only fields", julia_only, set())
         common = rf.keys() & jf.keys()
         check(f"{label} field order", [n for n in rf if n in common], [n for n in jf if n in common])
         field_count += len(common)
