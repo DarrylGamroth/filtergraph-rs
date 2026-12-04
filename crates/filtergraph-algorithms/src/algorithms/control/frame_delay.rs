@@ -4,6 +4,7 @@ use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::{fmt, marker::PhantomData, mem::size_of};
 use num_traits::Float;
 
+use crate::schemas::same_pdm_command_units;
 use crate::{AlgorithmPlan, ProcessError};
 
 /// Invalid frame-delay construction configuration.
@@ -15,6 +16,8 @@ pub enum FrameDelayPreparationError {
     NonFiniteInitialState,
     /// History size overflows or declaration history byte extent exceeds UInt32.
     HistoryExtent,
+    /// Known physical-DM input and output schemas declare different units.
+    MirrorCommandUnits,
 }
 impl fmt::Display for FrameDelayPreparationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -22,6 +25,9 @@ impl fmt::Display for FrameDelayPreparationError {
             Self::EmptyState => "frame-delay extent must be positive",
             Self::NonFiniteInitialState => "initial delay state must be finite",
             Self::HistoryExtent => "frame-delay history byte extent is invalid",
+            Self::MirrorCommandUnits => {
+                "changing mirror-command units requires an explicit conversion"
+            }
         })
     }
 }
@@ -248,6 +254,9 @@ crate::filtergraph_algorithm! {
         inputs { input: f32 [extent] = "input", schema = configuration.input_schema.as_str(); }
         outputs { output: f32 [extent] = "output", schema = configuration.output_schema.as_str(), metadata_from = "input"; }
         prepare |configuration| {
+            if !same_pdm_command_units(&configuration.input_schema, &configuration.output_schema) {
+                return Err(FrameDelayPreparationError::MirrorCommandUnits);
+            }
             validate_f32_configuration(configuration.extent, configuration.delay_frames)?;
             let plan = FrameDelayPlan::new(configuration.delay_frames);
             let workspace = FrameDelayWorkspace::filled(configuration.extent, configuration.initial_value, &plan)?;

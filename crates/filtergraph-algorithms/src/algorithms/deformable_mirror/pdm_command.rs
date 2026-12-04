@@ -10,8 +10,8 @@ use core::{fmt, mem};
 use num_traits::{Float, NumCast};
 
 use crate::schemas::{
-    ACTUATOR_COMMAND_OPD_M_V1, DEMANDED_PDM_COMMAND_V1, NATIVE_PDM_COMMAND_V1,
-    TIP_TILT_OPD_COEFFICIENTS_M_V1,
+    DEMANDED_PDM_COMMAND_V1, TIP_TILT_OPD_COEFFICIENTS_M_V1, pdm_command_schemas,
+    same_pdm_command_units,
 };
 use crate::{
     AlgorithmPlan, InterActuatorStrokeLimitPlan, MatrixElement, NoWorkspace,
@@ -735,7 +735,8 @@ pub struct PdmCommandF32Workspace {
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 physical-DM command-conditioning declaration.
+    /// Condition a physical-DM command in the units selected by `demanded_schema`.
+    /// Requested command, limits, initial current and feedback use those units.
     pub PdmCommandF32 {
         label = "pdm-command-f32";
         configuration PdmCommandF32Configuration {
@@ -756,7 +757,8 @@ crate::filtergraph_algorithm! {
         }
         inputs {
             requested: f32 [actuator_count] = "requested",
-                schema = crate::schemas::REQUESTED_PDM_COMMAND_V1,
+                schema = pdm_command_schemas(&configuration.demanded_schema)
+                    .map_or("", |schemas| schemas.requested),
                 optional_sample_metadata = ["chopped_image_kind", "trigger_state",
                     "acquisition_identity", "exposure_duration_nanoseconds"];
         }
@@ -765,14 +767,12 @@ crate::filtergraph_algorithm! {
                 schema = configuration.demanded_schema.as_str(),
                 metadata_from = "requested";
             constraint_feedback: f32 [actuator_count] = "constraint-feedback",
-                schema = crate::schemas::PDM_CONSTRAINT_FEEDBACK_V1,
+                schema = pdm_command_schemas(&configuration.demanded_schema)
+                    .map_or("", |schemas| schemas.feedback),
                 metadata_from = "requested";
         }
         prepare |configuration| {
-            if !matches!(
-                configuration.demanded_schema.as_str(),
-                DEMANDED_PDM_COMMAND_V1 | ACTUATOR_COMMAND_OPD_M_V1 | NATIVE_PDM_COMMAND_V1
-            ) {
+            if pdm_command_schemas(&configuration.demanded_schema).is_none() {
                 return Err(PdmCommandF32PreparationError::UnsupportedDemandedSchema);
             }
             prepare_pdm_command(configuration)
@@ -890,6 +890,8 @@ pub enum VectorConditioningPreparationError {
     Extent,
     /// Scientific schemas must contain non-whitespace text.
     Schema,
+    /// Known physical-DM port schemas declare different units.
+    MirrorCommandUnits,
     /// Numerical command-conditioning configuration is invalid.
     Command(PdmCommandF32PreparationError),
 }
@@ -898,6 +900,9 @@ impl fmt::Display for VectorConditioningPreparationError {
         match self {
             Self::Extent => f.write_str("vector byte extent must be positive and fit UInt32"),
             Self::Schema => f.write_str("vector schemas must be nonempty"),
+            Self::MirrorCommandUnits => {
+                f.write_str("changing mirror-command units requires an explicit conversion")
+            }
             Self::Command(e) => e.fmt(f),
         }
     }
@@ -935,7 +940,18 @@ crate::filtergraph_algorithm! {
         }
         prepare |configuration| {
             if configuration.count == 0 || configuration.count > u32::MAX as usize / 4 { return Err(VectorConditioningPreparationError::Extent); }
-            if [&configuration.requested_schema,&configuration.demanded_schema,&configuration.feedback_schema].iter().any(|s|s.trim().is_empty()) { return Err(VectorConditioningPreparationError::Schema); }
+            let requested = &configuration.requested_schema;
+            let demanded = &configuration.demanded_schema;
+            let feedback = &configuration.feedback_schema;
+            if [requested, demanded, feedback].iter().any(|schema| schema.trim().is_empty()) {
+                return Err(VectorConditioningPreparationError::Schema);
+            }
+            if !same_pdm_command_units(requested, demanded)
+                || !same_pdm_command_units(requested, feedback)
+                || !same_pdm_command_units(demanded, feedback)
+            {
+                return Err(VectorConditioningPreparationError::MirrorCommandUnits);
+            }
             Ok(prepare_pdm_command(PdmCommandF32Configuration {
             actuator_count: configuration.count,
             demanded_schema: configuration.demanded_schema,

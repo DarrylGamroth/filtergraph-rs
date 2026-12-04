@@ -51,6 +51,28 @@ fn malformed_initial_state_and_component_bounds_are_rejected() {
     c.slew_limit = Some(ScalarOrVector::Scalar(-0.1));
     assert!(D::prepare(c).is_err());
 }
+
+#[test]
+fn vector_conditioning_checks_known_mirror_command_units_across_all_ports() {
+    let requested = "pipewireao/requested-pdm-command-f32/1";
+    let demanded = "pipewireao/dm-command-opd-um-f32/1";
+    let feedback = "pipewireao/pdm-constraint-feedback-f32/1";
+    let demanded_m = "pipewireao/actuator-command-opd-m-f32/1";
+    let feedback_m = "pipewireao/pdm-constraint-feedback-opd-m-f32/1";
+    for (requested, demanded, feedback, compatible) in [
+        (requested, demanded, feedback, true),
+        (requested, demanded_m, "test.feedback/1", false),
+        (requested, "test.demanded/1", feedback_m, false),
+        ("test.requested/1", demanded, feedback_m, false),
+        ("test.requested/1", demanded_m, feedback_m, true),
+    ] {
+        let mut config = configuration();
+        config.requested_schema = requested.into();
+        config.demanded_schema = demanded.into();
+        config.feedback_schema = feedback.into();
+        assert_eq!(D::prepare(config).is_ok(), compatible);
+    }
+}
 #[test]
 fn rejection_does_not_adopt_slew_state_and_reset_restores_construction_value() {
     let mut d = D::prepare(configuration()).unwrap();

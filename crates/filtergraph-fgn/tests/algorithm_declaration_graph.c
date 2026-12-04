@@ -1413,6 +1413,7 @@ int main(int argc, char *argv[])
 	test_shack_summary_and_weighted_image(argv[1]);
 	test_scc_residual_and_reconstruction(argv[1]);
 	test_frame_delay_and_vector_conditioning(argv[1]);
+	test_mirror_command_units(argv[1]);
 	test_pdm_engineering_offset(argv[1]);
 	test_leaky_rejection_and_reset(argv[1]);
 	test_controller_priming(argv[1]);

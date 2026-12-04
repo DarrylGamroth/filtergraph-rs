@@ -168,3 +168,24 @@ fn impossible_native_capacities_return_errors_before_allocation_even_at_zero_del
     assert!(FrameDelayWorkspace::new(vec![0.0], &huge).is_err());
     assert!(FrameDelayF32::prepare(configuration(usize::MAX, 0, 0.0)).is_err());
 }
+
+#[test]
+fn frame_delay_checks_known_mirror_command_units_at_preparation() {
+    for delay in [0, 2] {
+        for source in [
+            "pipewireao/requested-pdm-command-f32/1",
+            "pipewireao/dm-offset-opd-um-f32/1",
+            "pipewireao/applied-dm-command-opd-um-f32/1",
+            "pipewireao/demanded-pdm-command-f32/1",
+        ] {
+            let mut config = configuration(2, delay, 0.0);
+            config.input_schema = source.into();
+            config.output_schema = "pipewireao/actuator-command-opd-m-f32/1".into();
+            assert!(FrameDelayF32::prepare(config).is_err(), "{source}");
+        }
+        let mut config = configuration(2, delay, 0.0);
+        config.input_schema = "pipewireao/requested-pdm-command-opd-m-f32/1".into();
+        config.output_schema = "pipewireao/actuator-command-opd-m-f32/1".into();
+        FrameDelayF32::prepare(config).unwrap();
+    }
+}

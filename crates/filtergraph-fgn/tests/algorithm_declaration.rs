@@ -1843,24 +1843,37 @@ fn generated_closed_loop_node_preserves_one_atomic_plan_and_state_owner() {
 }
 
 #[test]
-fn pdm_command_demanded_schema_follows_graph_configuration() {
+fn pdm_command_port_schemas_follow_graph_configuration() {
     use std::ffi::CString;
 
+    let micrometres = [
+        c"pipewireao/requested-pdm-command-f32/1",
+        c"pipewireao/dm-command-opd-um-f32/1",
+        c"pipewireao/pdm-constraint-feedback-f32/1",
+    ];
     let owned = AlgorithmDescriptor::new::<PdmCommandF32>().unwrap();
     let descriptor = owned.as_abi();
     for (configured, expected) in [
-        (None, Some(c"pipewireao/dm-command-opd-um-f32/1")),
+        (None, Some(micrometres)),
         (
             Some("pipewireao/demanded-pdm-command-f32/1"),
-            Some(c"pipewireao/demanded-pdm-command-f32/1"),
+            Some([
+                c"pipewireao/requested-native-pdm-command-f32/1",
+                c"pipewireao/demanded-pdm-command-f32/1",
+                c"pipewireao/native-pdm-constraint-feedback-f32/1",
+            ]),
         ),
         (
             Some("pipewireao/dm-command-opd-um-f32/1"),
-            Some(c"pipewireao/dm-command-opd-um-f32/1"),
+            Some(micrometres),
         ),
         (
             Some("pipewireao/actuator-command-opd-m-f32/1"),
-            Some(c"pipewireao/actuator-command-opd-m-f32/1"),
+            Some([
+                c"pipewireao/requested-pdm-command-opd-m-f32/1",
+                c"pipewireao/actuator-command-opd-m-f32/1",
+                c"pipewireao/pdm-constraint-feedback-opd-m-f32/1",
+            ]),
         ),
         (Some("pipewireao/requested-pdm-command-f32/1"), None),
         (Some(""), None),
@@ -1882,14 +1895,16 @@ fn pdm_command_demanded_schema_follows_graph_configuration() {
                 &TEST_EXECUTOR.0,
                 &mut instance,
             );
-            if let Some(schema) = expected {
+            if let Some(schemas) = expected {
                 assert_eq!(status, 0, "{configured:?}");
-                let mut format = core::ptr::null();
-                assert_eq!(
-                    (descriptor.get_port_format.unwrap())(instance, 1, &mut format),
-                    0,
-                );
-                assert_eq!(CStr::from_ptr((*format).schema), schema);
+                for (index, schema) in schemas.into_iter().enumerate() {
+                    let mut format = core::ptr::null();
+                    assert_eq!(
+                        (descriptor.get_port_format.unwrap())(instance, index as u32, &mut format),
+                        0,
+                    );
+                    assert_eq!(CStr::from_ptr((*format).schema), schema);
+                }
                 (descriptor.cleanup.unwrap())(instance);
             } else {
                 assert_eq!(status, -abi::EINVAL, "{configured:?}");
