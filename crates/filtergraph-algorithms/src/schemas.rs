@@ -200,6 +200,28 @@ pub(crate) fn pdm_command_schemas(demanded: &str) -> Option<&'static PdmCommandS
         .find(|schemas| schemas.demanded == demanded)
 }
 
+pub(crate) fn requested_pdm_command_schema(
+    schema: Option<&str>,
+) -> Result<&'static str, crate::FormatError> {
+    let schema = schema.unwrap_or(REQUESTED_PDM_COMMAND_V1);
+    PDM_COMMAND_SCHEMAS
+        .iter()
+        .find(|schemas| schemas.requested == schema)
+        .map(|schemas| schemas.requested)
+        .ok_or(crate::FormatError::Schema)
+}
+
+pub(crate) fn pdm_constraint_feedback_schema(
+    schema: Option<&str>,
+) -> Result<&'static str, crate::FormatError> {
+    let schema = schema.unwrap_or(PDM_CONSTRAINT_FEEDBACK_V1);
+    PDM_COMMAND_SCHEMAS
+        .iter()
+        .find(|schemas| schemas.feedback == schema)
+        .map(|schemas| schemas.feedback)
+        .ok_or(crate::FormatError::Schema)
+}
+
 fn pdm_unit_schema(schema: &str) -> Option<&'static str> {
     if matches!(
         schema,

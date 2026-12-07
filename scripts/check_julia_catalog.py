@@ -41,7 +41,7 @@ def rust_catalog(blas):
         source = (HERE / "catalog/rust.rs").read_text()
         fixtures = (
             "ml_llowfs_topology", "reconstructor_storage", "incremental_dense_reconstruction",
-            "pdm_sparse_feedback", "chopped_detector_difference",
+            "pdm_sparse_feedback", "chopped_detector_difference", "physical_mirror_port_schemas",
         )
         for fixture in fixtures:
             for extension in ("rs", "toml"):
@@ -311,18 +311,25 @@ def main():
     command = ["julia", "--startup-file=no", f"--project={args.project or package}",
                str(HERE / "catalog/julia.jl"), str(package)]
     catalog = tomllib.loads(subprocess.check_output(command, text=True))
-    rust, rust_topology, rust_reconstructors, rust_incremental, rust_feedback, rust_chop = rust_catalog(args.blas)
+    (rust, rust_topology, rust_reconstructors, rust_incremental, rust_feedback,
+     rust_chop, rust_mirror_schemas) = rust_catalog(args.blas)
     julia_topology = catalog.pop("ml_llowfs_topology")
     julia_reconstructors = catalog.pop("reconstructor_storage")
     julia_incremental = catalog.pop("incremental_dense_reconstruction")
     julia_feedback = catalog.pop("pdm_sparse_feedback")
     julia_chop = catalog.pop("chopped_detector_difference")
+    julia_mirror_schemas = catalog.pop("physical_mirror_port_schemas")
     compare_incremental_dense_reconstruction(rust_incremental, julia_incremental)
     compare_reconstructor_storage(rust_reconstructors, julia_reconstructors)
     compare(rust, catalog)
     compare_ml_llowfs_topology(rust_topology, julia_topology)
     compare_pdm_sparse_feedback(rust_feedback, julia_feedback)
     compare_chopped_detector_difference(rust_chop, julia_chop)
+    for name in sorted(rust_mirror_schemas.keys() | julia_mirror_schemas.keys()):
+        actual, expected = rust_mirror_schemas.get(name), julia_mirror_schemas.get(name)
+        if actual != expected:
+            raise SystemExit(f"Physical mirror ports and flat compensation ({name}): {actual!r} (expected {expected!r})")
+    print(f"Physical mirror port schemas and flat compensation match for {len(rust_mirror_schemas)} configurations")
 
 
 if __name__ == "__main__":

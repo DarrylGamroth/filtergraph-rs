@@ -1,5 +1,6 @@
 //! Additive physical-deformable-mirror system-flat compensation.
 
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec;
 use core::fmt;
@@ -157,6 +158,7 @@ crate::filtergraph_algorithm! {
         label = "pdm-system-flat-f32";
         configuration PdmSystemFlatF32Configuration {
             actuator_count: usize = Construction;
+            requested_schema: Option<String> = GraphRebuild, default = None;
         }
         plan = PdmSystemFlatPlan<f32>;
         properties = none;
@@ -165,13 +167,15 @@ crate::filtergraph_algorithm! {
         }
         inputs {
             requested: f32 [actuator_count] = "requested",
-                schema = crate::schemas::REQUESTED_PDM_COMMAND_V1,
+                schema = crate::schemas::requested_pdm_command_schema(configuration.requested_schema.as_deref())
+                    .map_err(crate::DeclarationPreparationError::Format)?,
                 optional_sample_metadata = ["chopped_image_kind", "trigger_state",
                     "acquisition_identity", "exposure_duration_nanoseconds"];
         }
         outputs {
             requested_with_system_flat: f32 [actuator_count] = "requested-with-system-flat",
-                schema = crate::schemas::REQUESTED_PDM_COMMAND_V1,
+                schema = crate::schemas::requested_pdm_command_schema(configuration.requested_schema.as_deref())
+                    .map_err(crate::DeclarationPreparationError::Format)?,
                 metadata_from = "requested";
         }
         parameters {

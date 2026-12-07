@@ -298,6 +298,7 @@ pub(super) fn run(source: &str, results: &mut Vec<Record>) -> Result<(), Box<dyn
             active_vdm_count: 3,
             full_vdm_count: 4,
             physical_actuator_count: 4,
+            requested_schema: None,
         })?;
         let parameters: &[(usize, &str, &[f32])] = &[
             (3, "active_to_full", c.active_to_full.as_slice()),
@@ -353,7 +354,10 @@ pub(super) fn run(source: &str, results: &mut Vec<Record>) -> Result<(), Box<dyn
 
     {
         let label = "pdm-system-flat-f32";
-        let mut p = PdmSystemFlatF32::prepare(PdmSystemFlatF32Configuration { actuator_count: 4 })?;
+        let mut p = PdmSystemFlatF32::prepare(PdmSystemFlatF32Configuration {
+            actuator_count: 4,
+            requested_schema: None,
+        })?;
         let parameters: &[(usize, &str, &[f32])] = &[(2, "system_flat", c.system_flat.as_slice())];
         one!(
             PdmSystemFlatF32,
@@ -639,6 +643,7 @@ pub(super) fn run(source: &str, results: &mut Vec<Record>) -> Result<(), Box<dyn
             active_vdm_count: 3,
             full_vdm_count: 4,
             physical_actuator_count: 4,
+            feedback_schema: None,
         })?;
         let parameters: &[(usize, &str, &[f32])] = &[
             (2, "full_to_active", c.full_to_active.as_slice()),

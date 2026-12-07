@@ -63,7 +63,7 @@ fn processing_rejects_invalid_extents_and_nonfinite_values_before_writing() {
 fn declaration_exposes_a_composable_sparse_system_flat() {
     assert_eq!(PdmSystemFlatF32::NAME, "pdm-system-flat-f32");
     assert_eq!(PdmSystemFlatF32::PROPERTIES, PropertyPolicy::None);
-    assert_eq!(PdmSystemFlatF32::CONFIGURATION.len(), 1);
+    assert_eq!(PdmSystemFlatF32::CONFIGURATION.len(), 2);
     assert_eq!(PdmSystemFlatF32::PORTS.len(), 3);
     assert_eq!(PdmSystemFlatF32::PORTS[0].name(), "requested");
     assert_eq!(PdmSystemFlatF32::PORTS[0].direction(), PortDirection::Input);
@@ -87,6 +87,7 @@ fn declaration_exposes_a_composable_sparse_system_flat() {
 
     let mut declared = PdmSystemFlatF32::prepare(PdmSystemFlatF32Configuration {
         actuator_count: 277,
+        requested_schema: None,
     })
     .unwrap();
     assert_eq!(declared.formats()[0].shape(), &[277]);
@@ -118,6 +119,10 @@ fn declaration_exposes_a_composable_sparse_system_flat() {
 #[test]
 fn declaration_rejects_a_zero_actuator_topology() {
     assert!(
-        PdmSystemFlatF32::prepare(PdmSystemFlatF32Configuration { actuator_count: 0 }).is_err()
+        PdmSystemFlatF32::prepare(PdmSystemFlatF32Configuration {
+            actuator_count: 0,
+            requested_schema: None
+        })
+        .is_err()
     );
 }

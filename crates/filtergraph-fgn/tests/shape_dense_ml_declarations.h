@@ -154,10 +154,16 @@ static void test_shape_dense_ml_declarations(const char *plugin)
 
 	res = snprintf(config, sizeof(config),
 		"{ nodes = [ { type = ndarray name = shape plugin = \"%s\" label = vdm-shape-offset-f32"
-		" config = { active_vdm_count = 1 full_vdm_count = 2 physical_actuator_count = 2 } } ]"
+		" config = { active_vdm_count = 1 full_vdm_count = 2 physical_actuator_count = 2"
+		" requested_schema = \"pipewireao/requested-native-pdm-command-f32/1\" } } ]"
 		" inputs = [ \"shape:requested\" \"shape:shape-offset\" \"shape:pdm-to-vdm\" ]"
 		" outputs = [ \"shape:output\" \"shape:current-offset\" ] }", plugin);
 	assert(res > 0 && (size_t)res < sizeof(config)); assert(spa_fgn_graph_new(config, &graph) == 0);
+	const struct spa_fgn_format *format;
+	assert(spa_fgn_graph_get_port_format(graph, SPA_DIRECTION_INPUT, 1, &format) == 0);
+	assert(strcmp(format->schema, "pipewireao/requested-native-pdm-command-f32/1") == 0);
+	assert(spa_fgn_graph_get_port_format(graph, SPA_DIRECTION_OUTPUT, 1, &format) == 0);
+	assert(strcmp(format->schema, "pipewireao/requested-native-pdm-command-f32/1") == 0);
 	float requested[1] = { -0.0f }, shape[1] = { 71 }, current[2] = { 71, 71 };
 	float offset[2] = { 0.5f, 1 }, inverse[4] = { 2, 3, 9, 8 };
 	init_raw_buffer(&input, requested, sizeof(requested)); init_raw_buffer(&output, shape, sizeof(shape));

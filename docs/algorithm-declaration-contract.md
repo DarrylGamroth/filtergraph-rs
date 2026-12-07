@@ -27,7 +27,7 @@ python3 scripts/check_julia_catalog.py ../JuliaFilterGraph --project /path/to/ju
 
 Add `--blas` to replay the same fixtures with Rust’s default OpenBLAS backend.
 
-The two catalogs share 86 labels, 427 data and parameter ports, and 487
+The two catalogs share 86 labels, 427 data and parameter ports, and 491
 configuration field names. The 10 shared declarations with runtime scalar
 properties were also prepared and compared. All 37 property names, IDs, units, defaults and bounds matched.
 Prepared dimensions, bound schemas and numerical behavior require fixtures
@@ -71,6 +71,19 @@ and exposure duration. The electrical trigger, optical classification,
 exposure start and reference timestamp are cleared, as is the corruption flag.
 Reset clears the acquisition history. Workspace recovery clears the retained
 image while preserving the last admitted identity and duration.
+
+### Physical-DM port schemas
+
+Use the optional graph-rebuild field `requested_schema` on `vdm-to-pdm-f32`,
+`vdm-shape-offset-f32`, and `pdm-system-flat-f32` to select the requested PDM
+command schema for their physical command or shape-offset ports. Use
+`feedback_schema` on `pdm-feedback-to-vdm-f32` to select its physical
+constraint-feedback input schema. Each field accepts only schemas for its own
+port role, in micrometres of wavefront OPD, metres of wavefront OPD, or native
+actuator units. Omit the field or set it to null in graph configuration to use
+the legacy micrometre OPD schema. Use `None` for that default in Rust
+configuration struct literals. A schema selection binds the port format at
+preparation and performs no numerical rescaling.
 
 ### Physical-DM feedback projection
 

@@ -429,6 +429,7 @@ fn projection_preparation_distinguishes_empty_sets_bad_direction_and_overflow() 
         active_vdm_count: usize::MAX,
         full_vdm_count: 2,
         physical_actuator_count: 1,
+        requested_schema: None,
     })
     .err()
     .unwrap();

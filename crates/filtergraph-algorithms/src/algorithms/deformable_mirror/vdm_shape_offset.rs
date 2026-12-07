@@ -5,6 +5,7 @@ use super::{
 };
 use crate::algorithms::linear_algebra::multiply_row_major;
 use crate::{AlgorithmPlan, VectorLinearCombinationError};
+use alloc::string::String;
 use alloc::{sync::Arc, vec, vec::Vec};
 use core::fmt;
 
@@ -260,16 +261,19 @@ crate::filtergraph_algorithm! {
             active_vdm_count:usize=GraphRebuild;
             full_vdm_count:usize=GraphRebuild;
             physical_actuator_count:usize=GraphRebuild;
+            requested_schema: Option<String> = GraphRebuild, default = None;
         }
         plan=VdmShapeOffsetPlan;properties=none;
         dimensions|plan,_workspace|{active=plan.active;full=plan.full;physical=plan.physical;}
         inputs{requested:f32[active]="requested",schema=crate::schemas::VDM_COMMAND_V1;}
         outputs{
             output:f32[active]="output",schema=crate::schemas::VDM_COMMAND_V1,metadata_from="requested";
-            current_offset:f32[physical]="current-offset",schema=crate::schemas::REQUESTED_PDM_COMMAND_V1,metadata_from="requested";
+            current_offset:f32[physical]="current-offset",schema=crate::schemas::requested_pdm_command_schema(configuration.requested_schema.as_deref())
+                    .map_err(crate::DeclarationPreparationError::Format)?,metadata_from="requested";
         }
         parameters{
-            shape_offset:f32[physical]="shape-offset",schema=crate::schemas::REQUESTED_PDM_COMMAND_V1,replace|plan,values|{plan.with_shape_offset(values)};
+            shape_offset:f32[physical]="shape-offset",schema=crate::schemas::requested_pdm_command_schema(configuration.requested_schema.as_deref())
+                    .map_err(crate::DeclarationPreparationError::Format)?,replace|plan,values|{plan.with_shape_offset(values)};
             active_to_full:f32[full,active]="active-to-full",schema=crate::schemas::ACTIVE_TO_FULL_VDM_PROJECTION_V1,replace|plan,values|{plan.with_completion(values)};
             pdm_to_vdm:f32[full,physical]="pdm-to-vdm",schema=crate::schemas::PDM_TO_VDM_PROJECTION_V1,replace|plan,values|{plan.with_inverse(values)};
         }

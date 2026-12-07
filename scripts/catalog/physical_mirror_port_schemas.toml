@@ -1,0 +1,12 @@
+requested = [
+    "pipewireao/requested-pdm-command-f32/1",
+    "pipewireao/requested-pdm-command-opd-m-f32/1",
+    "pipewireao/requested-native-pdm-command-f32/1",
+]
+feedback = [
+    "pipewireao/pdm-constraint-feedback-f32/1",
+    "pipewireao/pdm-constraint-feedback-opd-m-f32/1",
+    "pipewireao/native-pdm-constraint-feedback-f32/1",
+]
+requested_command = [1.0, -2.0, 3.0]
+system_flat = [0.5, 1.0, -1.5]

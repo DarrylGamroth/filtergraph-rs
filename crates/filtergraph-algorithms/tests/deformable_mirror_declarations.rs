@@ -211,6 +211,7 @@ fn native_declarations_match_the_direct_projection_chain() {
         active_vdm_count: ACTIVE_VDM_SIZE,
         full_vdm_count: FULL_VDM_SIZE,
         physical_actuator_count: PDM_SIZE,
+        requested_schema: None,
     })
     .unwrap();
     let mut declared_pdm_feedback_to_vdm =
@@ -219,6 +220,7 @@ fn native_declarations_match_the_direct_projection_chain() {
             active_vdm_count: ACTIVE_VDM_SIZE,
             full_vdm_count: FULL_VDM_SIZE,
             physical_actuator_count: PDM_SIZE,
+            feedback_schema: None,
         })
         .unwrap();
     let mut declared_vdm_feedback_to_controller =
@@ -440,6 +442,7 @@ fn concatenated_matrices_preserve_multiple_controller_and_pdm_blocks() {
         active_vdm_count: 2,
         full_vdm_count: 2,
         physical_actuator_count: 2,
+        requested_schema: None,
     })
     .unwrap();
     let mut declared_pdm_reverse = PdmFeedbackToVdmF32::prepare(PdmFeedbackToVdmF32Configuration {
@@ -447,6 +450,7 @@ fn concatenated_matrices_preserve_multiple_controller_and_pdm_blocks() {
         active_vdm_count: 2,
         full_vdm_count: 2,
         physical_actuator_count: 2,
+        feedback_schema: None,
     })
     .unwrap();
     let identity = [1.0_f32, 0.0, 0.0, 1.0];
@@ -525,6 +529,7 @@ fn formats_preserve_coordinate_schemas_and_matrix_axes() {
         active_vdm_count: ACTIVE_VDM_SIZE,
         full_vdm_count: FULL_VDM_SIZE,
         physical_actuator_count: PDM_SIZE,
+        requested_schema: None,
     })
     .unwrap();
     assert_eq!(vdm_to_pdm.formats()[0].schema(), VDM_COMMAND_V1);
@@ -542,6 +547,7 @@ fn formats_preserve_coordinate_schemas_and_matrix_axes() {
         active_vdm_count: ACTIVE_VDM_SIZE,
         full_vdm_count: FULL_VDM_SIZE,
         physical_actuator_count: PDM_SIZE,
+        feedback_schema: None,
     })
     .unwrap();
     assert_eq!(
@@ -589,6 +595,7 @@ fn rejected_updates_preserve_every_other_prepared_projection() {
         active_vdm_count: ACTIVE_VDM_SIZE,
         full_vdm_count: FULL_VDM_SIZE,
         physical_actuator_count: PDM_SIZE,
+        requested_schema: None,
     })
     .unwrap();
     declared
@@ -634,6 +641,7 @@ fn declarations_reject_zero_and_overflowing_topologies() {
             active_vdm_count: usize::MAX,
             full_vdm_count: 2,
             physical_actuator_count: 1,
+            requested_schema: None,
         })
         .is_err()
     );
@@ -643,6 +651,7 @@ fn declarations_reject_zero_and_overflowing_topologies() {
             active_vdm_count: 1,
             full_vdm_count: 0,
             physical_actuator_count: 1,
+            feedback_schema: None,
         })
         .is_err()
     );
@@ -663,6 +672,7 @@ fn identity_feedback_preserves_the_sign_of_zero() {
             full_vdm_count: 1,
             physical_actuator_count: 1,
             sparse_feedback,
+            feedback_schema: None,
         })
         .unwrap();
         for port in [2, 3] {
