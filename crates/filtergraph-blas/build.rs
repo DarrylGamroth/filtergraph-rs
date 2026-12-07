@@ -1,4 +1,7 @@
 //! Fail closed if an external build entry point drops the workspace backend policy.
+#[path = "src/scratch_limit.rs"]
+mod scratch_limit;
+
 fn main() {
     for (name, expected) in [
         ("INTERFACE64", "0"),
@@ -18,6 +21,8 @@ fn main() {
         std::env::var_os("DEP_OPENBLAS_INCLUDE").expect("OpenBLAS source/header metadata"),
     );
     println!("cargo:rerun-if-changed=src/gemv.c");
+    println!("cargo:rerun-if-changed=src/scratch_limit.rs");
+    let stack_bytes = scratch_limit::GEMV_STACK_BYTES.to_string();
     for (suffix, double) in [("sgemv", false), ("dgemv", true)] {
         let mut compiler = cc::Build::new();
         compiler
@@ -25,6 +30,7 @@ fn main() {
             .include(&source)
             .include(source.join("interface"))
             .define("CBLAS", None)
+            .define("FILTERGRAPH_GEMV_STACK_BYTES", stack_bytes.as_str())
             .define("FILTERGRAPH_FLOAT_BYTES", if double { "8" } else { "4" })
             .define("DYNAMIC_ARCH", None)
             .define("NO_WARMUP", None)
