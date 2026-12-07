@@ -1271,18 +1271,32 @@ static void test_pdm_system_flat(const char *plugin)
 	struct spa_fgn_graph *graph = NULL;
 	char config[2048];
 	int res;
-
-	res = snprintf(config, sizeof(config),
-		"{ nodes = [ { type = ndarray name = flat plugin = \"%s\""
-		" label = pdm-system-flat-f32 config = { actuator_count = 2 } }"
-		" { type = ndarray name = limit plugin = \"%s\" label = pdm-command-f32"
-		" config = { actuator_count = 2 command_limits = [ -3.0 3.0 ]"
-		" slew_limit = null initial_current = null } } ]"
-		" links = [ { output = \"flat:requested-with-system-flat\" input = \"limit:requested\" } ]"
-		" inputs = [ \"flat:requested\" \"flat:system-flat\" ]"
-		" outputs = [ \"limit:demanded\" ] }", plugin, plugin);
-	assert(res > 0 && (size_t)res < sizeof(config));
-	assert(spa_fgn_graph_new(config, &graph) == 0);
+	const struct spa_fgn_format *format;
+	const char *demanded_schemas[] = {
+		"pipewireao/dm-command-opd-um-f32/1",
+		"pipewireao/actuator-command-opd-m-f32/1",
+	};
+	for (size_t i = 0; i < SPA_N_ELEMENTS(demanded_schemas); i++) {
+		res = snprintf(config, sizeof(config),
+			"{ nodes = [ { type = ndarray name = flat plugin = \"%s\""
+			" label = pdm-system-flat-f32 config = { actuator_count = 2"
+			" requested_schema = \"pipewireao/requested-pdm-command-opd-m-f32/1\" } }"
+			" { type = ndarray name = limit plugin = \"%s\" label = pdm-command-f32"
+			" config = { actuator_count = 2 command_limits = [ -3.0 3.0 ]"
+			" slew_limit = null initial_current = null demanded_schema = \"%s\" } } ]"
+			" links = [ { output = \"flat:requested-with-system-flat\" input = \"limit:requested\" } ]"
+			" inputs = [ \"flat:requested\" \"flat:system-flat\" ]"
+			" outputs = [ \"limit:demanded\" ] }", plugin, plugin, demanded_schemas[i]);
+		assert(res > 0 && (size_t)res < sizeof(config));
+		res = spa_fgn_graph_new(config, &graph);
+		if (i == 0) {
+			assert(res < 0 && graph == NULL);
+		} else {
+			assert(res == 0);
+		}
+	}
+	assert(spa_fgn_graph_get_port_format(graph, SPA_DIRECTION_INPUT, 0, &format) == 0);
+	assert(strcmp(format->schema, "pipewireao/requested-pdm-command-opd-m-f32/1") == 0);
 	{
 		float requested_values[2] = { 1.0f, 2.0f };
 		float system_flat_values[2] = { 0.5f, -1.0f };
@@ -2779,15 +2793,18 @@ int main(int argc, char *argv[])
 		"   label = vdm-to-pdm-f32"
 		" config = { active_vdm_count = 277 full_vdm_count = 277"
 		"              physical_actuator_count = 277"
+		"              requested_schema = \"pipewireao/requested-native-pdm-command-f32/1\""
 		"              rate = [ 1000 1 ] } }"
 		" { type = ndarray name = command plugin = \"%s\""
 		"   label = pdm-command-f32"
 		" config = { actuator_count = 277 command_limits = [ -1.0"
-		" 1.0 ]               rate = [ 1000 1 ]  slew_limit = null  initial_current = null  quantization_origin = null  quantization_step = null  dither_seed = null } }"
+		" 1.0 ] demanded_schema = \"pipewireao/demanded-pdm-command-f32/1\""
+		"               rate = [ 1000 1 ]  slew_limit = null  initial_current = null  quantization_origin = null  quantization_step = null  dither_seed = null } }"
 		" { type = ndarray name = feedback plugin = \"%s\""
 		"   label = pdm-feedback-to-vdm-f32"
 		" config = { active_vdm_count = 277 full_vdm_count = 277"
 		"              physical_actuator_count = 277"
+		"              feedback_schema = \"pipewireao/native-pdm-constraint-feedback-f32/1\""
 		"              rate = [ 1000 1 ] } }"
 		" { type = ndarray name = controller-feedback plugin = \"%s\""
 		"   label = vdm-feedback-to-controller-f32"

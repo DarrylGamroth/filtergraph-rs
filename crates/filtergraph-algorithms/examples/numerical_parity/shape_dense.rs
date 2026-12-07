@@ -27,6 +27,7 @@ pub(super) fn run(source: &str, results: &mut Vec<Record>) -> Result<(), Box<dyn
         active_vdm_count: f.active_count,
         full_vdm_count: f.full_count,
         physical_actuator_count: f.physical_count,
+        requested_schema: None,
     })?;
     let mut out = vec![f.sentinel; f.active_count];
     let mut current = vec![f.sentinel; f.physical_count];

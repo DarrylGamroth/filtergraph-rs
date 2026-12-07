@@ -139,6 +139,7 @@ mod tests {
             full_vdm_count: N,
             physical_actuator_count: N,
             sparse_feedback: true,
+            feedback_schema: None,
         })
         .unwrap();
         declared

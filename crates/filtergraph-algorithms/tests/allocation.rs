@@ -1664,6 +1664,7 @@ fn warmed_cpu_processing_paths_allocate_no_heap_storage() {
         active_vdm_count: 2,
         full_vdm_count: 2,
         physical_actuator_count: 2,
+        requested_schema: None,
     })
     .unwrap();
     declared_vdm_projection
@@ -1680,6 +1681,7 @@ fn warmed_cpu_processing_paths_allocate_no_heap_storage() {
             active_vdm_count: 2,
             full_vdm_count: 2,
             physical_actuator_count: 2,
+            feedback_schema: None,
         })
         .unwrap();
     declared_vdm_feedback

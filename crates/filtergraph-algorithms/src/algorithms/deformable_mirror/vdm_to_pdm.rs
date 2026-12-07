@@ -1,6 +1,7 @@
 //! Projection of active VDM values into one or more PDM actuator-coordinate spaces.
 
 use alloc::boxed::Box;
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -711,6 +712,7 @@ crate::filtergraph_algorithm! {
             active_vdm_count: usize = GraphRebuild;
             full_vdm_count: usize = GraphRebuild;
             physical_actuator_count: usize = GraphRebuild;
+            requested_schema: Option<String> = GraphRebuild, default = None;
         }
         plan = VdmToPdmPlan<f32>;
         properties = none;
@@ -727,7 +729,8 @@ crate::filtergraph_algorithm! {
         }
         outputs {
             requested_pdm_command: f32 [physical_actuator_extent] = "requested-pdm-command",
-                schema = crate::schemas::REQUESTED_PDM_COMMAND_V1,
+                schema = crate::schemas::requested_pdm_command_schema(configuration.requested_schema.as_deref())
+                    .map_err(crate::DeclarationPreparationError::Format)?,
                 metadata_from = "vdm-command";
             correction_role: u8 [physical_actuator_extent] = "correction-role",
                 schema = crate::schemas::PDM_CORRECTION_ROLE_V1,

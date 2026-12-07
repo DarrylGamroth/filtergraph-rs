@@ -557,7 +557,7 @@ pub enum FormatError {
     Dimension,
     /// The complete element or byte extent overflows the portable ABI.
     Extent,
-    /// The scientific schema is empty.
+    /// The scientific schema is malformed or unsupported for the port.
     Schema,
     /// A port rate ratio is zero or cannot be represented.
     Rate,
@@ -569,7 +569,7 @@ impl fmt::Display for FormatError {
             Self::Rank => formatter.write_str("ndarray rank must be in 1..=64"),
             Self::Dimension => formatter.write_str("ndarray dimensions must fit positive u32"),
             Self::Extent => formatter.write_str("ndarray byte extent must fit u32"),
-            Self::Schema => formatter.write_str("scientific schema must be nonempty"),
+            Self::Schema => formatter.write_str("invalid scientific schema for ndarray port"),
             Self::Rate => formatter.write_str("port rate ratio must be positive"),
         }
     }

@@ -72,6 +72,19 @@ exposure start and reference timestamp are cleared, as is the corruption flag.
 Reset clears the acquisition history. Workspace recovery clears the retained
 image while preserving the last admitted identity and duration.
 
+### Physical-DM port schemas
+
+Use the optional graph-rebuild field `requested_schema` on `vdm-to-pdm-f32`,
+`vdm-shape-offset-f32`, and `pdm-system-flat-f32` to select the requested PDM
+command schema for their physical command or shape-offset ports. Use
+`feedback_schema` on `pdm-feedback-to-vdm-f32` to select its physical
+constraint-feedback input schema. Each field accepts only schemas for its own
+port role, in micrometres of wavefront OPD, metres of wavefront OPD, or native
+actuator units. Omit the field or set it to null in graph configuration to use
+the legacy micrometre OPD schema. Use `None` for that default in Rust
+configuration struct literals. A schema selection binds the port format at
+preparation and performs no numerical rescaling.
+
 ### Physical-DM feedback projection
 
 Both runtimes accept the optional Boolean `sparse_feedback` on

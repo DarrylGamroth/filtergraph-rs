@@ -1,6 +1,7 @@
 //! Projection of PDM actuator constraint feedback into active-VDM coordinates.
 
 use alloc::boxed::Box;
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -656,6 +657,7 @@ crate::filtergraph_algorithm! {
             full_vdm_count: usize = GraphRebuild;
             physical_actuator_count: usize = GraphRebuild;
             sparse_feedback: bool = GraphRebuild, default = false;
+            feedback_schema: Option<String> = GraphRebuild, default = None;
         }
         plan = PdmFeedbackToVdmPlan<f32>;
         properties = none;
@@ -666,7 +668,8 @@ crate::filtergraph_algorithm! {
         }
         inputs {
             pdm_constraint_feedback: f32 [physical_actuator_extent] = "pdm-constraint-feedback",
-                schema = crate::schemas::PDM_CONSTRAINT_FEEDBACK_V1;
+                schema = crate::schemas::pdm_constraint_feedback_schema(configuration.feedback_schema.as_deref())
+                    .map_err(crate::DeclarationPreparationError::Format)?;
         }
         outputs {
             vdm_constraint_feedback: f32 [active_vdm_size] = "vdm-constraint-feedback",
