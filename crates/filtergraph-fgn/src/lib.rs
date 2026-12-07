@@ -1554,6 +1554,53 @@ struct CallbackBufferRegions {
     n_regions: usize,
 }
 
+fn valid_metadata_table(buffer: &abi::SpaBuffer) -> bool {
+    buffer.n_metas as usize <= abi::MAX_METAS
+        && (buffer.n_metas == 0 || (!buffer.metas.is_null() && buffer.metas.is_aligned()))
+}
+
+/// Append each metadata payload and check that all regions of the view are disjoint.
+///
+/// # Safety
+///
+/// The caller must admit the table with `valid_metadata_table` and record its
+/// address range in `regions`. The host must lend that many initialized, readable
+/// descriptors for this call. An empty table may have a null pointer.
+unsafe fn validate_metadata_regions(
+    buffer: &abi::SpaBuffer,
+    regions: &mut [MemoryRegion; MAX_BUFFER_REGIONS],
+    mut n_regions: usize,
+) -> Result<usize, i32> {
+    let metas = if buffer.n_metas == 0 {
+        &[]
+    } else {
+        // SAFETY: the caller checked and borrowed the nonempty descriptor table.
+        unsafe { core::slice::from_raw_parts(buffer.metas, buffer.n_metas as usize) }
+    };
+    let mut metadata_bytes = 0_usize;
+    for (index, meta) in metas.iter().enumerate() {
+        metadata::validate_layout(meta)?;
+        metadata_bytes = metadata_bytes
+            .checked_add((meta.size as usize + 7) & !7)
+            .filter(|bytes| *bytes <= abi::MAX_META_BYTES)
+            .ok_or(abi::EOVERFLOW)?;
+        if metas[..index]
+            .iter()
+            .any(|previous| previous.type_ == meta.type_)
+        {
+            return Err(abi::EINVAL);
+        }
+        push_region(
+            regions,
+            &mut n_regions,
+            meta.data.cast(),
+            meta.size as usize,
+        )?;
+    }
+    validate_disjoint_regions(&regions[..n_regions])?;
+    Ok(n_regions)
+}
+
 unsafe fn callback_buffer_regions(
     buffer: &abi::Buffer,
     mutable_output: bool,
@@ -1569,9 +1616,7 @@ unsafe fn callback_buffer_regions(
     if spa_buffer.n_datas != 1
         || spa_buffer.datas.is_null()
         || !spa_buffer.datas.is_aligned()
-        || spa_buffer.n_metas as usize > abi::MAX_METAS
-        || (spa_buffer.n_metas != 0
-            && (spa_buffer.metas.is_null() || !spa_buffer.metas.is_aligned()))
+        || !valid_metadata_table(spa_buffer)
     {
         return Err(abi::ENOBUFS);
     }
@@ -1632,29 +1677,8 @@ unsafe fn callback_buffer_regions(
         )?;
     }
     push_region(&mut regions, &mut n_regions, payload.cast(), payload_bytes)?;
-    let mut metadata_bytes = 0_usize;
-    for index in 0..spa_buffer.n_metas as usize {
-        // SAFETY: the aligned descriptor array contains the admitted count.
-        let meta = unsafe { &*spa_buffer.metas.add(index) };
-        metadata::validate_layout(meta)?;
-        metadata_bytes = metadata_bytes
-            .checked_add((meta.size as usize + 7) & !7)
-            .filter(|bytes| *bytes <= abi::MAX_META_BYTES)
-            .ok_or(abi::EOVERFLOW)?;
-        for previous in 0..index {
-            // SAFETY: both indices are within the admitted descriptor array.
-            if unsafe { (*spa_buffer.metas.add(previous)).type_ } == meta.type_ {
-                return Err(abi::EINVAL);
-            }
-        }
-        push_region(
-            &mut regions,
-            &mut n_regions,
-            meta.data.cast(),
-            meta.size as usize,
-        )?;
-    }
-    validate_disjoint_regions(&regions[..n_regions])?;
+    // SAFETY: the host lends the checked metadata table for this call.
+    let n_regions = unsafe { validate_metadata_regions(spa_buffer, &mut regions, n_regions) }?;
     Ok(Some(CallbackBufferRegions { regions, n_regions }))
 }
 
@@ -1713,9 +1737,7 @@ unsafe fn typed_buffer_view<T: NdarrayElement>(
     if spa_buffer.n_datas != 1
         || spa_buffer.datas.is_null()
         || !spa_buffer.datas.is_aligned()
-        || spa_buffer.n_metas as usize > abi::MAX_METAS
-        || (spa_buffer.n_metas != 0
-            && (spa_buffer.metas.is_null() || !spa_buffer.metas.is_aligned()))
+        || !valid_metadata_table(spa_buffer)
     {
         return Err(abi::ENOBUFS);
     }
@@ -1780,29 +1802,8 @@ unsafe fn typed_buffer_view<T: NdarrayElement>(
     }
     push_region(&mut regions, &mut n_regions, pointer.cast(), bytes)?;
 
-    let mut metadata_bytes = 0_usize;
-    for index in 0..spa_buffer.n_metas as usize {
-        // SAFETY: the aligned descriptor array contains the admitted count.
-        let meta = unsafe { &*spa_buffer.metas.add(index) };
-        metadata::validate_layout(meta)?;
-        metadata_bytes = metadata_bytes
-            .checked_add((meta.size as usize + 7) & !7)
-            .filter(|bytes| *bytes <= abi::MAX_META_BYTES)
-            .ok_or(abi::EOVERFLOW)?;
-        for previous in 0..index {
-            // SAFETY: both indices are within the admitted descriptor array.
-            if unsafe { (*spa_buffer.metas.add(previous)).type_ } == meta.type_ {
-                return Err(abi::EINVAL);
-            }
-        }
-        push_region(
-            &mut regions,
-            &mut n_regions,
-            meta.data.cast(),
-            meta.size as usize,
-        )?;
-    }
-    validate_disjoint_regions(&regions[..n_regions])?;
+    // SAFETY: the host lends the checked metadata table for this call.
+    let n_regions = unsafe { validate_metadata_regions(spa_buffer, &mut regions, n_regions) }?;
     Ok(TypedBufferView {
         pointer,
         bytes,
@@ -1958,10 +1959,7 @@ unsafe fn metadata_view(buffer: *mut abi::SpaBuffer) -> Result<MetadataView, i32
     }
     // SAFETY: the caller promises an accessible aligned SPA buffer.
     let spa_buffer = unsafe { &*buffer };
-    if spa_buffer.n_metas as usize > abi::MAX_METAS
-        || (spa_buffer.n_metas != 0
-            && (spa_buffer.metas.is_null() || !spa_buffer.metas.is_aligned()))
-    {
+    if !valid_metadata_table(spa_buffer) {
         return Err(abi::EINVAL);
     }
     let mut regions = [MemoryRegion::EMPTY; MAX_BUFFER_REGIONS];
@@ -1980,29 +1978,8 @@ unsafe fn metadata_view(buffer: *mut abi::SpaBuffer) -> Result<MetadataView, i32
             spa_buffer.n_metas as usize * size_of::<abi::SpaMeta>(),
         )?;
     }
-    let mut metadata_bytes = 0_usize;
-    for index in 0..spa_buffer.n_metas as usize {
-        // SAFETY: the aligned array contains the admitted count.
-        let meta = unsafe { &*spa_buffer.metas.add(index) };
-        metadata::validate_layout(meta)?;
-        metadata_bytes = metadata_bytes
-            .checked_add((meta.size as usize + 7) & !7)
-            .filter(|bytes| *bytes <= abi::MAX_META_BYTES)
-            .ok_or(abi::EOVERFLOW)?;
-        for previous in 0..index {
-            // SAFETY: both indices are within the admitted array.
-            if unsafe { (*spa_buffer.metas.add(previous)).type_ } == meta.type_ {
-                return Err(abi::EINVAL);
-            }
-        }
-        push_region(
-            &mut regions,
-            &mut n_regions,
-            meta.data.cast(),
-            meta.size as usize,
-        )?;
-    }
-    validate_disjoint_regions(&regions[..n_regions])?;
+    // SAFETY: the host lends the checked metadata table for this call.
+    let n_regions = unsafe { validate_metadata_regions(spa_buffer, &mut regions, n_regions) }?;
     Ok(MetadataView {
         metas: spa_buffer.metas,
         n_metas: spa_buffer.n_metas as usize,

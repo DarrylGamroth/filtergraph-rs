@@ -783,3 +783,54 @@ fn malformed_frame_layout_is_rejected_before_the_frame_is_used() {
     frames.image.acquisition(1, 1, 1);
     assert_eq!(frames.process(&instance), 0);
 }
+
+#[test]
+fn padded_metadata_budget_precedes_duplicate_and_overlap_checks() {
+    let descriptor = AlgorithmDescriptor::new::<Chopped>().unwrap();
+    let instance = Instance::new(descriptor.as_abi(), STRICT).unwrap();
+    let mut frames = Frames::new(ALL);
+    frames.image.acquisition(1, 1, 1);
+
+    let mut storage = [0_u64; abi::MAX_META_BYTES / 8];
+    let (last, first) = storage.split_last_mut().unwrap();
+    let first = first.as_mut_ptr().cast();
+    let last = (&raw mut *last).cast();
+    let header_size = size_of::<abi::SpaMetaHeader>() as u32;
+    let mut records = [
+        abi::SpaMeta {
+            type_: abi::META_HEADER,
+            size: header_size,
+            data: (&raw mut *frames.valid.header).cast(),
+        },
+        abi::SpaMeta {
+            type_: 100,
+            size: abi::MAX_META_BYTES as u32 - header_size - 7,
+            data: first,
+        },
+        abi::SpaMeta {
+            type_: 100,
+            size: 1,
+            data: first,
+        },
+    ];
+    let process = |frames: &mut Frames, records: &mut [abi::SpaMeta]| {
+        frames.valid.buffer.metas = records.as_mut_ptr();
+        frames.valid.buffer.n_metas = records.len() as u32;
+        frames.process(&instance)
+    };
+
+    // Padding exhausts the budget before the final record's duplicate type is checked.
+    assert_eq!(process(&mut frames, &mut records), -abi::EOVERFLOW);
+    records[1].size -= 1;
+    records[2].data = last;
+    assert_eq!(process(&mut frames, &mut records), -abi::EINVAL); // Duplicate at the exact byte limit.
+    records[2].type_ = 101;
+    records[2].data = first;
+    assert_eq!(process(&mut frames, &mut records), -abi::EINVAL); // Distinct records overlap.
+
+    // Failed buffer admission leaves even the output chunk untouched.
+    assert_eq!(frames.difference.chunk.size, 2 * size_of::<f32>() as u32);
+    assert_eq!(&*frames.difference.payload, &[71.0, 71.0]);
+    records[2].data = last;
+    assert_eq!(process(&mut frames, &mut records), 0);
+}
