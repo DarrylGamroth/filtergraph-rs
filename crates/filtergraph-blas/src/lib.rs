@@ -7,11 +7,17 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 mod row_major;
+mod scratch_limit;
 pub use row_major::row_major_sgemv;
 
 use cblas::{Layout, Transpose};
 use core::ffi::{CStr, c_char, c_int};
 use openblas_src as _;
+use scratch_limit::GEMV_STACK_BYTES;
+
+// OpenBLAS 0.3.32 adds up to 288 bytes of platform padding and rounds to four
+// elements. Reserve the same conservative margin for stack and private scratch.
+const GEMV_MARGIN_ELEMENTS: usize = 128;
 
 #[cfg(target_arch = "x86_64")]
 #[doc(hidden)]
@@ -43,7 +49,7 @@ fn dimensions_fit(rows: usize, columns: usize, element_bytes: usize) -> bool {
     matrix_fits_lp64(rows, columns)
         && rows
             .checked_add(columns)
-            .is_some_and(|n| n <= 64 * 1024 / element_bytes - 128)
+            .is_some_and(|n| n <= GEMV_STACK_BYTES / element_bytes - GEMV_MARGIN_ELEMENTS)
 }
 
 #[repr(C, align(64))]
@@ -67,10 +73,9 @@ impl SgemvWorkspace {
         if !matrix_fits_lp64(rows, columns) || supports_sgemv_dimensions(rows, columns) {
             return None;
         }
-        // The pinned interface uses rows + columns, plus up to 288 bytes of
-        // padding and rounding to four elements. Budget 128 elements and
-        // round the allocation to a whole 64-byte aligned block.
-        let elements = rows.checked_add(columns)?.checked_add(128)?;
+        let elements = rows
+            .checked_add(columns)?
+            .checked_add(GEMV_MARGIN_ELEMENTS)?;
         Some(Self {
             rows: rows as c_int,
             columns: columns as c_int,
@@ -284,6 +289,11 @@ pub fn thread_count() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Public dimension limits, independent of the native scratch calculation.
+    const F32_MAX_DIMENSION_SUM: usize = 16_256;
+    const F64_MAX_DIMENSION_SUM: usize = 8_064;
+
     #[test]
     fn rectangular_coordinates_and_nonvector_tail() {
         let mut f32_output = [99.0; 2];
@@ -309,15 +319,27 @@ mod tests {
     }
     #[test]
     fn independent_concurrent_calls_use_private_stack_scratch() {
+        const WORKERS: usize = 4;
+        const ROWS: usize = 4;
+        let start = std::sync::Barrier::new(WORKERS);
         std::thread::scope(|scope| {
-            for _ in 0..4 {
-                scope.spawn(|| {
-                    let matrix = vec![0.5_f32; 17 * 1025];
-                    let input = vec![2.0_f32; 1025];
-                    let mut output = vec![0.0_f32; 17];
+            let start = &start;
+            for worker in 1..=WORKERS {
+                scope.spawn(move || {
+                    let columns32 = F32_MAX_DIMENSION_SUM - ROWS;
+                    let columns64 = F64_MAX_DIMENSION_SUM - ROWS;
+                    let matrix32 = vec![worker as f32; ROWS * columns32];
+                    let matrix64 = vec![worker as f64; ROWS * columns64];
+                    let input32 = vec![1.0; columns32];
+                    let input64 = vec![1.0; columns64];
+                    let mut output32 = [f32::NAN; ROWS];
+                    let mut output64 = [f64::NAN; ROWS];
+                    start.wait();
                     for _ in 0..100 {
-                        sgemv(17, 1025, &matrix, &input, &mut output);
-                        assert_eq!(output, [1025.0; 17]);
+                        sgemv(ROWS, columns32, &matrix32, &input32, &mut output32);
+                        dgemv(ROWS, columns64, &matrix64, &input64, &mut output64);
+                        assert_eq!(output32, [(worker * columns32) as f32; ROWS]);
+                        assert_eq!(output64, [(worker * columns64) as f64; ROWS]);
                     }
                 });
             }
@@ -325,23 +347,25 @@ mod tests {
     }
 
     #[test]
-    fn scratch_limit_and_largest_admitted_sum() {
-        let columns = 64 * 1024 / size_of::<f64>() - 128 - 1;
-        assert!(supports_dimensions(1, columns));
-        assert!(!supports_dimensions(1, columns + 1));
-        let matrix = vec![1.0_f64; columns];
-        let input = vec![1.0_f64; columns];
-        let mut output = [0.0_f64];
-        dgemv(1, columns, &matrix, &input, &mut output);
-        assert_eq!(output, [columns as f64]);
+    fn float64_scratch_limit_in_both_orientations() {
+        let extent = F64_MAX_DIMENSION_SUM - 1;
+        for (rows, columns) in [(1, extent), (extent, 1)] {
+            assert!(supports_dimensions(rows, columns));
+            assert!(!supports_dimensions(rows + 1, columns));
+            let matrix = vec![0.5_f64; rows * columns];
+            let input = vec![2.0_f64; columns];
+            let mut output = vec![f64::NAN; rows];
+            dgemv(rows, columns, &matrix, &input, &mut output);
+            assert!(output.iter().all(|value| *value == columns as f64));
+        }
     }
 
     #[test]
     fn float32_scratch_limit_admits_larger_extents_than_float64() {
-        let limit = 64 * 1024 / size_of::<f32>() - 128;
         assert!(supports_sgemv_dimensions(5, 8192));
         assert!(!supports_dimensions(5, 8192));
-        for (rows, columns) in [(1, limit - 1), (limit - 1, 1)] {
+        let extent = F32_MAX_DIMENSION_SUM - 1;
+        for (rows, columns) in [(1, extent), (extent, 1)] {
             assert!(supports_sgemv_dimensions(rows, columns));
             assert!(!supports_sgemv_dimensions(rows, columns + 1));
             let matrix = vec![0.5_f32; rows * columns];
@@ -367,6 +391,17 @@ mod tests {
             workspace.multiply(&matrix, &input, &mut output);
             assert_eq!(output, [-(columns as f32); 8]);
         }
+    }
+
+    #[test]
+    fn first_wide_matrix_gets_one_extra_scratch_block() {
+        let columns = F32_MAX_DIMENSION_SUM - 8;
+        assert!(SgemvWorkspace::for_wide_matrix(8, columns).is_none());
+        let workspace = SgemvWorkspace::for_wide_matrix(8, columns + 1).unwrap();
+        assert_eq!(
+            size_of_val(workspace.scratch.as_slice()),
+            GEMV_STACK_BYTES + size_of::<ScratchBlock>()
+        );
     }
 
     #[test]

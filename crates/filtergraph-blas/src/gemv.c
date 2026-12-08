@@ -5,7 +5,7 @@
 #ifdef MAX_STACK_ALLOC
 #undef MAX_STACK_ALLOC
 #endif
-#define MAX_STACK_ALLOC (64 * 1024)
+#define MAX_STACK_ALLOC FILTERGRAPH_GEMV_STACK_BYTES
 #include "common.h"
 #if defined(__x86_64__) && !defined(DOUBLE)
 #include <xmmintrin.h>
@@ -21,6 +21,8 @@
 #endif
 _Static_assert(sizeof(FLOAT) == FILTERGRAPH_FLOAT_BYTES, "GEMV scalar ABI");
 _Static_assert(sizeof(blasint) == 4, "LP64 CBLAS integer ABI");
+_Static_assert(MAX_STACK_ALLOC == FILTERGRAPH_GEMV_STACK_BYTES && MAX_STACK_ALLOC > 0,
+               "OpenBLAS must use the configured GEMV scratch budget");
 #include "interface/gemv.c"
 
 #ifndef DOUBLE

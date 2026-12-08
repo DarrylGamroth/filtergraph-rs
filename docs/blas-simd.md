@@ -55,7 +55,9 @@ are unchanged. It uses CBLAS's enum/LP64 ABI and matches the archive's four
 precision build definitions and dispatch configuration; ordinary CBLAS symbols
 are neither replaced nor interposed. The vendor source and license stay intact.
 
-The checked `rows + columns` limit is 16,256 for Float32 and 8,064 for
+Rust admission and both C wrapper builds use `GEMV_STACK_BYTES` from
+`crates/filtergraph-blas/src/scratch_limit.rs`. Reserving 128 elements gives
+a checked `rows + columns` limit of 16,256 for Float32 and 8,064 for
 Float64. Both limits keep scratch, including platform padding and alignment,
 below 64 KiB. Admitted calls
 cannot enter the native scratch-pool branch. Larger dimensions retain the
