@@ -1,7 +1,7 @@
 # filtergraph-rs
 
 [![CI](https://github.com/DarrylGamroth/filtergraph-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DarrylGamroth/filtergraph-rs/actions/workflows/ci.yml)
-[![Codecov](https://codecov.io/gh/DarrylGamroth/filtergraph-rs/branch/main/graph/badge.svg)](https://app.codecov.io/gh/DarrylGamroth/filtergraph-rs)
+[![CPU coverage](https://codecov.io/gh/DarrylGamroth/filtergraph-rs/branch/main/graph/badge.svg?flag=cpu)](https://app.codecov.io/gh/DarrylGamroth/filtergraph-rs)
 
 Rust numerical algorithms and Filter-Graph Native (FGN) plugins for adaptive optics.
 The workspace contains the numerical library, the OpenBLAS backend, the FGN
@@ -25,9 +25,21 @@ configuration, prepared plans, and workspaces. The portable build uses ordered
 Rust matrix-vector multiplication. See the [BLAS notes](docs/blas-simd.md) for
 the default backend and scratch limits.
 
-GitHub CI combines Rust line coverage from the default, portable, and
-all-features builds, selected AVX2/FMA tests, and the synthetic native FGN
-graph tests. The Codecov project target is above 90%.
+GitHub CI measures CPU line coverage across the default, portable, and
+all-features builds, selected AVX2/FMA tests, and native FGN graph tests.
+The CPU report excludes `filtergraph-cuda` and must reach 90.01%.
+The hosted job also builds the CUDA-enabled configuration and runs its
+host-side tests.
+
+On a CUDA host with the driver and toolkit described below, collect a
+separate CUDA report. `--include-ignored` runs the tests that require a GPU.
+
+```sh
+cargo llvm-cov --locked -p filtergraph-cuda --all-features --lcov \
+  --output-path cuda.lcov -- --include-ignored
+```
+
+Use the `cuda` flag for CUDA uploads and the `cpu` flag for hosted CPU uploads.
 
 ## Run the pyramid wavefront sensor chain on CUDA
 
