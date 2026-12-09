@@ -2,8 +2,8 @@ use std::{mem::ManuallyDrop, ops::Range, sync::Arc};
 
 use cuda_core::launch_kernel_on_stream;
 use filtergraph_algorithms::{
-    AlgorithmProcessResult, DetectorReadoutCalibrationPlan, DetectorReadoutCalibrationProcessError,
-    PixelCalibrationPlan, PixelCalibrationReadoutU16F32,
+    AlgorithmProcessResult, DetectorReadoutCalibrationError, DetectorReadoutCalibrationPlan,
+    DetectorReadoutCalibrationProcessError, PixelCalibrationPlan, PixelCalibrationReadoutU16F32,
     PixelCalibrationReadoutU16F32Configuration, PixelCalibrationRowU16F32,
     PixelCalibrationRowU16F32Configuration, PixelCalibrationRowU16F32ProcessError,
     PixelCalibrationRowWorkspace, ProcessError, SampleMetadata,
@@ -28,6 +28,19 @@ enum Plan {
     Readout(DetectorReadoutCalibrationPlan<f32, u16>),
 }
 
+pub(crate) fn readout_window(
+    plan: &DetectorReadoutCalibrationPlan<f32, u16>,
+    sample: Option<SampleMetadata>,
+) -> Result<(SampleMetadata, Range<usize>), Error> {
+    let sample = sample.ok_or(DetectorReadoutCalibrationProcessError::MissingSampleMetadata)?;
+    let ordinal = usize::try_from(sample.offset())
+        .map_err(|_| DetectorReadoutCalibrationProcessError::OrdinalOverflow)?;
+    Ok((
+        sample,
+        plan.calibration_window(ordinal, sample.is_terminal())?,
+    ))
+}
+
 impl Plan {
     fn window(
         &self,
@@ -39,48 +52,57 @@ impl Plan {
                     sample.ok_or(PixelCalibrationRowU16F32ProcessError::MissingSampleMetadata)?;
                 Ok((sample, workspace.calibration_window(sample)?))
             }
-            Self::Readout(plan) => {
-                let sample =
-                    sample.ok_or(DetectorReadoutCalibrationProcessError::MissingSampleMetadata)?;
-                let ordinal = usize::try_from(sample.offset())
-                    .map_err(|_| DetectorReadoutCalibrationProcessError::OrdinalOverflow)?;
-                Ok((
-                    sample,
-                    plan.calibration_window(ordinal, sample.is_terminal())?,
-                ))
-            }
+            Self::Readout(plan) => readout_window(plan, sample),
         }
     }
 
-    fn plane(&self, parameter: Parameter) -> &[f32] {
+    fn plane(&self, parameter: CalibrationPlane) -> &[f32] {
         match (self, parameter) {
-            (Self::Row(plan, _), Parameter::Flat) => plan.flat(),
-            (Self::Row(plan, _), Parameter::Background) => plan.background(),
-            (Self::Readout(plan), Parameter::Flat) => plan.packed_flat(),
-            (Self::Readout(plan), Parameter::Background) => plan.packed_background(),
+            (Self::Row(plan, _), CalibrationPlane::Flat) => plan.flat(),
+            (Self::Row(plan, _), CalibrationPlane::Background) => plan.background(),
+            (Self::Readout(plan), parameter) => parameter.packed(plan),
         }
     }
 
-    fn replace(&self, parameter: Parameter, values: &[f32]) -> Result<Self, Error> {
+    fn replace(&self, parameter: CalibrationPlane, values: &[f32]) -> Result<Self, Error> {
         match (self, parameter) {
-            (Self::Row(plan, workspace), Parameter::Flat) => {
+            (Self::Row(plan, workspace), CalibrationPlane::Flat) => {
                 Ok(Self::Row(plan.with_flat(values)?, *workspace))
             }
-            (Self::Row(plan, workspace), Parameter::Background) => {
+            (Self::Row(plan, workspace), CalibrationPlane::Background) => {
                 Ok(Self::Row(plan.with_background(values)?, *workspace))
             }
-            (Self::Readout(plan), Parameter::Flat) => Ok(Self::Readout(plan.with_flat(values)?)),
-            (Self::Readout(plan), Parameter::Background) => {
-                Ok(Self::Readout(plan.with_background(values)?))
+            (Self::Readout(plan), parameter) => {
+                Ok(Self::Readout(parameter.replace_readout(plan, values)?))
             }
         }
     }
 }
 
 #[derive(Clone, Copy)]
-enum Parameter {
+pub(crate) enum CalibrationPlane {
     Flat,
     Background,
+}
+
+impl CalibrationPlane {
+    pub(crate) fn packed(self, plan: &DetectorReadoutCalibrationPlan<f32, u16>) -> &[f32] {
+        match self {
+            Self::Flat => plan.packed_flat(),
+            Self::Background => plan.packed_background(),
+        }
+    }
+
+    pub(crate) fn replace_readout(
+        self,
+        plan: &DetectorReadoutCalibrationPlan<f32, u16>,
+        values: &[f32],
+    ) -> Result<DetectorReadoutCalibrationPlan<f32, u16>, DetectorReadoutCalibrationError> {
+        match self {
+            Self::Flat => plan.with_flat(values),
+            Self::Background => plan.with_background(values),
+        }
+    }
 }
 
 struct Prepared {
@@ -131,12 +153,12 @@ impl CudaBlockCalibration {
 
     fn new(device: usize, plan: Plan, block_elements: usize) -> Result<Self, Error> {
         byte_extent::<f32>(block_elements)?;
-        byte_extent::<f32>(plan.plane(Parameter::Flat).len())?;
+        byte_extent::<f32>(plan.plane(CalibrationPlane::Flat).len())?;
         let lifecycle = lock_lifecycle();
         let stream = kernel_stream(device)?;
         let function = load_kernels(&stream)?.load_function("calibrate_detector_block")?;
-        let flat = parameter_buffer(&stream, plan.plane(Parameter::Flat))?;
-        let background = parameter_buffer(&stream, plan.plane(Parameter::Background))?;
+        let flat = parameter_buffer(&stream, plan.plane(CalibrationPlane::Flat))?;
+        let background = parameter_buffer(&stream, plan.plane(CalibrationPlane::Background))?;
         let input = BlockInput::new(&stream, byte_extent::<u16>(block_elements)?)?;
         let calibrated = DeviceBuffer::<f32>::zeroed(&stream, block_elements)?;
         let mut host_calibrated = pinned::<f32>(stream.context(), block_elements)?;
@@ -257,22 +279,22 @@ impl CudaBlockCalibration {
 
     /// Adopt a complete detector-coordinate flat plane in row-major order.
     pub fn replace_flat(&mut self, flat: &[f32]) -> Result<(), Error> {
-        self.replace(Parameter::Flat, flat)
+        self.replace(CalibrationPlane::Flat, flat)
     }
 
     /// Adopt a complete detector-coordinate background plane in row-major order.
     pub fn replace_background(&mut self, background: &[f32]) -> Result<(), Error> {
-        self.replace(Parameter::Background, background)
+        self.replace(CalibrationPlane::Background, background)
     }
 
-    fn replace(&mut self, parameter: Parameter, values: &[f32]) -> Result<(), Error> {
+    fn replace(&mut self, parameter: CalibrationPlane, values: &[f32]) -> Result<(), Error> {
         if self.faulted {
             return Err(Error::Faulted);
         }
         let replacement = self.plan.replace(parameter, values)?;
         let destination = match parameter {
-            Parameter::Flat => &self.prepared.flat,
-            Parameter::Background => &self.prepared.background,
+            CalibrationPlane::Flat => &self.prepared.flat,
+            CalibrationPlane::Background => &self.prepared.background,
         };
         let result = write_parameter(destination, replacement.plane(parameter));
         self.faulted = matches!(result, Err(Error::Driver(_)));

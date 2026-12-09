@@ -3,13 +3,14 @@
 use std::num::NonZeroU64;
 
 use filtergraph_algorithms::{
-    AlgorithmProcessResult, ChoppedImageKind, DeclarationPreparationError, DeclarationProcessError,
-    DetectorFrameAssemblerError, DetectorFrameAssemblerF32, DetectorFrameAssemblerF32Configuration,
-    DetectorFrameAssemblerProcessError, DetectorReadoutProfileError, NativeProcessError, PortError,
-    SampleAcquisitionIdentity, SampleClock, SampleExposureStart, SampleMetadata,
-    SampleReferenceTimestamp, SampleTriggerState,
+    AlgorithmInput, AlgorithmProcessResult, ChoppedImageKind, DeclarationPreparationError,
+    DeclarationProcessError, DetectorFrameAssemblerError, DetectorFrameAssemblerF32,
+    DetectorFrameAssemblerF32Configuration, DetectorFrameAssemblerProcessError,
+    DetectorReadoutProfileError, NativeProcessError, PixelCalibrationReadoutU16F32,
+    PixelCalibrationReadoutU16F32Configuration, PortError, SampleAcquisitionIdentity, SampleClock,
+    SampleExposureStart, SampleMetadata, SampleReferenceTimestamp, SampleTriggerState,
 };
-use filtergraph_cuda::{CudaDetectorFrameAssembler, Error};
+use filtergraph_cuda::{CudaCalibratedFrameAssembler, CudaDetectorFrameAssembler, Error};
 
 const COLUMNS: usize = 131;
 const BLOCK: usize = 2 * COLUMNS;
@@ -270,4 +271,147 @@ fn frame_assembler_matches_cpu_declaration_across_terminal_publication_and_loss(
             assert_eq!(actual.map(f32::to_bits), previous, "step {index}");
         }
     }
+}
+
+fn calibration_configuration() -> PixelCalibrationReadoutU16F32Configuration {
+    let geometry = configuration();
+    PixelCalibrationReadoutU16F32Configuration {
+        detector_size: geometry.detector_size,
+        region_lines: geometry.region_lines,
+        block_lines: geometry.block_lines,
+        region_samples: geometry.region_samples,
+        detector_origins: geometry.detector_origins,
+        detector_line_steps: geometry.detector_line_steps,
+        detector_sample_steps: geometry.detector_sample_steps,
+        initial_flat: Some(
+            (0..FRAME)
+                .map(|i| if i % 13 == 0 { -0.0 } else { 0.125 * i as f32 })
+                .collect(),
+        ),
+        initial_background: Some((0..FRAME).map(|i| 123.75 - i as f32).collect()),
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn raw_readout_assembly_matches_the_composed_declarations() {
+    let config = calibration_configuration();
+    let mut calibration = PixelCalibrationReadoutU16F32::prepare(config.clone()).unwrap();
+    let mut assembler = DetectorFrameAssemblerF32::prepare(configuration()).unwrap();
+    let mut gpu = CudaCalibratedFrameAssembler::new(0, config).unwrap();
+    let mut actual = [f32::from_bits(0x7fc0_5678); FRAME];
+    let mut expected = actual;
+    let mut calibrated = [0.; BLOCK];
+
+    for step in 0..18 {
+        let ordinal = (step % 3) as u32;
+        // Publication sequence changes on every block within a physical acquisition.
+        let sample = sample_with_identity(42 + step as u64, ordinal).with_corrupted(step == 4);
+        let raw = std::array::from_fn::<_, BLOCK, _>(|i| ((step * 1787 + i * 709) % 65536) as u16);
+        if step == 1 {
+            assert!(gpu.process(&raw, &mut actual, None).is_err());
+            assert!(
+                gpu.process(&raw, &mut actual, Some(sample.with_terminal(true)))
+                    .is_err()
+            );
+            assert!(
+                gpu.process(&raw[..BLOCK - 1], &mut actual, Some(sample))
+                    .is_err()
+            );
+        }
+        match step {
+            7 => {
+                let flat = [f32::MAX; FRAME];
+                calibration
+                    .replace_parameter(2, AlgorithmInput::from(&flat[..]))
+                    .unwrap()
+                    .unwrap();
+                gpu.replace_flat(&flat).unwrap();
+            }
+            12 => {
+                let background = [65536.; FRAME];
+                calibration
+                    .replace_parameter(3, AlgorithmInput::from(&background[..]))
+                    .unwrap()
+                    .unwrap();
+                gpu.replace_background(&background).unwrap();
+                assert!(gpu.replace_background(&[f32::NAN; FRAME]).is_err());
+            }
+            15 => {
+                PixelCalibrationReadoutU16F32::reset(&mut calibration);
+                DetectorFrameAssemblerF32::reset(&mut assembler);
+                gpu.reset();
+            }
+            _ => {}
+        }
+        let publication = PixelCalibrationReadoutU16F32::process_with_metadata(
+            &mut calibration,
+            &[Some(sample)],
+            &raw,
+            &mut calibrated,
+        )
+        .unwrap();
+        let AlgorithmProcessResult::Complete { metadata } = publication else {
+            panic!("calibration must publish its block");
+        };
+        let reference = DetectorFrameAssemblerF32::process_with_metadata(
+            &mut assembler,
+            &[metadata],
+            &calibrated,
+            &mut expected,
+        )
+        .unwrap();
+        assert_eq!(
+            gpu.process(&raw, &mut actual, Some(sample)).unwrap(),
+            reference
+        );
+        assert_eq!(reference.is_complete(), matches!(step, 2 | 11 | 14 | 17));
+        assert_eq!(
+            actual.map(f32::to_bits),
+            expected.map(f32::to_bits),
+            "step {step}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn malformed_frame_buffer_preserves_parameter_discontinuity_for_retry() {
+    let mut graph = CudaCalibratedFrameAssembler::new(0, calibration_configuration()).unwrap();
+    let raw = [10; BLOCK];
+    let mut frame = [91.0; FRAME];
+
+    assert_eq!(
+        graph.process(&raw, &mut frame, Some(sample(1, 0))).unwrap(),
+        AlgorithmProcessResult::Deferred
+    );
+    graph.replace_flat(&[0.; FRAME]).unwrap();
+    assert!(
+        graph
+            .process(&raw, &mut frame[..FRAME - 1], Some(sample(1, 1)))
+            .is_err()
+    );
+    for ordinal in [1, 2] {
+        assert_eq!(
+            graph
+                .process(&raw, &mut frame, Some(sample(1, ordinal)))
+                .unwrap(),
+            AlgorithmProcessResult::Deferred
+        );
+    }
+    assert_eq!(frame, [91.; FRAME]);
+    for ordinal in [0, 1, 2] {
+        let result = graph
+            .process(&raw, &mut frame, Some(sample(2, ordinal)))
+            .unwrap();
+        if ordinal == 2 {
+            assert_eq!(
+                result,
+                AlgorithmProcessResult::complete_with_metadata(
+                    sample(2, 2).with_offset(0).with_discontinuity(true)
+                )
+            );
+        }
+    }
+    assert!(frame.iter().all(|&pixel| pixel == 0.0));
 }

@@ -145,22 +145,41 @@ incomplete or a block was dropped. A successful terminal block publishes the
 full image with the terminal block's publication sequence and timestamp.
 Rust CPU and CUDA group blocks by physical acquisition identity when present,
 or by publication sequence otherwise. Exposure and classification facts must
-match across the frame. These standalone graphs take host slices. Calibration
-returns each block to the host. Assembly keeps the partial frame on the GPU.
+match across the frame.
+
+For raw UInt16 readout blocks, prepare `CudaCalibratedFrameAssembler::new(device,
+configuration)` with the same `PixelCalibrationReadoutU16F32Configuration`.
+Its `process(raw, frame, sample)` call uploads the raw block and its offset
+together. One kernel calibrates each pixel and writes it directly to its
+detector position. The partial frame stays on the device. Only an admitted
+terminal block downloads the complete frame. After a parameter update, a
+wrong-sized host buffer can be corrected and retried without losing the
+discontinuity marker.
+
+Use `CudaBlockCalibration` separately when the caller needs a calibrated host
+block. Following that call with the standalone FP32 assembler transfers the
+calibrated block back to the GPU.
+
+For complete signed FP32 images, prepare `CudaPixelCalibrationF32` with
+`PixelCalibrationF32Configuration`. The kernel evaluates flat × (raw −
+background) and records the first nonfinite input or output in logical
+column-major order. One transfer returns the candidate frame and its status.
+The caller's output is published only on success.
 
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Eleven have Rust CUDA execution paths with the scopes shown below.
+declarations. Twelve have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
 | `CudaGraphBuilder` | `pixel-calibration-u16-f32`, `pixel-validity-f32`, `pixel-selection-f32`, `region-extraction-f32`, `ndarray-copy-f32`, `pyramid-pupil-flux-u16-f64` | Composable complete-frame operations with graph-owned device storage |
 | `PyramidPupilReconstruction` and its device-buffer variant | `pyramid-pupil-image-f32`, `pwfs-pupil-reconstructor-f32` | Paired stages with fixed geometry, mask and dense FP32 calibration |
 | `CudaBlockCalibration` | `pixel-calibration-row-u16-f32`, `pixel-calibration-readout-u16-f32` | One calibrated block and its metadata per successful replay |
-| `CudaDetectorFrameAssembler` | `detector-frame-assembler-f32` | Ordered readout blocks assembled into a complete detector frame |
+| `CudaPixelCalibrationF32` | `pixel-calibration-f32` | Complete signed FP32 images with failure-atomic host publication |
+| `CudaDetectorFrameAssembler` and `CudaCalibratedFrameAssembler` | `detector-frame-assembler-f32` | Ordered readout blocks assembled into a complete detector frame |
 
-The other 77 declarations still require CUDA implementations. The released FGN
+The other 76 declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
 

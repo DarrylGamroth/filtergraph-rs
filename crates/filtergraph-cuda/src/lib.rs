@@ -9,19 +9,21 @@ mod gpu;
 mod graph;
 mod pyramid;
 mod replay;
+mod signed_calibration;
 
-pub use frame_assembler::CudaDetectorFrameAssembler;
+pub use frame_assembler::{CudaCalibratedFrameAssembler, CudaDetectorFrameAssembler};
 pub use graph::{CudaBlockCalibration, CudaGraph, CudaGraphBuilder, CudaPort};
 pub use replay::PyramidPupilReconstruction;
 #[cfg(feature = "device-buffers")]
 pub use replay::device::DevicePyramidPupilReconstruction;
+pub use signed_calibration::CudaPixelCalibrationF32;
 
 use filtergraph_algorithms::{
-    DeclarationPreparationError, DetectorFrameAssemblerProcessError,
-    DetectorReadoutCalibrationError, DetectorReadoutCalibrationProcessError,
-    DetectorReadoutProfileError, PixelCalibrationError,
-    PixelCalibrationReadoutU16F32PreparationError, PixelCalibrationRowU16F32PreparationError,
-    PixelCalibrationRowU16F32ProcessError, ProcessError,
+    DeclarationParameterError, DeclarationPreparationError, DeclarationProcessError,
+    DetectorFrameAssemblerProcessError, DetectorReadoutCalibrationError,
+    DetectorReadoutCalibrationProcessError, DetectorReadoutProfileError, PixelCalibrationError,
+    PixelCalibrationF32Error, PixelCalibrationReadoutU16F32PreparationError,
+    PixelCalibrationRowU16F32PreparationError, PixelCalibrationRowU16F32ProcessError, ProcessError,
 };
 use gpu::{DeviceMatrix, Gpu};
 
@@ -46,6 +48,12 @@ pub enum Error {
     RowCalibrationParameter(#[from] PixelCalibrationError),
     #[error(transparent)]
     ReadoutCalibrationParameter(#[from] DetectorReadoutCalibrationError),
+    #[error(transparent)]
+    SignedCalibrationPreparation(#[from] DeclarationPreparationError<PixelCalibrationF32Error>),
+    #[error(transparent)]
+    SignedCalibrationSample(#[from] DeclarationProcessError<PixelCalibrationF32Error>),
+    #[error(transparent)]
+    SignedCalibrationParameter(#[from] DeclarationParameterError<PixelCalibrationError>),
     #[error(transparent)]
     BlockExtent(#[from] ProcessError),
     #[error(transparent)]

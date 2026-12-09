@@ -1,6 +1,6 @@
 //! Prepared multi-region detector readout mapping and frame assembly.
 
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::{fmt, mem};
 
 use crate::{AlgorithmProcessResult, SampleMetadata};
@@ -226,9 +226,16 @@ pub struct DetectorReadoutPlan {
     region_lines: usize,
     block_lines: usize,
     region_samples: usize,
-    regions: Box<[DetectorReadoutRegion]>,
     blocks: usize,
     block_elements: usize,
+    // Prepared plans for multiple consumers and calibration replacements share
+    // the immutable acquisition and inverse maps.
+    mapping: Arc<DetectorReadoutMapping>,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct DetectorReadoutMapping {
+    regions: Box<[DetectorReadoutRegion]>,
     detector_indices: Box<[usize]>,
     arrival_ordinals: Box<[usize]>,
 }
@@ -393,11 +400,13 @@ impl DetectorReadoutPlan {
             region_lines,
             block_lines,
             region_samples,
-            regions,
             blocks,
             block_elements,
-            detector_indices: detector_indices.into_boxed_slice(),
-            arrival_ordinals: arrival_ordinals.into_boxed_slice(),
+            mapping: Arc::new(DetectorReadoutMapping {
+                regions,
+                detector_indices: detector_indices.into_boxed_slice(),
+                arrival_ordinals: arrival_ordinals.into_boxed_slice(),
+            }),
         })
     }
 
@@ -423,7 +432,7 @@ impl DetectorReadoutPlan {
 
     /// Returns the prepared detector readout regions.
     pub fn regions(&self) -> &[DetectorReadoutRegion] {
-        &self.regions
+        &self.mapping.regions
     }
 
     /// Returns the number of readout blocks in one complete detector frame.
@@ -438,12 +447,12 @@ impl DetectorReadoutPlan {
 
     /// Returns the complete detector-image element count.
     pub const fn detector_elements(&self) -> usize {
-        self.detector_indices.len()
+        self.blocks * self.block_elements
     }
 
     /// Returns the row-major detector indices for all blocks in acquisition order.
     pub fn detector_indices(&self) -> &[usize] {
-        &self.detector_indices
+        &self.mapping.detector_indices
     }
 
     /// Returns the acquisition ordinal at which one detector coordinate arrives.
@@ -452,7 +461,10 @@ impl DetectorReadoutPlan {
         if row >= rows || column >= columns {
             return None;
         }
-        self.arrival_ordinals.get(row * columns + column).copied()
+        self.mapping
+            .arrival_ordinals
+            .get(row * columns + column)
+            .copied()
     }
 
     /// Returns detector indices for one acquisition block in ndarray element order.
@@ -461,7 +473,7 @@ impl DetectorReadoutPlan {
         ordinal: usize,
     ) -> Result<&[usize], DetectorReadoutDataError> {
         let start = self.block_start(ordinal)?;
-        Ok(&self.detector_indices[start..start + self.block_elements])
+        Ok(&self.mapping.detector_indices[start..start + self.block_elements])
     }
 
     /// Copies one complete detector plane into acquisition order during preparation.
@@ -476,6 +488,7 @@ impl DetectorReadoutPlan {
             });
         }
         Ok(self
+            .mapping
             .detector_indices
             .iter()
             .map(|&index| detector[index])
