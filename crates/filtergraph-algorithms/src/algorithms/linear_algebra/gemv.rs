@@ -5,6 +5,29 @@ use num_traits::Float;
 mod private {
     use num_traits::Float;
 
+    pub trait FloatNeighbors {
+        fn next_up(self) -> Self;
+        fn next_down(self) -> Self;
+    }
+
+    impl FloatNeighbors for f32 {
+        fn next_up(self) -> Self {
+            f32::next_up(self)
+        }
+        fn next_down(self) -> Self {
+            f32::next_down(self)
+        }
+    }
+
+    impl FloatNeighbors for f64 {
+        fn next_up(self) -> Self {
+            f64::next_up(self)
+        }
+        fn next_down(self) -> Self {
+            f64::next_down(self)
+        }
+    }
+
     pub trait Gemv: Float {
         fn axpy(alpha: Self, input: &[Self], output: &mut [Self]);
         fn gemv(matrix: &[Self], rows: usize, columns: usize, input: &[Self], output: &mut [Self]);
@@ -62,7 +85,7 @@ mod private {
 /// Floating-point element supported by prepared matrix operations.
 ///
 /// This sealed trait is implemented for `f32` and `f64` only.
-pub trait MatrixElement: Float + private::Gemv {}
+pub trait MatrixElement: Float + private::Gemv + private::FloatNeighbors {}
 
 impl MatrixElement for f32 {}
 impl MatrixElement for f64 {}

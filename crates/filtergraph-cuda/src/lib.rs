@@ -2,6 +2,7 @@
 #![cfg(feature = "cuda")]
 
 mod block_input;
+mod command_conditioning;
 mod cublas;
 mod driver;
 mod frame_assembler;
@@ -15,6 +16,7 @@ mod signed_calibration;
 mod vdm_shape_offset;
 mod vector;
 
+pub use command_conditioning::CudaCommandConditioning;
 pub use frame_assembler::{CudaCalibratedFrameAssembler, CudaDetectorFrameAssembler};
 pub use graph::{CudaBlockCalibration, CudaGraph, CudaGraphBuilder, CudaPort};
 pub use pdm_offset::CudaPdmOffsetGraph;
@@ -81,6 +83,17 @@ pub enum Error {
     PdmSystemFlatPlan(#[from] filtergraph_algorithms::PdmSystemFlatPlanError),
     #[error(transparent)]
     VdmShapeOffsetPlan(#[from] filtergraph_algorithms::VdmShapeOffsetPlanError),
+    #[error(transparent)]
+    PdmCommandPreparation(
+        #[from] DeclarationPreparationError<filtergraph_algorithms::PdmCommandF32PreparationError>,
+    ),
+    #[error(transparent)]
+    VectorConditioningPreparation(
+        #[from]
+        DeclarationPreparationError<filtergraph_algorithms::VectorConditioningPreparationError>,
+    ),
+    #[error(transparent)]
+    CommandConditioning(#[from] filtergraph_algorithms::PdmCommandError),
     #[error("missing CUDA library: {0}")]
     MissingLibrary(&'static str),
     #[error("incompatible CUDA driver or CUDA 13 library")]

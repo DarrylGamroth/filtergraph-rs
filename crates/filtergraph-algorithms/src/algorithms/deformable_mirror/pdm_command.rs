@@ -7,7 +7,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::{fmt, mem};
 
-use num_traits::{Float, NumCast};
+use num_traits::NumCast;
 
 use crate::schemas::{
     DEMANDED_PDM_COMMAND_V1, TIP_TILT_OPD_COEFFICIENTS_M_V1, pdm_command_schemas,
@@ -549,27 +549,33 @@ impl<T: MatrixElement + NumCast + 'static> PdmCommandPlan<T> {
     }
 }
 
-fn move_toward<T>(current: T, target: T, limit: T) -> T
-where
-    T: Float,
-{
-    if target > current {
-        let limited = current + limit;
-        if !limited.is_finite() || limited >= target {
-            target
-        } else {
-            limited
-        }
-    } else if target < current {
-        let limited = current - limit;
-        if !limited.is_finite() || limited <= target {
-            target
-        } else {
-            limited
-        }
-    } else {
-        current
+fn move_toward<T: MatrixElement>(current: T, target: T, limit: T) -> T {
+    if limit.is_zero() || current == target {
+        return current;
     }
+    let increasing = target > current;
+    let step = if increasing { limit } else { -limit };
+    let bound = current + step;
+    if (increasing && bound > target) || (!increasing && bound < target) {
+        return target;
+    }
+
+    // FastTwoSum recovers the rounding direction from the larger addend.
+    // If the rounded bound permits more than one tick's motion, select the
+    // adjacent representable value on the inside of the exact bound.
+    let (larger, smaller) = if current.abs() >= limit {
+        (current, step)
+    } else {
+        (step, current)
+    };
+    let recovered = bound - larger;
+    if increasing && recovered > smaller {
+        return bound.next_down();
+    }
+    if !increasing && recovered < smaller {
+        return bound.next_up();
+    }
+    if bound == target { target } else { bound }
 }
 
 /// Device-rate PDM slew state and constraint scratch.
@@ -717,6 +723,13 @@ impl From<PdmCommandWorkspaceError> for PdmCommandF32PreparationError {
 pub struct PdmCommandF32Workspace {
     algorithm: PdmCommandWorkspace<f32>,
     initial_current: Box<[f32]>,
+}
+
+impl PdmCommandF32Workspace {
+    /// Validated cold-start command restored on declaration reset.
+    pub fn initial_current(&self) -> &[f32] {
+        &self.initial_current
+    }
 }
 
 crate::filtergraph_algorithm! {

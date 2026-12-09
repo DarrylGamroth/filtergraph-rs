@@ -236,6 +236,46 @@ fn rejected_actuator_tick_preserves_slew_state_and_both_outputs() {
         },
     )
     .unwrap();
-    assert_eq!(demanded, [0.3, -0.3]);
-    assert_eq!(feedback, [0.7, -0.7]);
+    // The exact sum of these FP32 limits lies below 0.3_f32.
+    let bound = 0.3_f32.next_down();
+    assert_eq!(demanded, [bound, -bound]);
+    assert_eq!(feedback, [1.0 - bound, bound - 1.0]);
+}
+
+#[test]
+fn exact_slew_limit_applies_even_when_the_rounded_sum_reaches_the_target() {
+    fn check<T: filtergraph_algorithms::MatrixElement + std::fmt::Debug + 'static>(
+        one: T,
+        three_quarter_ulp: T,
+        next: T,
+    ) {
+        // No representable command lies between the initial command and its
+        // exact slew bound. Both directions must retain their initial value.
+        let plan = PdmCommandPlan::new(
+            Arc::from([-next; 2]),
+            Arc::from([next; 2]),
+            Some(Arc::from([three_quarter_ulp; 2])),
+        )
+        .unwrap();
+        let initial = [one, -one];
+        let mut ws = plan.workspace(&initial).unwrap();
+        let mut demanded = initial;
+        let mut feedback = initial;
+        plan.process(
+            PdmCommandOutput {
+                demanded: &mut demanded,
+                constraint_feedback: &mut feedback,
+            },
+            &mut ws,
+            PdmCommandInput {
+                requested: &[next, -next],
+            },
+        )
+        .unwrap();
+        assert_eq!(demanded, initial);
+        assert_eq!(ws.current(), initial);
+        assert_eq!(feedback, [next - one, one - next]);
+    }
+    check(1.0_f32, 0.75 * f32::EPSILON, 1.0_f32.next_up());
+    check(1.0_f64, 0.75 * f64::EPSILON, 1.0_f64.next_up());
 }

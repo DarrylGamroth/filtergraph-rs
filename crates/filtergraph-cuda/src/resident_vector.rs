@@ -2,7 +2,7 @@
 use std::{mem::ManuallyDrop, sync::Arc};
 
 use cuda_core::{DriverError, launch_kernel_on_stream};
-use filtergraph_algorithms::AlgorithmProcessResult;
+use filtergraph_algorithms::{AlgorithmProcessResult, PdmCommandPlan};
 
 use crate::{
     Error,
@@ -62,15 +62,28 @@ pub(crate) enum VectorOperation<'a> {
     SystemFlat(&'a [f32]),
     EngineeringOffset(&'a [f32]),
     SystemFlatWithEngineeringOffset(&'a [f32], &'a [f32]),
+    CommandConditioning(&'a PdmCommandPlan<f32>, &'a [f32]),
+}
+
+struct Slew {
+    limits: DeviceBuffer<f32>,
+    initial: DeviceBuffer<f32>,
+}
+
+struct CommandBuffers {
+    feedback: [DeviceBuffer<f32>; 2],
+    slew: Option<Slew>,
 }
 
 struct Prepared {
-    // Both graphs must be destroyed before the buffers referenced by their nodes.
+    // Destroy graph executables before buffers referenced by their nodes.
     graphs: [Graph; 2],
+    initial_graphs: Option<[Graph; 2]>,
     _function: Function,
     stream: Arc<Stream>,
     operands: Vec<DeviceBuffer<f32>>,
     outputs: [DeviceBuffer<f32>; 2],
+    command: Option<CommandBuffers>,
     _status: DeviceBuffer<u32>,
     host_status: PinnedHostBuffer<u32>,
     staging: PinnedHostBuffer<f32>,
@@ -79,6 +92,7 @@ struct Prepared {
 pub(crate) struct ResidentVector {
     prepared: ManuallyDrop<Prepared>,
     published: Option<usize>,
+    use_initial_current: bool,
     faulted: bool,
 }
 
@@ -93,6 +107,11 @@ impl ResidentVector {
         // Select the entry point and its complete ABI together before capture.
         use VectorOperation::*;
         let (kernel, scales, parameters): (_, _, &[&[f32]]) = match operation {
+            CommandConditioning(plan, _) => (
+                "command_conditioning_f32",
+                None,
+                &[plan.lower_limits(), plan.upper_limits()],
+            ),
             LinearCombination(scales) => ("vector_linear_combination_f32", Some(scales), &[]),
             Offset(offset) => ("vector_offset_f32", None, &[offset]),
             LinearCombinationWithOffset(scales, offset) => (
@@ -125,27 +144,58 @@ impl ResidentVector {
             DeviceBuffer::zeroed(&stream, extent)?,
             DeviceBuffer::zeroed(&stream, extent)?,
         ];
+        let command = if let CommandConditioning(plan, initial) = operation {
+            if initial.len() != extent {
+                return Err(Error::Invalid(
+                    "initial command extent differs from request",
+                ));
+            }
+            let slew = plan
+                .slew_limits()
+                .map(|limits| -> Result<_, Error> {
+                    Ok(Slew {
+                        limits: parameter_buffer(&stream, limits)?,
+                        initial: parameter_buffer(&stream, initial)?,
+                    })
+                })
+                .transpose()?;
+            Some(CommandBuffers {
+                feedback: [
+                    DeviceBuffer::zeroed(&stream, extent)?,
+                    DeviceBuffer::zeroed(&stream, extent)?,
+                ],
+                slew,
+            })
+        } else {
+            None
+        };
         let status = DeviceBuffer::<u32>::zeroed(&stream, 1)?;
         let mut host_status = pinned::<u32>(stream.context(), 1)?;
         let staging = pinned::<f32>(stream.context(), extent)?;
         stream.synchronize()?;
 
         let len = extent as u32;
-        let mut capture_output = |output: &DeviceBuffer<f32>| {
+        let mut capture_output = |slot: usize, previous: u64| {
+            let mut addresses: Vec<_> = operands.iter().map(DeviceBuffer::cu_deviceptr).collect();
+            if let Some(command) = &command {
+                addresses.extend([
+                    command.slew.as_ref().map_or(0, |s| s.limits.cu_deviceptr()),
+                    previous,
+                ]);
+            }
+            addresses.push(outputs[slot].cu_deviceptr());
+            if let Some(command) = &command {
+                addresses.push(command.feedback[slot].cu_deviceptr());
+            }
+            addresses.push(status.cu_deviceptr());
             capture(&stream, || {
-                let addresses: Vec<_> = operands
-                    .iter()
-                    .chain([output])
-                    .map(DeviceBuffer::cu_deviceptr)
-                    .chain([status.cu_deviceptr()])
-                    .collect();
                 let mut args: Vec<_> = addresses.iter().map(kernel_arg).collect();
                 args.push(kernel_arg(&len));
                 if let Some((a, b)) = &scales {
                     args.extend([kernel_arg(a), kernel_arg(b)]);
                 }
-                // Capture copies the launch arguments. Both graphs retain the same
-                // stream and status storage; each selects a different output slot.
+                // Capture copies the arguments. All executables retain the same
+                // stream and status word. Only the candidate slot may be written.
                 unsafe {
                     memset_d8_async(status.cu_deviceptr(), 0xff, size_of::<u32>(), &stream)?;
                     launch_kernel_on_stream(
@@ -161,23 +211,43 @@ impl ResidentVector {
                 Ok(())
             })
         };
-        let graphs = [capture_output(&outputs[0])?, capture_output(&outputs[1])?];
+        // Each candidate reads the last publication in the opposite slot. A reset
+        // instead selects the immutable initial state until the next successful frame.
+        let slew = command.as_ref().and_then(|c| c.slew.as_ref());
+        let graphs = [
+            capture_output(0, slew.map_or(0, |_| outputs[1].cu_deviceptr()))?,
+            capture_output(1, slew.map_or(0, |_| outputs[0].cu_deviceptr()))?,
+        ];
+        let initial_graphs = if let Some(slew) = slew {
+            let initial = slew.initial.cu_deviceptr();
+            Some([capture_output(0, initial)?, capture_output(1, initial)?])
+        } else {
+            None
+        };
         drop(lifecycle);
         let graph = Self {
             prepared: ManuallyDrop::new(Prepared {
                 graphs,
+                initial_graphs,
                 _function: function,
                 stream,
                 operands,
                 outputs,
+                command,
                 _status: status,
                 host_status,
                 staging,
             }),
             published: None,
+            use_initial_current: true,
             faulted: false,
         };
-        for executable in &graph.prepared.graphs {
+        for executable in graph
+            .prepared
+            .graphs
+            .iter()
+            .chain(graph.prepared.initial_graphs.iter().flatten())
+        {
             executable.upload()?;
         }
         graph.prepared.stream.synchronize()?;
@@ -241,7 +311,13 @@ impl ResidentVector {
     ) -> Result<AlgorithmProcessResult, Error> {
         self.ensure_healthy()?;
         let candidate = self.published.map_or(0, |slot| 1 - slot);
-        let launch = self.prepared.graphs[candidate].launch();
+        let prepared = &*self.prepared;
+        let graphs = if self.use_initial_current {
+            prepared.initial_graphs.as_ref().unwrap_or(&prepared.graphs)
+        } else {
+            &prepared.graphs
+        };
+        let launch = graphs[candidate].launch();
         self.finish(launch)?;
         let status = self.prepared.host_status[0];
         if status != u32::MAX {
@@ -252,16 +328,31 @@ impl ResidentVector {
             return Err(Error::Invalid("unexpected CUDA vector status"));
         }
         self.published = Some(candidate);
+        self.use_initial_current = false;
         Ok(AlgorithmProcessResult::complete())
     }
+    pub(crate) fn reset_current(&mut self) {
+        self.use_initial_current = true;
+    }
+
+    fn published_slot(&self) -> Result<usize, Error> {
+        self.ensure_healthy()?;
+        self.published
+            .ok_or(Error::Invalid("no vector has been published"))
+    }
+
     pub(crate) fn output_device_address(&self) -> Result<u64, Error> {
-        if self.faulted {
-            return Err(Error::Faulted);
-        }
-        let slot = self
-            .published
-            .ok_or(Error::Invalid("no vector has been published"))?;
-        Ok(self.prepared.outputs[slot].cu_deviceptr())
+        Ok(self.prepared.outputs[self.published_slot()?].cu_deviceptr())
+    }
+
+    pub(crate) fn feedback_device_address(&self) -> Result<u64, Error> {
+        let slot = self.published_slot()?;
+        let command = self
+            .prepared
+            .command
+            .as_ref()
+            .ok_or(Error::Invalid("vector has no constraint feedback"))?;
+        Ok(command.feedback[slot].cu_deviceptr())
     }
 
     /// Copy the last published vector to the host on request.
@@ -270,7 +361,23 @@ impl ResidentVector {
         output: &mut [f32],
         extent_error: Error,
     ) -> Result<(), Error> {
-        let address = self.output_device_address()?;
+        self.download(self.output_device_address()?, output, extent_error)
+    }
+
+    pub(crate) fn download_feedback(
+        &mut self,
+        output: &mut [f32],
+        extent_error: Error,
+    ) -> Result<(), Error> {
+        self.download(self.feedback_device_address()?, output, extent_error)
+    }
+
+    fn download(
+        &mut self,
+        address: u64,
+        output: &mut [f32],
+        extent_error: Error,
+    ) -> Result<(), Error> {
         let prepared = &mut *self.prepared;
         if output.len() != prepared.staging.len() {
             return Err(extent_error);

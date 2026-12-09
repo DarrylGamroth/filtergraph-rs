@@ -215,10 +215,26 @@ the projected offset is uploaded. Each replay applies it in one kernel.
 Both mirror APIs keep the request and result resident, read four status bytes
 per replay, and serve current-offset telemetry from the published host snapshot.
 
+Use `CudaCommandConditioning::pdm`, `::tip_tilt`, or `::vector` with the
+corresponding CPU declaration configuration to prepare range and optional
+per-tick slew limits. One kernel validates the request, applies the limits,
+and writes both the demanded command and requested-minus-demanded feedback.
+A successful replay reads four status bytes and publishes both device
+addresses. Its demanded buffer becomes the next tick's slew state. A rejected
+frame preserves both outputs and that state. Reset selects the prepared
+initial command for the next successful tick without copying it.
+
+At a slew boundary the demanded command rounds toward the previous command,
+so one tick cannot move farther than the configured limit. For example, from
+`1.0_f32`, a limit of three quarters of the gap to the next float holds the
+command at `1.0`. CPU parity for this rule assumes round-to-nearest and
+gradual underflow. With CPU flush-to-zero enabled, a subnormal step result
+can become zero and exceed the bound. The CUDA kernel retains subnormals.
+
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Seventeen have Rust CUDA execution paths with the scopes shown below.
+declarations. Twenty have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
@@ -230,8 +246,9 @@ declarations. Seventeen have Rust CUDA execution paths with the scopes shown bel
 | `CudaVectorGraph` | `vector-linear-combination-f32`, `vector-offset-f32` | Resident operands, standalone or fused execution, and conditional publication |
 | `CudaPdmOffsetGraph` | `pdm-system-flat-f32`, `pdm-engineering-offset-f32` | Physical actuator commands, standalone or fused in system-flat then engineering-offset order |
 | `CudaVdmShapeOffset` | `vdm-shape-offset-f32` | Resident independent VDM commands with a prepared physical shape offset |
+| `CudaCommandConditioning` | `pdm-command-f32`, `tip-tilt-command-f32`, `vector-conditioning-f32` | Range and optional slew conditioning with resident demanded command, feedback and history |
 
-The other 71 declarations still require CUDA implementations. The released FGN
+The other 68 declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
 
