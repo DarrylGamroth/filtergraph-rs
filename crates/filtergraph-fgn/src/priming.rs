@@ -5,7 +5,7 @@ use core::mem::size_of;
 use core::ptr;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
-use crate::{FgnProperties, InputBuffers, abi};
+use crate::{Bool8, FgnProperties, InputBuffers, abi};
 
 pub(crate) const PRIMED_ID: u32 = u32::MAX - 4;
 const PRIMED_NAME: &CStr = c"closed.primed";
@@ -16,6 +16,7 @@ const OPEN_ADOPTED: u8 = 2;
 pub(crate) struct Priming {
     input: usize,
     elements: usize,
+    validity: Option<(usize, usize)>,
     closed: u32,
     startup: AtomicU8,
     revision: AtomicU64,
@@ -25,6 +26,7 @@ impl Priming {
     pub(crate) fn new(
         input: usize,
         elements: usize,
+        validity: Option<(usize, usize)>,
         properties: &impl FgnProperties,
     ) -> Result<Self, i32> {
         let mut closed = None;
@@ -44,6 +46,7 @@ impl Priming {
         Ok(Self {
             input,
             elements,
+            validity,
             closed: closed.ok_or(abi::EINVAL)?,
             startup: AtomicU8::new(INITIAL),
             revision: AtomicU64::new(0),
@@ -105,21 +108,41 @@ impl Priming {
 
     pub(crate) fn observe(&self, inputs: &InputBuffers<'_>, properties: &impl FgnProperties) {
         let usable = self.open(properties)
-            && inputs.sample_metadata(self.input).is_ok_and(|sample| {
-                sample.is_some_and(|sample| {
-                    !sample.is_corrupted()
-                        && sample
-                            .acquisition_identity()
-                            .is_some_and(|id| id.sequence() > 0)
-                        && sample
-                            .exposure_duration_nanoseconds()
-                            .is_some_and(|duration| duration > 0)
-                })
-            })
+            && self.usable_acquisition(inputs)
             && inputs
                 .f32(self.input, self.elements)
                 .is_ok_and(|residual| residual.iter().all(|value| value.is_finite()));
         self.set(usable);
+    }
+
+    fn usable_acquisition(&self, inputs: &InputBuffers<'_>) -> bool {
+        let Ok(Some(sample)) = inputs.sample_metadata(self.input) else {
+            return false;
+        };
+        let Some(identity) = sample.acquisition_identity() else {
+            return false;
+        };
+        if sample.is_corrupted()
+            || identity.sequence() == 0
+            || sample
+                .exposure_duration_nanoseconds()
+                .is_none_or(|duration| duration == 0)
+        {
+            return false;
+        }
+        let Some((input, elements)) = self.validity else {
+            return true;
+        };
+        inputs
+            .sample_metadata(input)
+            .ok()
+            .flatten()
+            .is_some_and(|validity| {
+                !validity.is_corrupted() && validity.acquisition_identity() == Some(identity)
+            })
+            && inputs
+                .slice::<Bool8>(input, elements)
+                .is_ok_and(|values| values.iter().all(|value| value.get() == Some(true)))
     }
 
     fn open(&self, properties: &impl FgnProperties) -> bool {
@@ -161,8 +184,7 @@ pub(crate) fn primed_info() -> abi::PropertyInfo {
         flags: abi::PROPERTY_READONLY,
         reserved: 0,
         name: PRIMED_NAME.as_ptr(),
-        description: c"A usable acquisition residual was processed while the controller was open"
-            .as_ptr(),
+        description: c"A usable acquisition was processed while the controller was open".as_ptr(),
         unit: c"1".as_ptr(),
         default_value: bool_value(false),
         minimum: abi::Value::NONE,

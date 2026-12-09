@@ -7,10 +7,10 @@ use filtergraph_algorithms::schemas::{
     CONTROLLER_STATE_V1, HIDDEN_TO_SHAPE_PROJECTION_V1, SHAPE_TO_HIDDEN_PROJECTION_V1,
 };
 use filtergraph_algorithms::{
-    AlgorithmDeclaration, AlgorithmInput, AlgorithmPlan, ArrayLayout, ClosedLoopCorrectionF32,
-    ClosedLoopCorrectionF32Configuration, ClosedLoopCorrectionInput, ClosedLoopCorrectionPlan,
-    ClosedLoopCorrectionPlanError, ConfigurationUpdate, DeclarationParameterError, ElementType,
-    PortDirection, PortRole, PropertyPolicy,
+    AlgorithmDeclaration, AlgorithmInput, AlgorithmPlan, ArrayLayout, ClosedLoopCorrectionError,
+    ClosedLoopCorrectionF32, ClosedLoopCorrectionF32Configuration, ClosedLoopCorrectionInput,
+    ClosedLoopCorrectionPlan, ClosedLoopCorrectionPlanError, ConfigurationUpdate,
+    DeclarationParameterError, ElementType, PortDirection, PortRole, PropertyPolicy,
 };
 
 #[test]
@@ -250,4 +250,132 @@ fn declaration_rejects_zero_and_overflowing_graph_dimensions() {
         })
         .is_err()
     );
+}
+
+#[test]
+fn rejected_controller_calibration_reports_the_invalid_setting() {
+    use ClosedLoopCorrectionPlanError as Error;
+
+    for (state_length, anti_windup_gain, expected, diagnostic) in [
+        (
+            0,
+            0.0,
+            Error::EmptyState,
+            "correction state must be nonempty",
+        ),
+        (
+            1,
+            f32::INFINITY,
+            Error::InvalidAntiWindupGain,
+            "anti-windup gain must be finite",
+        ),
+    ] {
+        let error = ClosedLoopCorrectionPlan::new(1.0_f32, 1.0, anti_windup_gain, state_length)
+            .unwrap_err();
+        assert_eq!(error, expected);
+        assert_eq!(error.to_string(), diagnostic);
+    }
+
+    for (gain, pole, hidden_gain, projection, expected, diagnostic) in [
+        (
+            f32::NAN,
+            1.0,
+            0.0,
+            1.0,
+            Error::InvalidIntegrator,
+            "integrator gain or pole is invalid",
+        ),
+        (
+            1.0,
+            1.01,
+            0.0,
+            1.0,
+            Error::InvalidIntegrator,
+            "integrator gain or pole is invalid",
+        ),
+        (
+            1.0,
+            1.0,
+            f32::INFINITY,
+            1.0,
+            Error::InvalidHiddenModeGain,
+            "hidden-mode removal gain must be finite",
+        ),
+        (
+            1.0,
+            1.0,
+            0.0,
+            f32::NAN,
+            Error::NonFiniteHiddenModeProjection,
+            "hidden-mode projection must be finite",
+        ),
+    ] {
+        let result = ClosedLoopCorrectionPlan::with_hidden_modes(
+            gain,
+            pole,
+            0.0,
+            1,
+            1,
+            hidden_gain,
+            Arc::from([projection]),
+            Arc::from([1.0]),
+        );
+        let error = result.unwrap_err();
+        assert_eq!(error, expected);
+        assert_eq!(error.to_string(), diagnostic);
+    }
+}
+
+#[test]
+fn rejected_hold_does_not_establish_previous_feedback() {
+    let plan = ClosedLoopCorrectionPlan::new(0.5_f32, 1.0, 1.0, 2).unwrap();
+    let mut workspace = plan.workspace();
+    let mut correction = [3.0; 2];
+    let mut state = [4.0; 1];
+    assert_eq!(
+        workspace.hold(&mut correction, &mut state),
+        Err(ClosedLoopCorrectionError::OutputExtent)
+    );
+    assert_eq!(workspace.last_output(), None);
+    assert_eq!(correction, [3.0; 2]);
+    assert_eq!(state, [4.0]);
+    assert_eq!(workspace.state(), [0.0; 2]);
+}
+
+#[test]
+fn mismatched_workspace_and_overflow_preserve_correction_history() {
+    let plan = ClosedLoopCorrectionPlan::new(2.0_f32, 1.0, 1.0, 2).unwrap();
+    let other = ClosedLoopCorrectionPlan::new(2.0_f32, 1.0, 1.0, 1).unwrap();
+    let mut workspace = plan.workspace();
+    let mut incompatible = other.workspace();
+    let mut output = [3.0; 2];
+    for (workspace, x, expected, diagnostic) in [
+        (
+            &mut incompatible,
+            [1.0, 1.0],
+            ClosedLoopCorrectionError::WorkspaceExtent,
+            "closed-loop correction workspace extent is invalid",
+        ),
+        (
+            &mut workspace,
+            [f32::MAX, 1.0],
+            ClosedLoopCorrectionError::NonFiniteOutput,
+            "closed-loop correction produced a non-finite value",
+        ),
+    ] {
+        let error = plan
+            .process(
+                &mut output,
+                workspace,
+                ClosedLoopCorrectionInput {
+                    x: &x,
+                    constraint_feedback: None,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(error, expected);
+        assert_eq!(error.to_string(), diagnostic);
+        assert_eq!(workspace.last_output(), None);
+        assert_eq!(output, [3.0; 2]);
+    }
 }

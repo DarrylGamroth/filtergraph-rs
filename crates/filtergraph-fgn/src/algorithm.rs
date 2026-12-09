@@ -1914,12 +1914,13 @@ where
                     .filter(|(port, format)| {
                         port.direction() == PortDirection::Input
                             && port.role() == PortRole::Data
-                            && format.schema()
-                                != filtergraph_algorithms::schemas::CONTROLLER_CONSTRAINT_FEEDBACK_V1
+                            && !(port.name() == "constraint-feedback"
+                                && format.element_type() == ElementType::F32
+                                && format.schema()
+                                    == filtergraph_algorithms::schemas::CONTROLLER_CONSTRAINT_FEEDBACK_V1)
                     });
                 let (port, format) = measurement_inputs.next().ok_or(abi::EINVAL)?;
                 if port.name() != name
-                    || measurement_inputs.next().is_some()
                     || format.element_type() != ElementType::F32
                     || format.schema()
                         != filtergraph_algorithms::schemas::CONTROLLER_RESIDUAL_ERROR_V1
@@ -1929,9 +1930,28 @@ where
                 {
                     return Err(abi::EINVAL);
                 }
+                let validity = match measurement_inputs.next() {
+                    None => None,
+                    Some((port, format))
+                        if D::NAME == "validity-gated-closed-loop-integrator-f32"
+                            && port.name() == "measurement-validity"
+                            && format.element_type() == ElementType::Bool8
+                            && format.schema()
+                                != filtergraph_algorithms::schemas::CONTROLLER_CONSTRAINT_FEEDBACK_V1
+                            && port.optional_sample_metadata().contains(&"acquisition_identity")
+                            && measurement_inputs.next().is_none() =>
+                    {
+                        Some((
+                            input_index::<D>(port.name()).ok_or(abi::EINVAL)?,
+                            format.elements(),
+                        ))
+                    }
+                    Some(_) => return Err(abi::EINVAL),
+                };
                 Priming::new(
                     input_index::<D>(&name).ok_or(abi::EINVAL)?,
                     format.elements(),
+                    validity,
                     &plans,
                 )
             })

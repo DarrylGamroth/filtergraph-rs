@@ -48,7 +48,7 @@ jobs:
           python3 scripts/check_julia_catalog.py "$julia_repo" --project "$project"
 
   coverage:
-    name: Tests and Rust coverage
+    name: Tests and CPU coverage
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
@@ -136,28 +136,37 @@ jobs:
             --fgn-source "$RUNNER_TEMP/pipewireao" --fgn-build "$RUNNER_TEMP/pipewireao/build"
           python3 -m unittest discover -s scripts -p 'test_fgn_software_version.py'
           python3 -m unittest discover -s scripts -p 'test_install_fgn_bundle.py'
-          cargo llvm-cov report --lcov --output-path target/lcov.info \
-            --ignore-filename-regex '(^|/)(tests|examples|benches)/'
+          cargo llvm-cov report --lcov --output-path target/cpu.lcov \
+            --ignore-filename-regex '(^|/)(tests|examples|benches|filtergraph-cuda)/'
 
-      - name: Summarize line coverage
+      - name: Require CPU line coverage above 90%
         run: |
-          awk -F: '
-            $1 == "LF" { found += $2 }
-            $1 == "LH" { hit += $2 }
+          awk -F '[:,]' '
+            $1 == "SF" { source = substr($0, 4) }
+            $1 == "DA" {
+              line = source SUBSEP $2
+              covered[line] = covered[line] || ($3 > 0)
+            }
             END {
+              for (line in covered) {
+                found++
+                hit += covered[line]
+              }
               if (!found) {
-                print "Empty Rust coverage report"
+                print "Empty CPU coverage report"
                 exit 1
               }
-              printf "Rust line coverage: %.2f%% (%d/%d). Target: >90%%.\n", 100 * hit / found, hit, found
+              printf "CPU line coverage: %.3f%% (%d/%d). Target: 90.01%%.\n", 100 * hit / found, hit, found
+              if (10000 * hit < 9001 * found)
+                exit 1
             }
-          ' target/lcov.info | tee -a "$GITHUB_STEP_SUMMARY"
+          ' target/cpu.lcov | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Save the coverage report
+      - name: Save the CPU coverage report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: rust-coverage
-          path: target/lcov.info
+          name: rust-cpu-coverage
+          path: target/cpu.lcov
           if-no-files-found: error
 
       - name: Upload coverage to Codecov
@@ -167,5 +176,6 @@ jobs:
           use_oidc: true
           disable_file_fixes: true
           disable_search: true
-          files: target/lcov.info
+          flags: cpu
+          files: target/cpu.lcov
           fail_ci_if_error: true

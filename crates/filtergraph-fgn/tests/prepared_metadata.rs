@@ -6,7 +6,9 @@ use filtergraph_algorithms::{
     ClosedLoopIntegratorF32, LeakyIntegratorF32, PreparedAlgorithm, SccPixelResidualF32,
     ValidityGatedClosedLoopIntegratorF32,
 };
-use filtergraph_fgn::{AlgorithmDescriptor, abi};
+use filtergraph_fgn::{
+    AlgorithmDescriptor, Bool8, DeclaredPlugin, ExposureMatchF32, abi, descriptor,
+};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const STRICT: &CStr =
@@ -534,6 +536,7 @@ fn a_rejected_native_residual_withdraws_previous_priming() {
           \"input_schema\":\"pipewireao/controller-residual-error-f32/1\",\
           \"output_schema\":\"pipewireao/controller-command-f32/1\"}",
         false,
+        false,
     );
 }
 
@@ -552,23 +555,37 @@ fn a_feedback_controller_primes_only_from_its_residual() {
         descriptor,
         c"{\"state_length\":2,\"prime_on_input\":\"residual-error\"}",
         true,
+        false,
     );
 }
 
 #[test]
-fn a_validity_gated_controller_rejects_residual_only_priming() {
+fn a_validity_gated_controller_needs_validity_from_the_same_acquisition() {
     let owned = AlgorithmDescriptor::new::<ValidityGatedClosedLoopIntegratorF32>().unwrap();
     assert!(matches!(
         Instance::new(
             owned.as_abi(),
-            c"{\"state_length\":2,\"validity_length\":1,\"validity_schema\":\"test.validity/1\",\
+            c"{\"state_length\":2,\"validity_length\":1,\
+              \"validity_schema\":\"pipewireao/controller-constraint-feedback-f32/1\",\
               \"prime_on_input\":\"residual-error\"}",
         ),
         Err(rc) if rc == -abi::EINVAL
     ));
+    verify_residual_priming(
+        owned.as_abi(),
+        c"{\"state_length\":2,\"validity_length\":1,\"validity_schema\":\"test.validity/1\",\
+          \"prime_on_input\":\"residual-error\"}",
+        true,
+        true,
+    );
 }
 
-fn verify_residual_priming(descriptor: &abi::Descriptor, config: &CStr, has_feedback: bool) {
+fn verify_residual_priming(
+    descriptor: &abi::Descriptor,
+    config: &CStr,
+    has_feedback: bool,
+    has_validity: bool,
+) {
     let instance = Instance::new(descriptor, config).unwrap();
     let property_id = |name: &CStr| {
         for index in 0.. {
@@ -613,17 +630,50 @@ fn verify_residual_priming(descriptor: &abi::Descriptor, config: &CStr, has_feed
             value: abi::ValueBody { boolean: 0 },
         },
     };
+    let closed = abi::Property {
+        value: abi::Value {
+            value: abi::ValueBody { boolean: 1 },
+            ..open.value
+        },
+        ..open
+    };
     let mut prepared = core::ptr::null_mut();
-    // SAFETY: the complete assignment lives through preparation and the token is committed once.
+    // SAFETY: assignments and the result slot are live. Each prepared token is consumed once.
     unsafe {
+        let prepare = descriptor.prepare_props.unwrap();
+        let unknown_type = abi::Property {
+            id: property_id(c"gain"),
+            value: abi::Value::NONE,
+            ..open
+        };
         assert_eq!(
-            descriptor.prepare_props.unwrap()(instance.data, &open, 1, &mut prepared),
-            0
+            prepare(instance.data, &open, 1, core::ptr::null_mut()),
+            -abi::EINVAL
         );
+        assert_eq!(
+            prepare(instance.data, core::ptr::null(), 1, &mut prepared),
+            -abi::EINVAL
+        );
+        assert_eq!(
+            prepare(instance.data, &unknown_type, 1, &mut prepared),
+            -abi::EINVAL
+        );
+        assert!(prepared.is_null());
+        assert_eq!(
+            prepare(instance.data, &closed, 1, &mut prepared),
+            -abi::EINVAL
+        );
+        assert!(prepared.is_null());
+        assert_eq!(prepare(instance.data, &open, 1, &mut prepared), 0);
+        descriptor.discard_props.unwrap()(instance.data, prepared);
+        assert_eq!(descriptor.activate.unwrap()(instance.data), -abi::EINVAL);
+        assert_eq!(prepare(instance.data, &open, 1, &mut prepared), 0);
         descriptor.commit_props.unwrap()(instance.data, prepared);
         assert_eq!(descriptor.activate.unwrap()(instance.data), 0);
     }
-    let formats = if has_feedback {
+    let formats = if has_validity {
+        instance.formats::<5>().to_vec()
+    } else if has_feedback {
         instance.formats::<4>().to_vec()
     } else {
         instance.formats::<2>().to_vec()
@@ -633,15 +683,18 @@ fn verify_residual_priming(descriptor: &abi::Descriptor, config: &CStr, has_feed
     feedback.acquisition(1, 1, 2);
     let mut command = Packet::new(vec![0.0f32, 0.0], ALL);
     let mut state = Packet::new(vec![0.0f32, 0.0], ALL);
-    let mut process = |residual: &mut Packet<f32>| {
+    let mut validity = Packet::new(vec![Bool8::new(true)], ALL);
+    let mut process = |residual: &mut Packet<f32>, validity: &mut Packet<Bool8>| {
         let mut inputs = vec![residual.abi(formats[0])];
-        let mut outputs = Vec::new();
         if has_feedback {
             inputs.push(feedback.abi(formats[1]));
-            outputs.push(command.abi(formats[2]));
-            outputs.push(state.abi(formats[3]));
-        } else {
-            outputs.push(command.abi(formats[1]));
+        }
+        if has_validity {
+            inputs.push(validity.abi(formats[2]));
+        }
+        let mut outputs = vec![command.abi(formats[inputs.len()])];
+        if has_feedback {
+            outputs.push(state.abi(formats[inputs.len() + 1]));
         }
         // SAFETY: each packet owns distinct, live ABI records for this synchronous call.
         unsafe {
@@ -656,15 +709,146 @@ fn verify_residual_priming(descriptor: &abi::Descriptor, config: &CStr, has_feed
     };
     if has_feedback {
         let mut unmarked = Packet::new(vec![3.0f32, -2.0], &[]);
-        assert_eq!(process(&mut unmarked), 0);
+        assert_eq!(process(&mut unmarked, &mut validity), 0);
         assert!(!read_primed());
     }
-    residual.acquisition(1, 1, 2);
-    assert_eq!(process(&mut residual), 0);
+    residual.acquisition(2, 1, 2);
+    if has_validity {
+        validity.acquisition(1, 1, 1);
+        assert_eq!(process(&mut residual, &mut validity), 0);
+        assert!(!read_primed());
+        validity.acquisition(2, 1, 2);
+        validity.payload[0] = Bool8::new(false);
+        assert_eq!(process(&mut residual, &mut validity), 0);
+        assert!(!read_primed());
+        validity.payload[0] = Bool8::new(true);
+    }
+    assert_eq!(process(&mut residual, &mut validity), 0);
     assert!(read_primed());
+    if has_validity {
+        residual.acquisition(3, 2, 2);
+        assert_eq!(process(&mut residual, &mut validity), 0);
+        assert!(!read_primed());
+        validity.acquisition(3, 2, 2);
+        assert_eq!(process(&mut residual, &mut validity), 0);
+        assert!(read_primed());
+    }
+    let sequence = residual.identity.sequence;
+    for invalid in [0, 1, 2] {
+        residual.acquisition(sequence, 3, 2);
+        match invalid {
+            0 => *residual.identity = abi::SpaMetaAcquisitionIdentity::default(),
+            1 => *residual.exposure = abi::SpaMetaExposureTiming::default(),
+            _ => residual.identity.sequence = 0,
+        }
+        assert_eq!(process(&mut residual, &mut validity), 0);
+        assert!(!read_primed());
+        residual.acquisition(sequence, 4, 2);
+        assert_eq!(process(&mut residual, &mut validity), 0);
+        assert!(read_primed());
+    }
     residual.identity.flags = u32::MAX;
-    assert_eq!(process(&mut residual), -abi::EINVAL);
+    assert_eq!(process(&mut residual, &mut validity), -abi::EINVAL);
     assert!(!read_primed());
+}
+
+#[test]
+fn exposure_match_rejects_invalid_layout_and_unbounded_windows_before_activation() {
+    let descriptor = descriptor::<DeclaredPlugin<ExposureMatchF32>>();
+    let config = serde_json::json!({
+        "residual_extent": 1, "residual_schema": "test/residual/1",
+        "command_extent": 1, "command_schema": "test/command/1",
+        "validity_extent": 1, "validity_schema": "test/validity/1",
+        "match": "acquisition", "buffer_depth": 2
+    });
+    for (key, value, expected) in [
+        ("residual_extent", serde_json::json!(0), -abi::EINVAL),
+        ("command_extent", serde_json::json!(0), -abi::EINVAL),
+        ("validity_extent", serde_json::json!(0), -abi::EINVAL),
+        ("match", serde_json::json!("closest"), -abi::EINVAL),
+        ("match", serde_json::json!("sequence"), -abi::EINVAL),
+        ("buffer_depth", serde_json::json!(usize::MAX), -abi::ENOMEM),
+    ] {
+        let mut invalid = config.clone();
+        invalid[key] = value;
+        let native = std::ffi::CString::new(invalid.to_string()).unwrap();
+        assert_eq!(
+            Instance::new(&descriptor, &native).err(),
+            Some(expected),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn exposure_match_retries_completion_after_an_output_rejects_the_sample() {
+    let descriptor = descriptor::<DeclaredPlugin<ExposureMatchF32>>();
+    let config = c"{\"residual_extent\":1,\"residual_schema\":\"test/residual/1\",\
+                   \"command_extent\":1,\"command_schema\":\"test/command/1\",\
+                   \"validity_extent\":1,\"validity_schema\":\"test/validity/1\",\
+                   \"match\":\"acquisition\",\"buffer_depth\":2}";
+    let instance = Instance::new(&descriptor, config).unwrap();
+    let formats = instance.formats::<6>();
+    let mut residual = Packet::new(vec![2.0f32], ALL);
+    let mut command = Packet::new(vec![3.0f32], ALL);
+    let mut validity = Packet::new(vec![Bool8::new(true)], ALL);
+    let mut matched_residual = Packet::new(vec![0.0f32], ALL);
+    let mut matched_command = Packet::new(vec![0.0f32], ALL);
+    let mut matched_validity = Packet::new(vec![Bool8::new(false)], ALL);
+    let mut publish = |inputs: [Option<abi::Buffer>; 3], with_header: bool| {
+        let inputs = core::array::from_fn::<_, 3, _>(|i| {
+            inputs[i].unwrap_or(abi::Buffer {
+                buffer: core::ptr::null_mut(),
+                format: formats[i],
+            })
+        });
+        matched_validity.buffer.n_metas = if with_header {
+            matched_validity._metas.len() as u32
+        } else {
+            0
+        };
+        let mut outputs = [
+            matched_residual.abi(formats[3]),
+            matched_command.abi(formats[4]),
+            matched_validity.abi(formats[5]),
+        ];
+        // SAFETY: the owned input and output packets outlive the synchronous callback.
+        unsafe {
+            descriptor.process.unwrap()(instance.data, inputs.as_ptr(), 3, outputs.as_mut_ptr(), 3)
+        }
+    };
+    residual.acquisition(7, 101, 2);
+    command.acquisition(7, 102, 2);
+    validity.acquisition(6, 103, 2);
+    assert_eq!(
+        publish(
+            [
+                Some(residual.abi(formats[0])),
+                Some(command.abi(formats[1])),
+                None
+            ],
+            true
+        ),
+        0
+    );
+    assert_eq!(
+        publish([None, None, Some(validity.abi(formats[2]))], true),
+        0
+    );
+    validity.acquisition(7, 104, 2);
+    assert_eq!(
+        publish([None, None, Some(validity.abi(formats[2]))], false),
+        -abi::ENOENT
+    );
+    assert_eq!(
+        publish([None, None, Some(validity.abi(formats[2]))], true),
+        0
+    );
+    assert_eq!(matched_residual.payload[0], 2.0);
+    assert_eq!(matched_command.payload[0], 3.0);
+    assert_eq!(matched_validity.payload[0].get(), Some(true));
+    assert_eq!(matched_validity.identity.sequence, 7);
+    assert_eq!(matched_validity.header.seq, 104);
 }
 
 #[test]

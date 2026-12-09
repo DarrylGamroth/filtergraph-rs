@@ -5,4 +5,12 @@ coverage:
       default:
         target: 90.01%
         threshold: 0%
+        flags: [cpu]
     patch: off
+flags:
+  cpu:
+    carryforward: false
+  cuda:
+    carryforward: false
+    paths:
+      - crates/filtergraph-cuda/
