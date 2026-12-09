@@ -7,17 +7,22 @@ mod driver;
 mod frame_assembler;
 mod gpu;
 mod graph;
+mod pdm_offset;
 mod pyramid;
 mod replay;
+mod resident_vector;
 mod signed_calibration;
+mod vdm_shape_offset;
 mod vector;
 
 pub use frame_assembler::{CudaCalibratedFrameAssembler, CudaDetectorFrameAssembler};
 pub use graph::{CudaBlockCalibration, CudaGraph, CudaGraphBuilder, CudaPort};
+pub use pdm_offset::CudaPdmOffsetGraph;
 pub use replay::PyramidPupilReconstruction;
 #[cfg(feature = "device-buffers")]
 pub use replay::device::DevicePyramidPupilReconstruction;
 pub use signed_calibration::CudaPixelCalibrationF32;
+pub use vdm_shape_offset::CudaVdmShapeOffset;
 pub use vector::CudaVectorGraph;
 
 use filtergraph_algorithms::{
@@ -66,6 +71,16 @@ pub enum Error {
     DetectorFrameAssembler(#[from] DetectorFrameAssemblerProcessError),
     #[error(transparent)]
     Vector(#[from] filtergraph_algorithms::VectorLinearCombinationError),
+    #[error(transparent)]
+    PdmEngineeringOffset(#[from] filtergraph_algorithms::PdmEngineeringOffsetError),
+    #[error(transparent)]
+    PdmEngineeringOffsetPlan(#[from] filtergraph_algorithms::PdmEngineeringOffsetPlanError),
+    #[error(transparent)]
+    PdmSystemFlat(#[from] filtergraph_algorithms::PdmSystemFlatError),
+    #[error(transparent)]
+    PdmSystemFlatPlan(#[from] filtergraph_algorithms::PdmSystemFlatPlanError),
+    #[error(transparent)]
+    VdmShapeOffsetPlan(#[from] filtergraph_algorithms::VdmShapeOffsetPlanError),
     #[error("missing CUDA library: {0}")]
     MissingLibrary(&'static str),
     #[error("incompatible CUDA driver or CUDA 13 library")]

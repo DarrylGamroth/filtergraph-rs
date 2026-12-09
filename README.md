@@ -202,10 +202,23 @@ successful frame. Use the same device primary context, finish input writes
 before replay, and finish output reads before the next replay or destruction.
 The caller supplies the scientific schema and metadata association.
 
+For a physical mirror command, `CudaPdmOffsetGraph::system_flat_with_engineering_offset`
+applies both corrections in one kernel. Bind both plans to the same physical
+actuator order and command units. The system-flat addition rounds to FP32
+before the engineering offset is applied. A zero engineering offset preserves
+the sign of that intermediate command. The intermediate stays in a register.
+A successful replay publishes the final command and its engineering offset.
+
+For `CudaVdmShapeOffset`, the host plan projects the physical shape into
+independent VDM coordinates at preparation and on calibration changes. Only
+the projected offset is uploaded. Each replay applies it in one kernel.
+Both mirror APIs keep the request and result resident, read four status bytes
+per replay, and serve current-offset telemetry from the published host snapshot.
+
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Fourteen have Rust CUDA execution paths with the scopes shown below.
+declarations. Seventeen have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
@@ -215,8 +228,10 @@ declarations. Fourteen have Rust CUDA execution paths with the scopes shown belo
 | `CudaPixelCalibrationF32` | `pixel-calibration-f32` | Complete signed FP32 images with failure-atomic host publication |
 | `CudaDetectorFrameAssembler` and `CudaCalibratedFrameAssembler` | `detector-frame-assembler-f32` | Ordered readout blocks assembled into a complete detector frame |
 | `CudaVectorGraph` | `vector-linear-combination-f32`, `vector-offset-f32` | Resident operands, standalone or fused execution, and conditional publication |
+| `CudaPdmOffsetGraph` | `pdm-system-flat-f32`, `pdm-engineering-offset-f32` | Physical actuator commands, standalone or fused in system-flat then engineering-offset order |
+| `CudaVdmShapeOffset` | `vdm-shape-offset-f32` | Resident independent VDM commands with a prepared physical shape offset |
 
-The other 74 declarations still require CUDA implementations. The released FGN
+The other 71 declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
 
