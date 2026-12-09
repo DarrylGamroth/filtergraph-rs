@@ -1,6 +1,6 @@
 use crate::{
     Error, Gpu,
-    driver::{DeviceBuffer, Function, kernel_arg, parameter_buffer},
+    driver::{DeviceBuffer, Function, kernel_arg, kernel_slice, parameter_buffer},
 };
 use cuda_core::launch_kernel_on_stream;
 use filtergraph_algorithms::{PYRAMID_PUPIL_COUNT, PyramidPixelImagePlan};
@@ -28,6 +28,8 @@ fn pupil_indices(plan: &PyramidPixelImagePlan<f32>) -> (Vec<u32>, Vec<u32>) {
 
 pub(crate) struct Pyramid {
     normalize: Function,
+    #[cfg(feature = "device-buffers")]
+    normalize_device: Function,
     image_len: usize,
     mean_scale: f32,
     full: DeviceBuffer<u32>,
@@ -43,6 +45,10 @@ impl Pyramid {
         let (full, selected) = pupil_indices(plan);
         let pyramid = Self {
             normalize: gpu.module.load_function("normalize_pyramid_pupils")?,
+            #[cfg(feature = "device-buffers")]
+            normalize_device: gpu
+                .module
+                .load_function("normalize_device_pyramid_pupils")?,
             image_len,
             mean_scale: plan.normalization().mean_pupil_intensity_scale(),
             full: parameter_buffer(&gpu.stream, &full)?,
@@ -66,7 +72,7 @@ impl Pyramid {
                 "pupil kernel input or status extent differs from preparation",
             ));
         }
-        self.enqueue_image(gpu, image, 0, status)
+        self.enqueue_image(gpu, &self.normalize, image, false, status)
     }
 
     #[cfg(feature = "device-buffers")]
@@ -76,40 +82,55 @@ impl Pyramid {
         ports: &DeviceBuffer<u64>,
         status: &mut DeviceBuffer<i32>,
     ) -> Result<(), Error> {
-        self.enqueue_image(gpu, ports, 1, status)
+        self.enqueue_image(gpu, &self.normalize_device, ports, true, status)
     }
 
     fn enqueue_image<T: Copy>(
-        &mut self,
+        &self,
         gpu: &Gpu,
-        image: &DeviceBuffer<T>,
-        indirect: i32,
+        function: &Function,
+        input: &DeviceBuffer<T>,
+        indirect: bool,
         status: &mut DeviceBuffer<i32>,
     ) -> Result<(), Error> {
-        let full_len = self.full.len() as u32;
-        let selected_len = self.selected.len() as u32;
-        // The indices are within the validated image extent. Each output matches the
-        // kernel's indexing, and the buffers belong to the same retained stream.
+        let input = kernel_slice::<T>(input.cu_deviceptr(), input.len() as u64);
+        let full = kernel_slice::<u32>(self.full.cu_deviceptr(), self.full.len() as u64);
+        let selected =
+            kernel_slice::<u32>(self.selected.cu_deviceptr(), self.selected.len() as u64);
+        let gain = kernel_slice::<f32>(self.previous_gain.cu_deviceptr(), 1);
+        let pixels = kernel_slice::<f32>(self.pixels.cu_deviceptr(), self.pixels.len() as u64);
+        let mean = kernel_slice::<f32>(self.mean.cu_deviceptr(), 1);
+        let status = kernel_slice::<i32>(status.cu_deviceptr(), 1);
+        // Only the indirect kernel needs the separately prepared image extent.
+        let image_len = self.image_len as u64;
+        let mut arguments = [
+            kernel_arg(&image_len),
+            kernel_arg(&input[0]),
+            kernel_arg(&input[1]),
+            kernel_arg(&full[0]),
+            kernel_arg(&full[1]),
+            kernel_arg(&selected[0]),
+            kernel_arg(&selected[1]),
+            kernel_arg(&self.mean_scale),
+            kernel_arg(&gain[0]),
+            kernel_arg(&gain[1]),
+            kernel_arg(&pixels[0]),
+            kernel_arg(&pixels[1]),
+            kernel_arg(&mean[0]),
+            kernel_arg(&mean[1]),
+            kernel_arg(&status[0]),
+            kernel_arg(&status[1]),
+        ];
+        // One block preserves the reduction and strided output ownership.
+        // Each ABI slice covers retained storage in the capture stream's context.
         unsafe {
             launch_kernel_on_stream(
-                &self.normalize,
+                function,
                 (1, 1, 1),
                 (THREADS, 1, 1),
                 0,
                 &gpu.stream,
-                &mut [
-                    kernel_arg(&image.cu_deviceptr()),
-                    kernel_arg(&indirect),
-                    kernel_arg(&self.full.cu_deviceptr()),
-                    kernel_arg(&full_len),
-                    kernel_arg(&self.selected.cu_deviceptr()),
-                    kernel_arg(&selected_len),
-                    kernel_arg(&self.mean_scale),
-                    kernel_arg(&self.previous_gain.cu_deviceptr()),
-                    kernel_arg(&self.pixels.cu_deviceptr()),
-                    kernel_arg(&self.mean.cu_deviceptr()),
-                    kernel_arg(&status.cu_deviceptr()),
-                ],
+                &mut arguments[usize::from(!indirect)..],
             )?;
         }
         Ok(())

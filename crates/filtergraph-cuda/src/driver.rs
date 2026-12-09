@@ -164,6 +164,7 @@ pub(crate) fn parameter_buffer<T: DeviceCopy>(
     Ok(dst)
 }
 
+/// # Safety
 /// `src` and `dst` must cover `len` elements and remain alive until completion.
 /// The pinned host source must stay unchanged, and the device destination is exclusively
 /// available to the copy while it executes.
@@ -178,6 +179,7 @@ pub(crate) unsafe fn memcpy_htod_async<T>(
     unsafe { cuda::cuMemcpyHtoDAsync_v2(dst, src.cast(), bytes, stream.cu_stream()) }.result()
 }
 
+/// # Safety
 /// `dst` and `src` must cover `len` elements and remain alive until completion.
 /// The device source must stay unchanged, and the pinned host destination is exclusively
 /// available to the copy while it executes.
@@ -192,6 +194,7 @@ pub(crate) unsafe fn memcpy_dtoh_async<T>(
     unsafe { cuda::cuMemcpyDtoHAsync_v2(dst.cast(), src, bytes, stream.cu_stream()) }.result()
 }
 
+/// # Safety
 /// The two device ranges must cover `bytes`, must not overlap, and must remain alive until completion.
 pub(crate) unsafe fn memcpy_dtod_async(
     dst: cuda::CUdeviceptr,
@@ -203,6 +206,7 @@ pub(crate) unsafe fn memcpy_dtod_async(
     unsafe { cuda::cuMemcpyDtoDAsync_v2(dst, src, bytes, stream.cu_stream()) }.result()
 }
 
+/// # Safety
 /// The device allocation must cover `bytes` and remain writable until completion.
 pub(crate) unsafe fn memset_d8_async(
     dst: cuda::CUdeviceptr,
@@ -219,6 +223,16 @@ pub(crate) fn kernel_arg<T>(value: &T) -> *mut c_void {
     ptr::from_ref(value).cast_mut().cast()
 }
 
+/// Flatten a typed CUDA Oxide slice into its address and element count.
+pub(crate) fn kernel_slice<T>(address: u64, len: u64) -> [u64; 2] {
+    let address = if len == 0 || size_of::<T>() == 0 {
+        align_of::<T>() as u64
+    } else {
+        address
+    };
+    [address, len]
+}
+
 pub(crate) struct Graph {
     source: cuda::CUgraph,
     executable: cuda::CUgraphExec,
@@ -228,11 +242,17 @@ pub(crate) struct Graph {
 impl Graph {
     pub(crate) fn upload(&self) -> Result<(), DriverError> {
         self.stream.context().bind_to_thread()?;
+        // SAFETY: Capture instantiated this executable in the retained stream context.
         unsafe { cuda::cuGraphUpload(self.executable, self.stream.cu_stream()) }.result()
     }
 
-    pub(crate) fn launch(&self) -> Result<(), DriverError> {
+    /// # Safety
+    /// Every resource named by a node (including pinned host memory and external
+    /// device buffers) must remain valid and correctly ordered until completion.
+    /// A graph executable retains addresses without owning their allocations.
+    pub(crate) unsafe fn launch(&self) -> Result<(), DriverError> {
         self.stream.context().bind_to_thread()?;
+        // SAFETY: The caller retains the captured resources and the context is current.
         unsafe { cuda::cuGraphLaunch(self.executable, self.stream.cu_stream()) }.result()
     }
 }
@@ -247,6 +267,7 @@ impl Drop for Graph {
             ctx.record_err(Err::<(), _>(error));
             return;
         }
+        // Each successfully created handle belongs to this graph and is destroyed once.
         if !self.executable.is_null() {
             ctx.record_err(unsafe { cuda::cuGraphExecDestroy(self.executable) }.result());
         }

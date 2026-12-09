@@ -1,4 +1,4 @@
-use std::{mem::ManuallyDrop, ops::Range, sync::Arc};
+use std::{ops::Range, sync::Arc};
 
 use cuda_core::launch_kernel_on_stream;
 use filtergraph_algorithms::{
@@ -17,10 +17,10 @@ use crate::{
     Error,
     block_input::BlockInput,
     driver::{
-        DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_arg,
+        DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_arg, kernel_slice,
         kernel_stream, load_kernels, memcpy_dtoh_async, parameter_buffer, pinned, write_parameter,
     },
-    gpu::lock_lifecycle,
+    gpu::{GraphResources, lock_lifecycle},
 };
 
 enum Plan {
@@ -125,7 +125,7 @@ struct Prepared {
 /// must coordinate device-wide synchronization with graph preparation.
 pub struct CudaBlockCalibration {
     plan: Plan,
-    prepared: ManuallyDrop<Prepared>,
+    prepared: GraphResources<Prepared>,
     pending_discontinuity: bool,
     faulted: bool,
 }
@@ -164,9 +164,20 @@ impl CudaBlockCalibration {
         let mut host_calibrated = pinned::<f32>(stream.context(), block_elements)?;
         stream.synchronize()?;
         let len = block_elements as u64;
+        let slices = [
+            kernel_slice::<u16>(input.payload_address(), len),
+            kernel_slice::<f32>(flat.cu_deviceptr(), flat.len() as u64),
+            kernel_slice::<f32>(background.cu_deviceptr(), background.len() as u64),
+            kernel_slice::<f32>(calibrated.cu_deviceptr(), len),
+            kernel_slice::<u64>(input.offset_address(), 1),
+        ];
+        let mut args = slices
+            .each_ref()
+            .map(|pair| pair.each_ref().map(kernel_arg));
         let graph = capture(&stream, || {
-            // Transfers and kernel share this private stream. Driver capture
-            // copies scalar launch arguments and retains the fixed addresses.
+            // SAFETY: The offset and payload are disjoint, aligned slices of the
+            // uploaded block. Calibration and output have separate backing storage.
+            // Capture copies the packet and orders upload, launch and download.
             unsafe {
                 input.enqueue(&stream)?;
                 launch_kernel_on_stream(
@@ -175,14 +186,7 @@ impl CudaBlockCalibration {
                     (THREADS, 1, 1),
                     0,
                     &stream,
-                    &mut [
-                        kernel_arg(&input.payload_address()),
-                        kernel_arg(&flat.cu_deviceptr()),
-                        kernel_arg(&background.cu_deviceptr()),
-                        kernel_arg(&calibrated.cu_deviceptr()),
-                        kernel_arg(&len),
-                        kernel_arg(&input.offset_address()),
-                    ],
+                    args.as_flattened_mut(),
                 )?;
                 memcpy_dtoh_async(
                     host_calibrated.as_mut_ptr(),
@@ -196,16 +200,19 @@ impl CudaBlockCalibration {
         drop(lifecycle);
         let calibration = Self {
             plan,
-            prepared: ManuallyDrop::new(Prepared {
-                graph,
-                _function: function,
-                stream,
-                input,
-                _calibrated: calibrated,
-                flat,
-                background,
-                host_calibrated,
-            }),
+            prepared: GraphResources::new(
+                stream.clone(),
+                Prepared {
+                    graph,
+                    _function: function,
+                    stream,
+                    input,
+                    _calibrated: calibrated,
+                    flat,
+                    background,
+                    host_calibrated,
+                },
+            ),
             pending_discontinuity: false,
             faulted: false,
         };
@@ -259,10 +266,9 @@ impl CudaBlockCalibration {
             ));
         }
         prepared.input.stage(window.start, raw);
-        let result = prepared
-            .graph
-            .launch()
-            .and_then(|()| prepared.stream.synchronize());
+        // SAFETY: Prepared retains the kernel, device storage and private pinned staging.
+        let result =
+            unsafe { prepared.graph.launch() }.and_then(|()| prepared.stream.synchronize());
         self.faulted = result.is_err();
         result?;
         calibrated.copy_from_slice(&prepared.host_calibrated);
@@ -302,15 +308,5 @@ impl CudaBlockCalibration {
         self.plan = replacement;
         self.pending_discontinuity = true;
         Ok(())
-    }
-}
-
-impl Drop for CudaBlockCalibration {
-    fn drop(&mut self) {
-        let _lifecycle = lock_lifecycle();
-        if self.prepared.stream.synchronize().is_ok() {
-            // Retain all graph resources if CUDA cannot establish that DMA is idle.
-            unsafe { ManuallyDrop::drop(&mut self.prepared) };
-        }
     }
 }

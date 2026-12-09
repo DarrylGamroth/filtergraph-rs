@@ -1,8 +1,8 @@
 use cuda_device::atomic::{AtomicOrdering, DeviceAtomicF64};
-use cuda_device::thread::{
-    blockDim_x, blockIdx_x, blockIdx_y, gridDim_x, sync_threads, threadIdx_x,
-};
-use cuda_device::{DynamicSharedArray, kernel};
+use cuda_device::cooperative_groups::{block_reduce, ops::Sum, this_thread_block};
+use cuda_device::kernel;
+use cuda_device::thread::{blockDim_x, blockIdx_x, blockIdx_y, gridDim_x, threadIdx_x};
+use cuda_device::{DisjointSlice, SharedArray, launch_contract, thread};
 
 #[inline(always)]
 fn first_index() -> u64 {
@@ -14,64 +14,44 @@ fn grid_stride() -> u64 {
     u64::from(gridDim_x()) * u64::from(blockDim_x())
 }
 
-// Device addresses in kernel arguments are scalar CUDA Driver API slots. All
-// referenced allocations must be live, aligned, and valid through completion.
-// Each grid-stride thread owns its output indices. The host supplies disjoint
-// inputs and outputs, allocation sizes that fit in isize, and checked geometry.
-
+#[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
-pub unsafe fn calibrate_detector_pixels(
-    raw: u64,
-    flat: u64,
-    background: u64,
-    calibrated: u64,
-    len: u64,
+pub fn calibrate_detector_pixels(
+    raw: &[u16],
+    flat: &[f32],
+    background: &[f32],
+    mut calibrated: DisjointSlice<f32>,
 ) {
-    unsafe { calibrate_pixels(raw, flat, background, calibrated, len, 0) };
+    let index = thread::index_1d();
+    let i = index.get();
+    if let Some(output) = calibrated.get_mut(index)
+        && i < raw.len()
+        && i < flat.len()
+        && i < background.len()
+    {
+        *output = calibrate_pixel(raw[i], flat[i], background[i]);
+    }
 }
 
+#[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
-pub unsafe fn calibrate_detector_block(
-    raw: u64,
-    flat: u64,
-    background: u64,
-    calibrated: u64,
-    len: u64,
-    offset: u64,
+pub fn calibrate_detector_block(
+    raw: &[u16],
+    flat: &[f32],
+    background: &[f32],
+    mut calibrated: DisjointSlice<f32>,
+    offset: &[u64],
 ) {
-    // The capture stream uploads one validated element offset before the kernel.
-    let offset = unsafe { (offset as *const u64).read() } as usize;
-    unsafe { calibrate_pixels(raw, flat, background, calibrated, len, offset) };
-}
-
-#[inline(always)]
-unsafe fn calibrate_pixels(
-    raw: u64,
-    flat: u64,
-    background: u64,
-    calibrated: u64,
-    len: u64,
-    offset: usize,
-) {
-    let raw = raw as *const u16;
-    let flat = flat as *const f32;
-    let background = background as *const f32;
-    let calibrated = calibrated as *mut f32;
-    let mut i = first_index();
-    let stride = grid_stride();
-    while i < len {
-        let index = i as usize;
-        let detector = offset + index;
-        // The host bounds the calibration window and the two block buffers.
-        unsafe {
-            let value = calibrate_pixel(
-                raw.add(index).read(),
-                flat.add(detector).read(),
-                background.add(detector).read(),
-            );
-            calibrated.add(index).write(value);
-        }
-        i += stride;
+    let index = thread::index_1d();
+    let i = index.get();
+    if let Some(output) = calibrated.get_mut(index)
+        && i < raw.len()
+        && !offset.is_empty()
+        && let Some(detector) = i.checked_add(offset[0] as usize)
+        && detector < flat.len()
+        && detector < background.len()
+    {
+        *output = calibrate_pixel(raw[i], flat[detector], background[detector]);
     }
 }
 
@@ -80,81 +60,73 @@ pub(super) fn calibrate_pixel(raw: u16, flat: f32, background: f32) -> f32 {
     flat * (f32::from(raw) - background)
 }
 
+#[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
-pub unsafe fn detector_pixel_validity(input: u64, validity: u64, len: u64) {
-    let input = input as *const f32;
-    let validity = validity as *mut u8;
-    let mut i = first_index();
-    let stride = grid_stride();
-    while i < len {
-        // The input and output cover len pixels and len bytes, respectively.
-        unsafe {
-            let pixel = input.add(i as usize).read();
-            validity.add(i as usize).write(u8::from(pixel.is_finite()));
-        }
-        i += stride;
+pub fn detector_pixel_validity(input: &[f32], mut validity: DisjointSlice<u8>) {
+    let index = thread::index_1d();
+    let i = index.get();
+    if let Some(output) = validity.get_mut(index)
+        && i < input.len()
+    {
+        *output = u8::from(input[i].is_finite());
     }
 }
 
+#[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
-pub unsafe fn select_detector_pixels(
-    image: u64,
-    selected_indices: u64,
-    selected_pixels: u64,
-    len: u64,
+pub fn select_detector_pixels(
+    image: &[f32],
+    selected_indices: &[u64],
+    mut selected_pixels: DisjointSlice<f32>,
 ) {
-    let image = image as *const f32;
-    let selected_indices = selected_indices as *const u64;
-    let selected_pixels = selected_pixels as *mut f32;
-    let mut i = first_index();
-    let stride = grid_stride();
-    while i < len {
-        // The plan supplies len checked image indices and len output pixels.
-        unsafe {
-            let index = selected_indices.add(i as usize).read();
-            selected_pixels
-                .add(i as usize)
-                .write(image.add(index as usize).read());
+    let index = thread::index_1d();
+    let i = index.get();
+    if let Some(output) = selected_pixels.get_mut(index)
+        && i < selected_indices.len()
+    {
+        let source = selected_indices[i] as usize;
+        if source < image.len() {
+            *output = image[source];
         }
-        i += stride;
     }
 }
 
+#[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
-pub unsafe fn extract_detector_regions(
-    image: u64,
-    origins: u64,
-    regions: u64,
-    len: u64,
+pub fn extract_detector_regions(
+    image: &[f32],
+    origins: &[u64],
+    mut regions: DisjointSlice<f32>,
     row_stride: u64,
     region_columns: u64,
     pixels_per_region: u64,
 ) {
-    let image = image as *const f32;
-    let origins = origins as *const u64;
-    let regions = regions as *mut f32;
-    let mut i = first_index();
-    let stride = grid_stride();
-    while i < len {
-        let region = i / pixels_per_region;
-        let pixel = i % pixels_per_region;
-        let row = pixel / region_columns;
-        let column = pixel % region_columns;
-        // The plan validates each region and bounds its last image index.
-        unsafe {
-            let index = origins.add(region as usize).read() + row * row_stride + column;
-            regions
-                .add(i as usize)
-                .write(image.add(index as usize).read());
+    let index = thread::index_1d();
+    let i = index.get() as u64;
+    let Some(output) = regions.get_mut(index) else {
+        return;
+    };
+    if pixels_per_region == 0 || region_columns == 0 {
+        return;
+    }
+    let region = (i / pixels_per_region) as usize;
+    let pixel = i % pixels_per_region;
+    let row = pixel / region_columns;
+    let column = pixel % region_columns;
+    if region < origins.len() {
+        // The prepared plan ensures these offsets fit and each region lies in the image.
+        let source = (origins[region] + row * row_stride + column) as usize;
+        if source < image.len() {
+            *output = image[source];
         }
-        i += stride;
     }
 }
 
+#[launch_contract(domain = 2, block = (256, 1, 1))]
 #[kernel]
-pub unsafe fn pyramid_pupil_flux(
-    raw: u64,
-    flux: u64,
+pub fn pyramid_pupil_flux(
+    raw: &[u16],
+    flux: &[DeviceAtomicF64],
     origin_0: u64,
     origin_1: u64,
     origin_2: u64,
@@ -163,10 +135,7 @@ pub unsafe fn pyramid_pupil_flux(
     pupil_columns: u64,
     pupil_pixels: u64,
 ) {
-    let raw = raw as *const u16;
-    let flux = flux as *mut f64;
-    let pupil = blockIdx_y();
-    let lane = threadIdx_x() as usize;
+    let pupil = blockIdx_y() as usize;
     let origin = match pupil {
         0 => origin_0,
         1 => origin_1,
@@ -178,34 +147,22 @@ pub unsafe fn pyramid_pupil_flux(
     let stride = grid_stride();
     while i < pupil_pixels {
         let index = origin + (i / pupil_columns) * image_columns + i % pupil_columns;
-        // The plan validates all four pupil regions within the raw image.
-        sum += u64::from(unsafe { raw.add(index as usize).read() });
+        sum += u64::from(raw[index as usize]);
         i += stride;
     }
 
-    // The host launches 256 lanes with 256 u64s of dynamic shared memory.
-    // Each stage writes distinct lanes, then all lanes rendezvous before reuse.
-    let partial = DynamicSharedArray::<u64>::get();
-    unsafe { partial.add(lane).write(sum) };
-    sync_threads();
-    let mut width = blockDim_x() as usize / 2;
-    while width > 0 {
-        if lane < width {
-            unsafe {
-                let left = partial.add(lane);
-                let right = partial.add(lane + width);
-                left.write(left.read() + right.read());
-            }
-        }
-        sync_threads();
-        width /= 2;
-    }
-    if lane == 0 {
-        // The plan bounds each total by 2^53. All partial sums are exact in
-        // f64, including when different blocks add them in different orders.
-        unsafe {
-            let output = DeviceAtomicF64::from_ptr(flux.add(pupil as usize));
-            output.fetch_add(partial.read() as f64, AtomicOrdering::Relaxed);
-        }
+    static mut WARP_TOTALS: SharedArray<u64, 8> = SharedArray::UNINIT;
+    // All 256 lanes enter the reduction, with one scratch slot per warp.
+    // The cooperative group is the only accessor of this block-local array.
+    let block = this_thread_block();
+    #[expect(
+        unsafe_code,
+        reason = "all lanes enter block_reduce with one exclusive shared slot per warp"
+    )]
+    let total = unsafe { block_reduce::<u64, Sum, 8>(&block, sum, &raw mut WARP_TOTALS) };
+    if threadIdx_x() == 0 {
+        // The plan bounds the total by 2^53. Every partial and the final sum
+        // are exact in f64, regardless of inter-block atomic addition order.
+        flux[pupil].fetch_add(total as f64, AtomicOrdering::Relaxed);
     }
 }

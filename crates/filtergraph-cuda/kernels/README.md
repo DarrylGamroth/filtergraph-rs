@@ -1,6 +1,6 @@
 # FilterGraph CUDA kernels
 
-This standalone Rust crate builds the detector and pyramid kernels with the
+This standalone Rust crate builds the FilterGraph device kernels with the
 native CUDA Oxide codegen backend from [NVIDIA/cuda-rust] at revision
 `acce4737795773a89c2fb8d6e737566f4bfcdede`. The recipe uses Rust 1.99.1 and
 its LLVM tools to emit PTX ISA 7.0 for `sm_75`. The pinned backend requires
@@ -27,10 +27,44 @@ sh crates/filtergraph-cuda/kernels/build-ptx.sh /var/tmp/filtergraph-oxide \
 cmp crates/filtergraph-cuda/kernels/filtergraph.ptx /var/tmp/filtergraph-oxide/filtergraph.ptx
 ```
 
-Device addresses cross the launch boundary as 64-bit scalars. The
-`pyramid_pupil_flux` entry also takes the four pupil origins as separate
-64-bit scalars in pupil order. It uses 2,048 bytes of dynamic shared memory
-per 256-thread block. The compiler prints a reminder to supply that allocation
-when building the kernel.
+## Kernel and launch safety
+
+Each entry declares `#[kernel]` and a `#[launch_contract]` with a 256 × 1 × 1
+block. Elementwise kernels use a one-dimensional domain. The pupil flux
+reduction uses the second grid dimension to select the pupil. The sidecar
+compiler emits the block requirement in PTX as `.reqntid`.
+
+Use read-only slices for inputs and `DisjointSlice` with a thread index for
+one-writer-per-element outputs. Use typed device atomics for shared status and
+scatter destinations. The readout map still determines where each detector
+pixel belongs. Its scatter stores the FP32 bit pattern once, including the
+sign of zero. Local accumulators and prepared, read-only calibration stay in
+ordinary Rust types.
+
+The kernel crate denies `unsafe_code` and implicit unsafe operations in
+unsafe functions. Each exception has a scoped `#[expect(unsafe_code, reason = ...)]`.
+The build rejects an exception once its operation no longer needs it.
+The current exceptions cover three device operations.
+
+| Operation | Requirement |
+| --- | --- |
+| Pupil flux reduction | All 256 lanes enter CUDA Oxide's cooperative `block_reduce` with the same block-local `SharedArray<u64, 8>`. Each warp contributes one total. |
+| Pyramid validity vote | Every participating lane reaches the block-wide OR barrier. The pinned API exposes this instruction through inline PTX. |
+| Rotating external buffers | The replay descriptor contains device addresses supplied by the caller. Its input must be initialized and every range must be aligned, live and correctly ordered. Each output lane writes distinct elements. Warm-up skips a destination identical to its source. |
+
+The host loads the separately compiled PTX and captures its fixed-argument
+launches. Each typed slice crosses this boundary as a 64-bit address and a
+64-bit element count. Empty slices use an aligned dangling address. The
+private host implementation supplies the kernel ABI, launch dimensions and
+non-overlapping storage. It retains allocations, pinned host buffers, modules
+and cuBLAS workspace until stream completion. Quiescence is required before
+these resources can be released, including after a partial submission.
+Applications that pass their own device addresses also own their lifetime
+and ordering across streams.
+
+The sidecar uses type-checked kernels and explicit launch contracts. NVIDIA
+also provides a preview Lean verifier for supported kernels. See the
+[CUDA Oxide safety model](https://nvidia.github.io/cuda-rust/cuda-oxide/gpu-safety/the-safety-model.html)
+and [verification attributes](https://nvidia.github.io/cuda-rust/cuda-oxide/gpu-safety/verified-kernels.html).
 
 [NVIDIA/cuda-rust]: https://github.com/NVIDIA/cuda-rust/tree/acce4737795773a89c2fb8d6e737566f4bfcdede/cuda-oxide

@@ -4,11 +4,11 @@ use crate::{
         DeviceBuffer, Graph, PinnedHostBuffer, capture, memcpy_dtoh_async, memcpy_htod_async,
         pinned,
     },
-    gpu::lock_lifecycle,
+    gpu::{GraphResources, lock_lifecycle},
     pyramid::Pyramid,
 };
 use filtergraph_algorithms::{PYRAMID_PUPIL_COUNT, PreparedGemv, PyramidPixelImagePlan};
-use std::{mem::ManuallyDrop, sync::Arc};
+use std::sync::Arc;
 
 #[cfg(feature = "device-buffers")]
 pub mod device;
@@ -62,8 +62,14 @@ impl Pipeline {
             reconstructor: DeviceMatrix::new(&gpu, reconstructor)?,
             gpu,
         };
-        pipeline.enqueue()?;
-        pipeline.gpu.stream.synchronize()?;
+        let warmup = pipeline.enqueue();
+        if let Err(error) = pipeline.gpu.stream.synchronize() {
+            // Even a partial enqueue can reference the module, cuBLAS workspace and buffers.
+            // Keep them alive if the driver cannot establish completion during preparation.
+            std::mem::forget(pipeline);
+            return Err(error.into());
+        }
+        warmup?;
         Ok(pipeline)
     }
 
@@ -126,7 +132,8 @@ struct Prepared {
 
 impl Prepared {
     fn launch(&self) -> Result<(), Error> {
-        self.graph.launch()?;
+        // SAFETY: The pipeline and pinned staging referenced by the graph belong to Prepared.
+        unsafe { self.graph.launch() }?;
         self.pipeline.gpu.stream.synchronize()?;
         Ok(())
     }
@@ -173,7 +180,7 @@ impl Prepared {
 /// Geometry and row-major calibration are fixed at preparation. Processing waits for
 /// GPU completion and publishes the three caller outputs together on success.
 pub struct PyramidPupilReconstruction {
-    prepared: ManuallyDrop<Prepared>,
+    prepared: GraphResources<Prepared>,
     faulted: bool,
 }
 
@@ -200,11 +207,14 @@ impl PyramidPupilReconstruction {
         let graph = pipeline.capture(&mut staging)?;
         drop(lifecycle);
         let mut chain = Self {
-            prepared: ManuallyDrop::new(Prepared {
-                graph,
-                pipeline,
-                staging,
-            }),
+            prepared: GraphResources::new(
+                pipeline.gpu.stream.clone(),
+                Prepared {
+                    graph,
+                    pipeline,
+                    staging,
+                },
+            ),
             faulted: false,
         };
         chain.prepared.graph.upload()?;
@@ -245,17 +255,5 @@ impl PyramidPupilReconstruction {
         pipeline.gpu.stream.synchronize()?;
         self.faulted = false;
         Ok(())
-    }
-}
-
-impl Drop for PyramidPupilReconstruction {
-    fn drop(&mut self) {
-        let _lifecycle = lock_lifecycle();
-        // A graph can still reference pinned memory after a launch error. If CUDA
-        // cannot establish quiescence, retain the allocations for the process lifetime.
-        if self.prepared.pipeline.gpu.stream.synchronize().is_ok() {
-            // This is the sole drop of the retained resources, after all DMA is complete.
-            unsafe { ManuallyDrop::drop(&mut self.prepared) };
-        }
     }
 }

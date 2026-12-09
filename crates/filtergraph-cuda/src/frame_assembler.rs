@@ -1,4 +1,4 @@
-use std::{mem::ManuallyDrop, sync::Arc};
+use std::sync::Arc;
 
 use cuda_core::{bytemuck::NoUninit, launch_kernel_on_stream};
 use filtergraph_algorithms::{
@@ -12,10 +12,10 @@ use crate::{
     Error,
     block_input::BlockInput,
     driver::{
-        DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_arg,
+        DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_arg, kernel_slice,
         kernel_stream, load_kernels, memcpy_dtoh_async, parameter_buffer, pinned, write_parameter,
     },
-    gpu::lock_lifecycle,
+    gpu::{GraphResources, lock_lifecycle},
     graph::{
         CalibrationPlane, byte_extent,
         operations::{THREADS, grid},
@@ -50,7 +50,8 @@ impl Prepared {
     ) -> Result<(), Error> {
         // Admission bounds the ordinal and the mapping covers every block in order.
         self.input.stage(ordinal * block.len(), block);
-        self.graph.launch()?;
+        // SAFETY: Prepared owns this block's staged input, mapping and frame.
+        unsafe { self.graph.launch() }?;
         if terminal {
             // This transfer follows the terminal scatter on the same stream. Both
             // allocations have the prepared frame extent and stay live through DMA.
@@ -74,7 +75,7 @@ impl Prepared {
 struct FrameAssembly {
     plan: DetectorFrameAssemblerPlan,
     state: DetectorFrameAssemblerState,
-    prepared: ManuallyDrop<Prepared>,
+    prepared: GraphResources<Prepared>,
     faulted: bool,
 }
 
@@ -131,20 +132,30 @@ impl FrameAssembly {
         stream.synchronize()?;
 
         let len = block_elements as u64;
-        let mut args = vec![
-            input.payload_address(),
-            indices.cu_deviceptr(),
-            frame.cu_deviceptr(),
-            len,
-            input.offset_address(),
+        let mut slices = vec![
+            if calibration.is_some() {
+                kernel_slice::<u16>(input.payload_address(), len)
+            } else {
+                kernel_slice::<u32>(input.payload_address(), len)
+            },
+            kernel_slice::<u32>(indices.cu_deviceptr(), indices.len() as u64),
+            kernel_slice::<u32>(frame.cu_deviceptr(), frame_elements as u64),
+            kernel_slice::<u64>(input.offset_address(), 1),
         ];
         if let Some(planes) = &calibration {
-            args.extend([planes.flat.cu_deviceptr(), planes.background.cu_deviceptr()]);
+            slices.extend([
+                kernel_slice::<f32>(planes.flat.cu_deviceptr(), planes.flat.len() as u64),
+                kernel_slice::<f32>(
+                    planes.background.cu_deviceptr(),
+                    planes.background.len() as u64,
+                ),
+            ]);
         }
-        let mut arguments: Vec<_> = args.iter().map(kernel_arg).collect();
+        let mut arguments: Vec<_> = slices.iter().flatten().map(kernel_arg).collect();
         let graph = capture(&stream, || {
-            // The graph retains fixed buffer addresses. The packed upload precedes
-            // the scatter on this stream, and launch copies the scalar arguments.
+            // SAFETY: The block header and payload are aligned and disjoint.
+            // Prepared retains all backing allocations. Frames are only
+            // accessed atomically by the scatter until the stream reaches download.
             unsafe {
                 input.enqueue(&stream)?;
                 launch_kernel_on_stream(
@@ -163,16 +174,19 @@ impl FrameAssembly {
         let assembler = Self {
             plan,
             state: DetectorFrameAssemblerState::default(),
-            prepared: ManuallyDrop::new(Prepared {
-                graph,
-                _function: function,
-                stream,
-                input,
-                _indices: indices,
-                calibration,
-                frame,
-                host_frame,
-            }),
+            prepared: GraphResources::new(
+                stream.clone(),
+                Prepared {
+                    graph,
+                    _function: function,
+                    stream,
+                    input,
+                    _indices: indices,
+                    calibration,
+                    frame,
+                    host_frame,
+                },
+            ),
             faulted: false,
         };
         assembler.prepared.graph.upload()?;
@@ -198,16 +212,6 @@ impl FrameAssembly {
         );
         self.faulted = matches!(result, Err(Error::Driver(_)));
         result
-    }
-}
-
-impl Drop for FrameAssembly {
-    fn drop(&mut self) {
-        let _lifecycle = lock_lifecycle();
-        if self.prepared.stream.synchronize().is_ok() {
-            // Retain graph resources if CUDA cannot establish that DMA is idle.
-            unsafe { ManuallyDrop::drop(&mut self.prepared) };
-        }
     }
 }
 
