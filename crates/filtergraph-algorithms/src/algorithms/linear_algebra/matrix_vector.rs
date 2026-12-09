@@ -75,8 +75,6 @@ impl core::error::Error for GemvError {}
 /// call this primitive while retaining their own operation contracts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PreparedGemv<T> {
-    #[cfg(feature = "blas")]
-    pupil_rows: Option<PupilRows>,
     rows: usize,
     columns: usize,
     matrix: Arc<[T]>,
@@ -101,8 +99,6 @@ where
             return Err(PreparedGemvError::NonFiniteMatrix);
         }
         Ok(Self {
-            #[cfg(feature = "blas")]
-            pupil_rows: None,
             rows,
             columns,
             matrix,
@@ -169,13 +165,6 @@ pub(super) fn validate_result<T: MatrixElement>(output: &[T]) -> Result<(), Gemv
 }
 
 #[cfg(feature = "blas")]
-#[derive(Clone, Debug, PartialEq)]
-struct PupilRows {
-    rows: core::ops::Range<usize>,
-    input_limit: f32,
-}
-
-#[cfg(feature = "blas")]
 pub(super) fn max_abs_row_sum(matrix: &[f32], columns: usize) -> f64 {
     matrix
         .chunks_exact(columns)
@@ -234,89 +223,9 @@ impl RowMajorPupil {
     }
 }
 
-impl PreparedGemv<f32> {
-    pub(crate) fn new_pupil(
-        rows: usize,
-        columns: usize,
-        matrix: Arc<[f32]>,
-    ) -> Result<Self, PreparedGemvError> {
-        let plan = Self::new(rows, columns, matrix)?;
-        #[cfg(feature = "blas")]
-        let plan = {
-            let mut plan = plan;
-            plan.pupil_rows = plan.active_pupil_rows();
-            plan
-        };
-        Ok(plan)
-    }
-
-    #[cfg(feature = "blas")]
-    fn active_pupil_rows(&self) -> Option<PupilRows> {
-        if !(128..=512).contains(&self.rows)
-            || self.matrix.len() < 1 << 18
-            || !filtergraph_blas::supports_sgemv_dimensions(self.rows, self.columns)
-        {
-            return None;
-        }
-
-        // Leave signed zero coefficients in the evaluated rows.
-        let mut active = self
-            .matrix
-            .chunks_exact(self.columns)
-            .enumerate()
-            .filter(|(_, row)| row.iter().any(|value| value.to_bits() != 0));
-        let (first, _) = active.next()?;
-        let last = active.next_back().map_or(first, |(row, _)| row);
-        // Keep groups of eight whole so the dispatched kernel need not move
-        // active rows from a full group into its scalar tail.
-        let rows = (first / 8 * 8)..(last + 1).next_multiple_of(8).min(self.rows);
-        if rows.len() > self.rows / 2 {
-            return None;
-        }
-
-        let row_bound = max_abs_row_sum(
-            &self.matrix[rows.start * self.columns..rows.end * self.columns],
-            self.columns,
-        )
-        .max(1.0);
-        let rounding = self.columns as f64 * f64::from(f32::EPSILON);
-        let input_limit = (f64::from(f32::MAX) / 8.0 / row_bound * (1.0 - rounding)) as f32;
-        Some(PupilRows { rows, input_limit })
-    }
-
-    pub(crate) fn multiply_pupil(
-        &self,
-        output: &mut [f32],
-        input: &[f32],
-    ) -> Result<(), GemvError> {
-        self.multiply_with(output, input, |output, input| {
-            #[cfg(feature = "blas")]
-            if let Some(active) = &self.pupil_rows
-                && filtergraph_blas::sgemv_default_float_mode()
-                && input.iter().all(|value| value.abs() <= active.input_limit)
-            {
-                let rows = active.rows.clone();
-                output[..rows.start].fill(0.0);
-                output[rows.end..].fill(0.0);
-                let coefficients = &self.matrix[rows.start * self.columns..rows.end * self.columns];
-                multiply_row_major(
-                    coefficients,
-                    rows.len(),
-                    self.columns,
-                    input,
-                    &mut output[rows],
-                );
-                return;
-            }
-            multiply_row_major(&self.matrix, self.rows, self.columns, input, output);
-        })
-    }
-}
-
 #[cfg(all(test, feature = "blas"))]
 mod tests {
     use super::*;
-    use alloc::vec;
 
     #[test]
     fn row_major_pupil_bounds_blocked_rows_and_column_remainders() {
@@ -361,38 +270,5 @@ mod tests {
         );
         assert_eq!(RowMajorPupil::input_limit(&[0.0; 4], 4), Some(f32::MAX));
         assert_eq!(RowMajorPupil::input_limit(&[], 1 << 23), None);
-    }
-
-    #[test]
-    fn pupil_span_reuses_dense_coefficients_and_preserves_rejection() {
-        let (rows, columns) = (128, 2048);
-        let mut matrix = vec![0.0; rows * columns];
-        matrix[3 * columns..32 * columns].fill(2.0);
-        let plan = PreparedGemv::new_pupil(rows, columns, Arc::from(matrix.clone())).unwrap();
-        assert_eq!(plan.pupil_rows.as_ref().unwrap().rows, 0..32);
-        let mut output = vec![f32::NAN; rows];
-        let mut input = vec![1.0; columns];
-        plan.multiply_pupil(&mut output, &input).unwrap();
-        assert!(output[3..32].iter().all(|&value| value == 4096.0));
-        assert!(
-            output[..3]
-                .iter()
-                .chain(&output[32..])
-                .all(|value| value.to_bits() == 0)
-        );
-        input[0] = f32::NAN;
-        assert_eq!(
-            plan.multiply_pupil(&mut output, &input),
-            Err(GemvError::NonFiniteInput)
-        );
-        input[0] = f32::MAX;
-        assert_eq!(
-            plan.multiply_pupil(&mut output, &input),
-            Err(GemvError::NonFiniteOutput)
-        );
-
-        matrix[(rows - 1) * columns] = -0.0;
-        let replacement = PreparedGemv::new_pupil(rows, columns, Arc::from(matrix)).unwrap();
-        assert!(replacement.pupil_rows.is_none());
     }
 }

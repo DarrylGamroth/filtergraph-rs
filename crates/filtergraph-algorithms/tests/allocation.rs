@@ -3468,3 +3468,35 @@ fn sparse_feedback_frames_and_fallbacks_allocate_no_heap_storage() {
         );
     }
 }
+
+#[test]
+fn pupil_reconstructor_process_does_not_allocate_with_a_skippable_span() {
+    use filtergraph_algorithms::{
+        PyramidPupilReconstructorF32, PyramidPupilReconstructorF32Configuration,
+    };
+
+    let (rows, columns) = (128, 2048);
+    let mut matrix = vec![0.0; rows * columns];
+    matrix[11 * columns] = 2.0;
+    let mut pupil =
+        PyramidPupilReconstructorF32::prepare(PyramidPupilReconstructorF32Configuration {
+            coefficient_storage: "fp32".into(),
+            selected_pixel_count: columns / 4,
+            reconstructed_count: rows,
+            initial_reconstructor: Some(matrix),
+            reconstructed_schema: "test.reconstructed/1".into(),
+        })
+        .unwrap();
+    let mut input = vec![1.0; columns];
+    let mut output = vec![0.0; rows];
+    PyramidPupilReconstructorF32::process(&mut pupil, &input, &mut output).unwrap();
+    assert_eq!(
+        allocations(|| {
+            PyramidPupilReconstructorF32::process(&mut pupil, &input, &mut output).unwrap();
+            input[1] = f32::MAX;
+            PyramidPupilReconstructorF32::process(&mut pupil, &input, &mut output).unwrap();
+        }),
+        0
+    );
+    assert_eq!(output[11], 2.0);
+}

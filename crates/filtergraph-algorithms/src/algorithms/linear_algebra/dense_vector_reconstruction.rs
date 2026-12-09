@@ -1,4 +1,6 @@
 //! Explicitly ordered dense reconstruction with caller-supplied scientific schemas.
+#[cfg(feature = "blas")]
+use super::matrix_vector::max_abs_row_sum;
 use super::matrix_vector::{RowMajorPupil, validate_result, validate_vectors};
 use crate::{AlgorithmOperationPlan, GemvError, PreparedGemv, PreparedGemvError};
 use alloc::{string::String, sync::Arc, vec, vec::Vec};
@@ -21,7 +23,11 @@ pub struct DenseVectorReconstructorPlan {
 enum Coefficients {
     // SCC and Shack–Hartmann retain their direct FP32 product.
     DirectF32(PreparedGemv<f32>),
-    PupilF32(PreparedGemv<f32>),
+    PupilF32 {
+        dense: PreparedGemv<f32>,
+        #[cfg(feature = "blas")]
+        active: Option<PupilRows>,
+    },
     RowMajorPupil(RowMajorPupil),
     F32 {
         dense: PreparedGemv<f32>,
@@ -31,6 +37,65 @@ enum Coefficients {
     },
     Structured(Structured),
     ScaledHalf(ScaledHalf),
+}
+
+#[cfg(feature = "blas")]
+#[derive(Clone, Debug)]
+struct PupilRows {
+    rows: core::ops::Range<usize>,
+    input_limit: f32,
+}
+
+#[cfg(feature = "blas")]
+impl PupilRows {
+    fn prepare(dense: &PreparedGemv<f32>) -> Option<Self> {
+        let matrix = dense.matrix();
+        let columns = dense.columns();
+        let row_count = dense.rows();
+        if !(128..=512).contains(&row_count)
+            || matrix.len() < 1 << 18
+            || !filtergraph_blas::supports_sgemv_dimensions(row_count, columns)
+        {
+            return None;
+        }
+
+        // Leave signed zero coefficients in the evaluated rows.
+        let mut active = matrix
+            .chunks_exact(columns)
+            .enumerate()
+            .filter(|(_, row)| row.iter().any(|value| value.to_bits() != 0));
+        let (first, _) = active.next()?;
+        let last = active.next_back().map_or(first, |(row, _)| row);
+        // Keep groups of eight whole so the dispatched kernel need not move
+        // active rows from a full group into its scalar tail.
+        let rows = (first / 8 * 8)..(last + 1).next_multiple_of(8).min(row_count);
+        if rows.len() > row_count / 2 {
+            return None;
+        }
+
+        let row_bound =
+            max_abs_row_sum(&matrix[rows.start * columns..rows.end * columns], columns).max(1.0);
+        let rounding = columns as f64 * f64::from(f32::EPSILON);
+        let input_limit = (f64::from(f32::MAX) / 8.0 / row_bound * (1.0 - rounding)) as f32;
+        Some(Self { rows, input_limit })
+    }
+
+    // Called after `multiply_with` validates the vectors.
+    fn multiply(&self, dense: &PreparedGemv<f32>, output: &mut [f32], input: &[f32]) {
+        let matrix = dense.matrix();
+        let columns = dense.columns();
+        if filtergraph_blas::sgemv_default_float_mode()
+            && input.iter().all(|value| value.abs() <= self.input_limit)
+        {
+            let rows = self.rows.clone();
+            output[..rows.start].fill(0.0);
+            output[rows.end..].fill(0.0);
+            let coefficients = &matrix[rows.start * columns..rows.end * columns];
+            super::multiply_row_major(coefficients, rows.len(), columns, input, &mut output[rows]);
+            return;
+        }
+        super::multiply_row_major(matrix, dense.rows(), columns, input, output);
+    }
 }
 
 fn matrix_elements(rows: usize, columns: usize) -> Result<usize, PreparedGemvError> {
@@ -84,7 +149,12 @@ impl DenseVectorReconstructorPlan {
         let coefficients = if row_major {
             Coefficients::RowMajorPupil(RowMajorPupil::new(rows, columns, matrix)?)
         } else {
-            Coefficients::PupilF32(PreparedGemv::new_pupil(rows, columns, matrix)?)
+            let dense = PreparedGemv::new(rows, columns, matrix)?;
+            Coefficients::PupilF32 {
+                #[cfg(feature = "blas")]
+                active: PupilRows::prepare(&dense),
+                dense,
+            }
         };
         Ok(Self {
             rows,
@@ -136,7 +206,7 @@ impl DenseVectorReconstructorPlan {
 
     pub(crate) fn replace(&self, values: &[f32]) -> Result<Self, PreparedGemvError> {
         let storage = match self.coefficients {
-            Coefficients::PupilF32(_) | Coefficients::RowMajorPupil(_) => {
+            Coefficients::PupilF32 { .. } | Coefficients::RowMajorPupil(_) => {
                 return Self::pupil(
                     matches!(self.coefficients, Coefficients::RowMajorPupil(_)),
                     self.rows,
@@ -172,7 +242,7 @@ impl<'a> From<&'a DenseVectorReconstructorPlan> for AlgorithmOperationPlan<'a> {
     fn from(plan: &'a DenseVectorReconstructorPlan) -> Self {
         match &plan.coefficients {
             Coefficients::DirectF32(dense)
-            | Coefficients::PupilF32(dense)
+            | Coefficients::PupilF32 { dense, .. }
             | Coefficients::F32 { dense, .. } => Self::DenseF32(dense),
             Coefficients::RowMajorPupil(_)
             | Coefficients::Structured(_)
@@ -217,8 +287,14 @@ impl DenseVectorReconstructorWorkspace {
         input: &[f32],
     ) -> Result<(), GemvError> {
         match &plan.coefficients {
-            Coefficients::DirectF32(dense) => dense.multiply(output, input),
-            Coefficients::PupilF32(dense) => dense.multiply_pupil(output, input),
+            #[cfg(feature = "blas")]
+            Coefficients::PupilF32 {
+                dense,
+                active: Some(active),
+            } => dense.multiply_with(output, input, |out, x| active.multiply(dense, out, x)),
+            Coefficients::DirectF32(dense) | Coefficients::PupilF32 { dense, .. } => {
+                dense.multiply(output, input)
+            }
             Coefficients::RowMajorPupil(pupil) => pupil.multiply(output, input),
             Coefficients::F32 {
                 dense,
@@ -286,5 +362,108 @@ crate::filtergraph_algorithm! {
         prepare_error=PreparedGemvError;
         process|plan,workspace|{workspace.multiply(plan,output,ordered_input)}
         process_error=GemvError;
+    }
+}
+
+#[cfg(all(test, feature = "blas"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pupil_span_reuses_dense_coefficients_and_preserves_rejection() {
+        let (rows, columns) = (130, 2048);
+        let mut matrix = vec![0.0; rows * columns];
+        matrix[11 * columns..29 * columns].fill(2.0);
+        matrix[35 * columns] = -0.0;
+        let coefficients = Arc::from(matrix.as_slice());
+        let plan =
+            DenseVectorReconstructorPlan::pupil(false, rows, columns, Arc::clone(&coefficients))
+                .unwrap();
+        let Coefficients::PupilF32 {
+            active: Some(active),
+            ..
+        } = &plan.coefficients
+        else {
+            panic!("valid pupil span was not prepared");
+        };
+        // Round both ends to BLAS groups and retain the negative-zero row.
+        assert_eq!(active.rows, 8..40);
+        let AlgorithmOperationPlan::DenseF32(dense) = (&plan).into() else {
+            panic!("pupil operation did not expose the canonical matrix");
+        };
+        assert!(core::ptr::eq(dense.matrix(), &*coefficients));
+
+        let mut workspace = DenseVectorReconstructorWorkspace::new(&plan);
+        let mut output = vec![f32::NAN; rows];
+        let mut input = vec![-1.0; columns];
+        workspace.multiply(&plan, &mut output, &input).unwrap();
+        assert!(output[11..29].iter().all(|&value| value == -4096.0));
+        assert!(
+            output[..8]
+                .iter()
+                .chain(&output[40..])
+                .all(|value| value.to_bits() == 0)
+        );
+        let mut expected = vec![f32::NAN; rows];
+        dense.multiply(&mut expected, &input).unwrap();
+        assert!(
+            output
+                .iter()
+                .zip(&expected)
+                .all(|(out, reference)| out.to_bits() == reference.to_bits())
+        );
+
+        input[columns - 1] = f32::NAN;
+        assert_eq!(
+            workspace.multiply(&plan, &mut output, &input),
+            Err(GemvError::NonFiniteInput)
+        );
+        assert_eq!(output, expected);
+        input[columns - 1] = f32::MAX;
+        assert_eq!(
+            workspace.multiply(&plan, &mut output, &input),
+            Err(GemvError::NonFiniteOutput)
+        );
+        assert_eq!(
+            dense.multiply(&mut expected, &input),
+            Err(GemvError::NonFiniteOutput)
+        );
+        assert!(
+            output
+                .iter()
+                .zip(&expected)
+                .all(|(out, reference)| out.to_bits() == reference.to_bits())
+        );
+
+        // Rebinding moves the active span, including the original partial BLAS tail.
+        matrix.fill(0.0);
+        matrix[(rows - 1) * columns] = 3.0;
+        let replacement = plan.replace(&matrix).unwrap();
+        let Coefficients::PupilF32 {
+            active: Some(active),
+            ..
+        } = &replacement.coefficients
+        else {
+            panic!("replacement pupil span was not prepared");
+        };
+        assert_eq!(active.rows, 128..130);
+        input.fill(1.0);
+        workspace
+            .multiply(&replacement, &mut output, &input)
+            .unwrap();
+        assert_eq!(output[rows - 1], 3.0);
+        assert!(output[..rows - 1].iter().all(|value| value.to_bits() == 0));
+
+        matrix[0] = -0.0;
+        let replacement = replacement.replace(&matrix).unwrap();
+        assert!(matches!(
+            replacement.coefficients,
+            Coefficients::PupilF32 { active: None, .. }
+        ));
+        workspace
+            .multiply(&replacement, &mut output, &input)
+            .unwrap();
+        assert_eq!(output[rows - 1], 3.0);
+        assert!(output[..rows - 1].iter().all(|value| value.to_bits() == 0));
     }
 }
