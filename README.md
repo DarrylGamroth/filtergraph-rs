@@ -34,8 +34,9 @@ The standalone Rust example runs the two scientific stages in
 `examples/pwfs-filter-chain.conf` on an NVIDIA GPU. It supplies a synthetic
 2 × 12 reconstructor and prints the 12 normalized pupil pixels, mean pupil
 intensity, and two reconstructed values for each of four frames.
-Use a CUDA 13-capable driver with CUDA 13 NVRTC and cuBLAS libraries on the
-dynamic loader path. The default CPU build requires none of these libraries.
+Put CUDA 13 NVRTC and cuBLAS on the dynamic loader path. The graph compiles
+its kernels at preparation, so the driver must support the PTX version emitted
+by the installed NVRTC. The default CPU build requires none of these libraries.
 
 ```sh
 cargo run --release --locked -p filtergraph-cuda --features cuda --example pwfs
@@ -76,6 +77,15 @@ fixtures, including reset and recovery, and compare with Julia for shared
 scientific declarations. Verify the completed device result and publication
 status on hardware before marking that declaration supported. See the
 [declaration contract](docs/algorithm-declaration-contract.md).
+
+Dense FP32 reconstruction uses cuBLAS and checks the resulting vector for
+nonfinite values before publication. Reduction order can change that decision
+near overflow. With unit input, a 64-column row containing
+`[-MAX, -MAX, -1, +MAX]` at zero-based columns 0, 16, 32 and 48 and zeros
+elsewhere has exact dot product `-MAX - 1`, where `MAX = f32::MAX`. That
+rounds to `-MAX` in FP32. Both Rust and Julia CUDA published this value on
+the RTX 3080. Both CPU references rejected the frame after an intermediate
+sum overflowed. Qualify extreme calibrations on the intended backend.
 
 ## Use with PipeWireAO
 
