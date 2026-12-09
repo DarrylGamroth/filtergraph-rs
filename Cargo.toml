@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/filtergraph-blas",
+    "crates/filtergraph-cuda",
     "crates/filtergraph-algorithms",
     "crates/filtergraph-fgn",
     "crates/filtergraph-fgn-bundle",
