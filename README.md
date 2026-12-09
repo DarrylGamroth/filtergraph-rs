@@ -5,7 +5,8 @@
 
 Rust numerical algorithms and Filter-Graph Native (FGN) plugins for adaptive optics.
 The workspace contains the numerical library, the OpenBLAS backend, the FGN
-adapter, the shared-library bundle, and an opt-in CUDA crate for pyramid pupil reconstruction.
+adapter, the shared-library bundle, and an opt-in CUDA crate for detector processing
+and pyramid pupil reconstruction.
 
 ## Build and test
 
@@ -60,16 +61,53 @@ vector. The addresses can rotate between frames. Each replay uploads a 32-byte
 address table and reads back a 4-byte status. The caller owns the buffers and
 their synchronization with external producers and consumers.
 
+## Connect detector operations on CUDA
+
+Enable the `cuda` feature and put CUDA 13 NVRTC on the dynamic loader path.
+`CudaGraphBuilder` connects complete-frame operations through typed ports.
+A result can feed multiple consumers. This example calibrates an image and
+downloads just the validity flags.
+
+```rust
+use filtergraph_algorithms::PixelCalibrationPlan;
+use filtergraph_cuda::CudaGraphBuilder;
+
+let plan = PixelCalibrationPlan::new([1.0_f32; 4], [2.0_f32; 4])?;
+let mut builder = CudaGraphBuilder::new(0)?;
+let raw = builder.input_u16(4)?;
+let calibrated = builder.pixel_calibration_u16_f32(&raw, &plan)?;
+let valid = builder.pixel_validity_f32(&calibrated)?;
+let mut graph = builder.build()?;
+
+graph.upload(&raw, &[0, 2, 3, 65535])?;
+graph.process()?;
+let mut flags = [false; 4];
+graph.download(&valid, &mut flags)?;
+assert_eq!(flags, [true; 4]);
+```
+
+Build once and replay with `process`, which waits for GPU completion. Inputs
+and intermediate arrays stay on the device between replays. Call `upload`
+and `download` for host transfers. Selection and region extraction reuse the
+CPU plans, including their row stride and first-pixel offset. Replace the flat,
+background, mask or region origins between frames without recapturing the graph.
+A replacement must preserve the output extent. The
+[detector graph tests](crates/filtergraph-cuda/tests/detector_graph.rs) exercise
+all five operations in a branching graph.
+
 ### CPU and CUDA algorithm coverage
 
-The CUDA coverage target is every scientific declaration in the
-[CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs). This first Rust CUDA
-graph covers the fixed-geometry FP32 operations of `pyramid-pupil-image-f32`
-and `pwfs-pupil-reconstructor-f32` together with a dense FP32 calibration.
-Graph construction fixes the geometry, mask and coefficients for its lifetime.
-The remaining declarations, other calibration modes, runtime parameter updates,
-and selection of individual CUDA nodes in FGN graphs are still open. The
-released FGN bundle currently selects CPU implementations.
+The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
+declarations. Seven have Rust CUDA execution paths with the scopes shown below.
+
+| CUDA API | Scientific operations | Scope |
+| --- | --- | --- |
+| `CudaGraphBuilder` | `pixel-calibration-u16-f32`, `pixel-validity-f32`, `pixel-selection-f32`, `region-extraction-f32`, `ndarray-copy-f32` | Composable complete-frame operations with graph-owned device storage |
+| `PyramidPupilReconstruction` and its device-buffer variant | `pyramid-pupil-image-f32`, `pwfs-pupil-reconstructor-f32` | Paired stages with fixed geometry, mask and dense FP32 calibration |
+
+The other 81 declarations still require CUDA implementations. The released FGN
+bundle selects CPU implementations. CUDA selection through FGN and progressive
+row processing are separate from these complete-frame Rust APIs.
 
 For each additional CUDA declaration, use its existing CPU schemas, parameter
 semantics, state and rejection behavior. Exercise both backends on the same
