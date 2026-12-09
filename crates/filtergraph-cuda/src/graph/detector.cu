@@ -58,3 +58,39 @@ extern "C" __global__ void extract_detector_regions(
         regions[i] = image[origins[region] + row * row_stride + column];
     }
 }
+
+struct PupilOrigins {
+    Index offset[4];  // Passed by value as [u64; 4].
+};
+
+extern "C" __global__ void pyramid_pupil_flux(
+    const unsigned short* raw,
+    double* flux,
+    PupilOrigins origins,
+    Index image_columns,
+    Index pupil_columns,
+    Index pupil_pixels
+) {
+    const unsigned int pupil = blockIdx.y;
+    const unsigned int lane = threadIdx.x;
+    const Index origin = origins.offset[pupil];
+    Index sum = 0;
+    for (Index i = first_index(); i < pupil_pixels; i += grid_stride()) {
+        sum += raw[origin + (i / pupil_columns) * image_columns + i % pupil_columns];
+    }
+
+    extern __shared__ Index partial[];
+    partial[lane] = sum;
+    __syncthreads();
+    for (unsigned int width = blockDim.x / 2; width > 0; width /= 2) {
+        if (lane < width) {
+            partial[lane] += partial[lane + width];
+        }
+        __syncthreads();
+    }
+    if (lane == 0) {
+        // The CPU plan bounds the total at 2^53. Every partial and every
+        // intermediate sum is an exactly representable nonnegative integer.
+        atomicAdd(&flux[pupil], double(partial[0]));
+    }
+}

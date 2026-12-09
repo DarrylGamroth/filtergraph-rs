@@ -93,19 +93,22 @@ CPU plans, including their row stride and first-pixel offset. Replace the flat,
 background, mask or region origins between frames without recapturing the graph.
 A replacement must preserve the output extent. The
 [detector graph tests](crates/filtergraph-cuda/tests/detector_graph.rs) exercise
-all five operations in a branching graph.
+branching graphs and exact raw-ADU sums for overlapping pyramid pupils.
+Use `pyramid_pupil_flux_u16_f64` to sum each raw pupil directly from the same
+UInt16 input that feeds calibration. Its four Float64 results follow the
+configured pupil order.
 
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Seven have Rust CUDA execution paths with the scopes shown below.
+declarations. Eight have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
-| `CudaGraphBuilder` | `pixel-calibration-u16-f32`, `pixel-validity-f32`, `pixel-selection-f32`, `region-extraction-f32`, `ndarray-copy-f32` | Composable complete-frame operations with graph-owned device storage |
+| `CudaGraphBuilder` | `pixel-calibration-u16-f32`, `pixel-validity-f32`, `pixel-selection-f32`, `region-extraction-f32`, `ndarray-copy-f32`, `pyramid-pupil-flux-u16-f64` | Composable complete-frame operations with graph-owned device storage |
 | `PyramidPupilReconstruction` and its device-buffer variant | `pyramid-pupil-image-f32`, `pwfs-pupil-reconstructor-f32` | Paired stages with fixed geometry, mask and dense FP32 calibration |
 
-The other 81 declarations still require CUDA implementations. The released FGN
+The other 80 declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. CUDA selection through FGN and progressive
 row processing are separate from these complete-frame Rust APIs.
 

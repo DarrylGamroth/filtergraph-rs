@@ -71,6 +71,21 @@ impl PyramidPupilFluxPlan {
             image_extent,
         })
     }
+
+    /// Detector rows and columns.
+    pub const fn image_size(&self) -> (usize, usize) {
+        self.image_size
+    }
+
+    /// Rows and columns of each pupil rectangle.
+    pub const fn pupil_size(&self) -> (usize, usize) {
+        self.pupil_size
+    }
+
+    /// Zero-based row and column of each pupil in output order.
+    pub const fn pupil_origins(&self) -> &[[usize; 2]; 4] {
+        &self.origins
+    }
 }
 impl AlgorithmPlan for PyramidPupilFluxPlan {
     type Input<'a> = &'a [u16];

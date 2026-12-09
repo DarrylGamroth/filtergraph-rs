@@ -234,7 +234,7 @@ impl CudaGraph {
             unsafe { result::memcpy_dtoh_async(staging, port.address, stream.cu_stream())? };
             stream.synchronize()?;
             // The port fixes T to the allocation's element type. The only bool writer
-            // stores 0 or 1; f32 and u16 admit every bit pattern.
+            // stores 0 or 1. All numeric port types admit every bit pattern.
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     staging.as_ptr(),

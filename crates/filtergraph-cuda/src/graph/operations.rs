@@ -3,7 +3,10 @@ use std::sync::Arc;
 use cudarc::driver::{
     CudaFunction, CudaModule, CudaSlice, CudaStream, LaunchConfig, PushKernelArg, result,
 };
-use filtergraph_algorithms::{PixelCalibrationPlan, PixelSelectionPlan, RegionExtractionPlan};
+use filtergraph_algorithms::{
+    PYRAMID_PUPIL_COUNT, PixelCalibrationPlan, PixelSelectionPlan, PyramidPupilFluxPlan,
+    RegionExtractionPlan,
+};
 
 use crate::{
     Error,
@@ -24,6 +27,15 @@ pub(super) enum Operation {
         input: u64,
         output: u64,
         len: u64,
+    },
+    PupilFlux {
+        function: CudaFunction,
+        input: u64,
+        output: u64,
+        origins: [u64; PYRAMID_PUPIL_COUNT],
+        image_columns: u64,
+        pupil_columns: u64,
+        pupil_pixels: u64,
     },
     Validity {
         function: CudaFunction,
@@ -101,6 +113,28 @@ impl Operation {
             input,
             output,
             len,
+        })
+    }
+
+    pub(super) fn pupil_flux(
+        module: &Arc<CudaModule>,
+        plan: &PyramidPupilFluxPlan,
+        input: u64,
+        output: u64,
+    ) -> Result<Self, Error> {
+        let (_, image_columns) = plan.image_size();
+        let (pupil_rows, pupil_columns) = plan.pupil_size();
+        let origins = plan
+            .pupil_origins()
+            .map(|[row, col]| (row * image_columns + col) as u64);
+        Ok(Self::PupilFlux {
+            function: module.load_function("pyramid_pupil_flux")?,
+            input,
+            output,
+            origins,
+            image_columns: image_columns as u64,
+            pupil_columns: pupil_columns as u64,
+            pupil_pixels: (pupil_rows * pupil_columns) as u64,
         })
     }
 
@@ -282,6 +316,39 @@ impl Operation {
                         .arg(output)
                         .arg(len)
                         .launch(launch_config(*len))?;
+                }
+                Self::PupilFlux {
+                    function,
+                    input,
+                    output,
+                    origins,
+                    image_columns,
+                    pupil_columns,
+                    pupil_pixels,
+                } => {
+                    const THREADS: u32 = 256;
+                    let blocks = pupil_pixels.div_ceil(u64::from(THREADS)).min(256) as u32;
+                    let config = LaunchConfig {
+                        grid_dim: (blocks, PYRAMID_PUPIL_COUNT as u32, 1),
+                        block_dim: (THREADS, 1, 1),
+                        shared_mem_bytes: THREADS * size_of::<u64>() as u32,
+                    };
+                    stream.context().bind_to_thread()?;
+                    result::memset_d8_async(
+                        *output,
+                        0,
+                        PYRAMID_PUPIL_COUNT * size_of::<f64>(),
+                        stream.cu_stream(),
+                    )?;
+                    stream
+                        .launch_builder(function)
+                        .arg(input)
+                        .arg(output)
+                        .arg(origins)
+                        .arg(image_columns)
+                        .arg(pupil_columns)
+                        .arg(pupil_pixels)
+                        .launch(config)?;
                 }
                 Self::Validity {
                     function,

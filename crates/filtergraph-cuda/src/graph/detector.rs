@@ -1,6 +1,9 @@
 use super::{CudaGraph, CudaGraphBuilder, CudaPort, byte_extent, operations::Operation};
 use crate::Error;
-use filtergraph_algorithms::{PixelCalibrationPlan, PixelSelectionPlan, RegionExtractionPlan};
+use filtergraph_algorithms::{
+    PYRAMID_PUPIL_COUNT, PixelCalibrationPlan, PixelSelectionPlan, PyramidPupilFluxPlan,
+    RegionExtractionPlan,
+};
 
 impl CudaGraphBuilder {
     /// Calibrate raw pixels as flat × (raw − background), including IEEE overflow.
@@ -16,6 +19,23 @@ impl CudaGraphBuilder {
         }
         self.node(raw, plan.len(), |builder, input, output| {
             Operation::calibrate(&builder.stream, &builder.module, plan, input, output)
+        })
+    }
+
+    /// Sum raw UInt16 ADU over each of the four pupil rectangles in configured order.
+    pub fn pyramid_pupil_flux_u16_f64(
+        &mut self,
+        raw: &CudaPort<u16>,
+        plan: &PyramidPupilFluxPlan,
+    ) -> Result<CudaPort<f64>, Error> {
+        let (rows, columns) = plan.image_size();
+        if raw.len != rows * columns {
+            return Err(Error::Invalid(
+                "raw detector extent differs from pupil flux geometry",
+            ));
+        }
+        self.node(raw, PYRAMID_PUPIL_COUNT, |builder, input, output| {
+            Operation::pupil_flux(&builder.module, plan, input, output)
         })
     }
 

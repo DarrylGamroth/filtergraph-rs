@@ -304,3 +304,51 @@ fn padded_detector_preserves_float_bits_and_logical_geometry() {
         assert_pixel_bits(&actual_regions, &expected_regions);
     }
 }
+
+#[test]
+#[ignore = "requires a CUDA device and NVRTC"]
+fn raw_pupil_flux_is_exact_across_overlaps_and_replays() {
+    use filtergraph_algorithms::{NoWorkspace, PyramidPupilFluxPlan};
+
+    let image = (263, 281);
+    let extent = image.0 * image.1;
+    let mut builder = CudaGraphBuilder::new(0).unwrap();
+    let raw = builder.input_u16(extent).unwrap();
+    let short = builder.input_u16(extent - 1).unwrap();
+    let large =
+        PyramidPupilFluxPlan::new(image, (257, 271), vec![[6, 10], [1, 0], [6, 10], [0, 3]])
+            .unwrap();
+    let single =
+        PyramidPupilFluxPlan::new(image, (1, 1), vec![[0, 0], [262, 280], [3, 6], [42, 5]])
+            .unwrap();
+    assert!(builder.pyramid_pupil_flux_u16_f64(&short, &large).is_err());
+    let large_flux = builder.pyramid_pupil_flux_u16_f64(&raw, &large).unwrap();
+    let single_flux = builder.pyramid_pupil_flux_u16_f64(&raw, &single).unwrap();
+    let mut graph = builder.build().unwrap();
+
+    let mut image = vec![u16::MAX; extent];
+    for frame in 0..4 {
+        if frame == 2 {
+            for (i, value) in image.iter_mut().enumerate() {
+                *value = (i * 71 + i / 13) as u16;
+            }
+        } else if frame == 3 {
+            image.fill(0);
+        }
+        graph.upload(&raw, &image).unwrap();
+        graph.process().unwrap();
+        for (plan, port) in [(&large, &large_flux), (&single, &single_flux)] {
+            let mut expected = [0.0; 4];
+            let mut actual = [f64::NAN; 4];
+            plan.process(&mut expected, &mut NoWorkspace, &image)
+                .unwrap();
+            graph.download(port, &mut actual).unwrap();
+            assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+        }
+        if frame < 2 {
+            let mut actual = [0.0; 4];
+            graph.download(&large_flux, &mut actual).unwrap();
+            assert_eq!(actual, [4_564_316_145.0; 4]);
+        }
+    }
+}
