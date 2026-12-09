@@ -6,8 +6,8 @@ use std::ffi::c_void;
 
 use filtergraph_algorithms::LeakyIntegratorPlan;
 use filtergraph_fgn::{
-    ACTIVE_GENERATION_ID, NdarrayFormat, PlanStore, PropertyAdapterError, PropertyRuntime,
-    REQUESTED_GENERATION_ID, abi,
+    ACTIVE_GENERATION_ID, FgnProperties, NdarrayFormat, PlanStore, PropertyAdapterError,
+    PropertyParameterRuntime, PropertyRuntime, REQUESTED_GENERATION_ID, abi,
 };
 
 struct CountingAllocator;
@@ -59,8 +59,8 @@ fn float_property(id: u32, value: f32) -> abi::Property {
     }
 }
 
-fn long(runtime: &PropertyRuntime<LeakyIntegratorPlan<f32>>, id: u32) -> i64 {
-    let value = runtime.get(id).unwrap();
+fn long(runtime: &dyn FgnProperties, id: u32) -> i64 {
+    let value = runtime.property(id).unwrap();
     assert_eq!(value.type_, abi::TYPE_LONG);
     // SAFETY: the type tag was checked above.
     unsafe { value.value.long_integer }
@@ -491,4 +491,44 @@ fn property_update_rejects_bad_abi_strings_without_occupying_publication_slot() 
     assert_eq!(unsafe { runtime.prepare(&assignment, 1, &mut token) }, 0);
     unsafe { runtime.discard(token) };
     assert_eq!(runtime.active_plan().property(info.id), Ok(value));
+}
+
+#[test]
+fn both_property_owners_preserve_backpressure_before_decoding() {
+    let plan = LeakyIntegratorPlan::new(0.5_f32, 0.75).unwrap();
+    let scalar = PropertyRuntime::new(plan).unwrap();
+    let mixed = PropertyParameterRuntime::new(plan).unwrap();
+    let valid = float_property(0, 0.25);
+    let malformed = abi::Property {
+        value: abi::Value {
+            type_: abi::TYPE_STRING,
+            reserved: 0,
+            value: abi::ValueBody {
+                string: c"\xff".as_ptr(),
+            },
+        },
+        ..float_property(0, 0.0)
+    };
+    for owner in [&scalar as &dyn FgnProperties, &mixed] {
+        let mut prepared = core::ptr::null_mut();
+        let mut result = core::ptr::dangling_mut::<c_void>();
+        // SAFETY: both assignments, the terminated byte string and output slots
+        // live throughout these serialized calls. Discard consumes our sole token.
+        unsafe {
+            assert_eq!(owner.prepare(&valid, 1, &mut prepared), 0);
+            assert!(!prepared.is_null());
+            assert_eq!(owner.prepare(&malformed, 1, &mut result), -abi::EBUSY);
+            assert!(result.is_null());
+            result = core::ptr::dangling_mut();
+            assert_eq!(owner.prepare(core::ptr::null(), 0, &mut result), 0);
+            assert!(result.is_null());
+            owner.discard(prepared);
+            result = core::ptr::dangling_mut();
+            assert_eq!(owner.prepare(&malformed, 1, &mut result), -abi::EINVAL);
+            assert!(result.is_null());
+        }
+        assert_eq!(owner.revision(), 0);
+        assert_eq!(long(owner, REQUESTED_GENERATION_ID), 0);
+        assert_eq!(long(owner, ACTIVE_GENERATION_ID), 0);
+    }
 }
