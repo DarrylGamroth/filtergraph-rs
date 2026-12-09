@@ -1,18 +1,28 @@
-//! Prepared CUDA graphs for complete-frame detector and pyramid pupil processing.
+//! Prepared CUDA graphs for detector and pyramid pupil processing.
 #![cfg(feature = "cuda")]
 
+mod block_input;
 mod cublas;
 mod driver;
+mod frame_assembler;
 mod gpu;
 mod graph;
 mod pyramid;
 mod replay;
 
-pub use graph::{CudaGraph, CudaGraphBuilder, CudaPort};
+pub use frame_assembler::CudaDetectorFrameAssembler;
+pub use graph::{CudaBlockCalibration, CudaGraph, CudaGraphBuilder, CudaPort};
 pub use replay::PyramidPupilReconstruction;
 #[cfg(feature = "device-buffers")]
 pub use replay::device::DevicePyramidPupilReconstruction;
 
+use filtergraph_algorithms::{
+    DeclarationPreparationError, DetectorFrameAssemblerProcessError,
+    DetectorReadoutCalibrationError, DetectorReadoutCalibrationProcessError,
+    DetectorReadoutProfileError, PixelCalibrationError,
+    PixelCalibrationReadoutU16F32PreparationError, PixelCalibrationRowU16F32PreparationError,
+    PixelCalibrationRowU16F32ProcessError, ProcessError,
+};
 use gpu::{DeviceMatrix, Gpu};
 
 /// Preparation, execution and sample errors.
@@ -20,6 +30,30 @@ use gpu::{DeviceMatrix, Gpu};
 pub enum Error {
     #[error("{0}")]
     Invalid(&'static str),
+    #[error(transparent)]
+    RowCalibrationPreparation(
+        #[from] DeclarationPreparationError<PixelCalibrationRowU16F32PreparationError>,
+    ),
+    #[error(transparent)]
+    ReadoutCalibrationPreparation(
+        #[from] DeclarationPreparationError<PixelCalibrationReadoutU16F32PreparationError>,
+    ),
+    #[error(transparent)]
+    RowCalibrationSample(#[from] PixelCalibrationRowU16F32ProcessError),
+    #[error(transparent)]
+    ReadoutCalibrationSample(#[from] DetectorReadoutCalibrationProcessError),
+    #[error(transparent)]
+    RowCalibrationParameter(#[from] PixelCalibrationError),
+    #[error(transparent)]
+    ReadoutCalibrationParameter(#[from] DetectorReadoutCalibrationError),
+    #[error(transparent)]
+    BlockExtent(#[from] ProcessError),
+    #[error(transparent)]
+    DetectorFrameAssemblerPreparation(
+        #[from] DeclarationPreparationError<DetectorReadoutProfileError>,
+    ),
+    #[error(transparent)]
+    DetectorFrameAssembler(#[from] DetectorFrameAssemblerProcessError),
     #[error("missing CUDA library: {0}")]
     MissingLibrary(&'static str),
     #[error("incompatible CUDA driver or CUDA 13 library")]

@@ -72,9 +72,9 @@ fn checked_extent<T>(len: usize) -> Result<u64, Error> {
     Ok(len as u64)
 }
 
-const THREADS: u32 = 256;
+pub(crate) const THREADS: u32 = 256;
 
-fn grid(len: u64) -> (u32, u32, u32) {
+pub(crate) fn grid(len: u64) -> (u32, u32, u32) {
     (len.div_ceil(u64::from(THREADS)).min(65_535) as u32, 1, 1)
 }
 

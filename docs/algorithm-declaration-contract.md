@@ -623,9 +623,16 @@ extent that does not divide the prepared lines per region.
 
 Every block MUST carry transport-neutral detector-frame sequence, acquisition
 ordinal, terminal, corruption, and discontinuity information. Ordinal zero
-MUST begin a frame. Later ordinals MUST be contiguous, use the same sequence,
-and MUST NOT assert discontinuity. The terminal indication MUST agree exactly
-with the last prepared ordinal. A missing start, changed sequence, skipped or
+MUST begin a frame. Later ordinals MUST be contiguous and MUST NOT assert
+discontinuity. The frame assembler MUST match the first block's physical
+acquisition identity when present. When absent, it MUST match the publication
+sequence. Identity presence and the presence and values of exposure start,
+exposure duration, reference timestamp, optical classification, and electrical
+trigger classification MUST agree across the frame. The completed frame MUST
+carry the terminal block's publication sequence and timestamp. Readout
+operations accepting only a detector-frame sequence MUST continue to match
+that sequence. The terminal indication MUST agree exactly with the last
+prepared ordinal. A missing start, mismatched acquisition, skipped or
 duplicate ordinal, invalid terminal indication, mid-frame discontinuity, or
 corruption MUST abandon the partial frame without publishing output and MUST
 mark the next completed output discontinuous.

@@ -1,7 +1,10 @@
 //! Fixed-address CUDA graphs assembled from complete-frame FilterGraph operations.
 
+mod block_calibration;
 mod detector;
-mod operations;
+pub(crate) mod operations;
+
+pub use block_calibration::CudaBlockCalibration;
 
 use crate::{
     Error,
@@ -40,7 +43,7 @@ impl<T> CudaPort<T> {
     }
 }
 
-fn byte_extent<T>(len: usize) -> Result<usize, Error> {
+pub(crate) fn byte_extent<T>(len: usize) -> Result<usize, Error> {
     let bytes = len.checked_mul(size_of::<T>());
     bytes
         .filter(|&n| n > 0 && n <= u32::MAX as usize && n <= isize::MAX as usize)

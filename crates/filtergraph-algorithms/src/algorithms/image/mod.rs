@@ -4,6 +4,13 @@
 //! through PDE/ADU coefficients to PDE. Selection and region extraction only
 //! reorder or copy values and therefore preserve their input unit.
 
+/// Return a detector element count that fits one portable FP32 array and a native slice.
+pub(crate) fn f32_detector_elements((rows, columns): (usize, usize)) -> Option<usize> {
+    let max_bytes = (u32::MAX as usize).min(isize::MAX as usize);
+    rows.checked_mul(columns)
+        .filter(|&count| count <= max_bytes / size_of::<f32>())
+}
+
 mod pixel_calibration;
 mod pixel_calibration_f32;
 pub use pixel_calibration_f32::*;

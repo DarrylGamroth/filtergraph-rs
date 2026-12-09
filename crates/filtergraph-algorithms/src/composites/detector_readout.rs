@@ -3,6 +3,8 @@
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::{fmt, mem};
 
+use crate::{AlgorithmProcessResult, SampleMetadata};
+
 /// One prepared detector readout region.
 ///
 /// Coordinates and steps use `(row, column)` order. Steps describe movement
@@ -439,6 +441,11 @@ impl DetectorReadoutPlan {
         self.detector_indices.len()
     }
 
+    /// Returns the row-major detector indices for all blocks in acquisition order.
+    pub fn detector_indices(&self) -> &[usize] {
+        &self.detector_indices
+    }
+
     /// Returns the acquisition ordinal at which one detector coordinate arrives.
     pub fn arrival_ordinal(&self, row: usize, column: usize) -> Option<usize> {
         let (rows, columns) = self.detector_size;
@@ -612,6 +619,15 @@ impl DetectorReadoutFrame {
         info: DetectorReadoutBlockInfo,
         blocks: usize,
     ) -> Result<(), DetectorReadoutDropReason> {
+        self.accept_with(info, blocks, |sequence| sequence == info.sequence)
+    }
+
+    fn accept_with(
+        &mut self,
+        info: DetectorReadoutBlockInfo,
+        blocks: usize,
+        same_acquisition: impl FnOnce(u64) -> bool,
+    ) -> Result<(), DetectorReadoutDropReason> {
         if info.corrupted {
             self.abandon();
             return Err(DetectorReadoutDropReason::Corrupted);
@@ -634,7 +650,7 @@ impl DetectorReadoutFrame {
                 self.abandon();
                 return Err(DetectorReadoutDropReason::MissingStart);
             };
-            if sequence != info.sequence {
+            if !same_acquisition(sequence) {
                 self.abandon();
                 return Err(DetectorReadoutDropReason::Sequence);
             }
@@ -731,7 +747,7 @@ impl DetectorFrameAssemblerPlan {
     {
         DetectorFrameAssemblerWorkspace {
             detector: vec![T::default(); self.readout.detector_elements()].into_boxed_slice(),
-            frame: DetectorReadoutFrame::new(),
+            state: DetectorFrameAssemblerState::default(),
         }
     }
 
@@ -743,34 +759,185 @@ impl DetectorFrameAssemblerPlan {
         block: &[T],
         info: DetectorReadoutBlockInfo,
     ) -> Result<DetectorReadoutResult, DetectorFrameAssemblerError> {
-        if output.len() != self.readout.detector_elements() {
-            return Err(DetectorFrameAssemblerError::OutputExtent {
-                expected: self.readout.detector_elements(),
-                actual: output.len(),
-            });
-        }
-        if block.len() != self.readout.block_elements() {
-            return Err(DetectorFrameAssemblerError::InputExtent {
-                expected: self.readout.block_elements(),
-                actual: block.len(),
-            });
-        }
-        if let Err(reason) = workspace.frame.accept(info, self.readout.blocks()) {
-            return Ok(DetectorReadoutResult::Dropped(reason));
-        }
-        self.readout
-            .scatter_block(&mut workspace.detector, block, info.ordinal)
-            .expect("validated extents and admitted ordinal");
-        if !info.terminal {
-            return Ok(DetectorReadoutResult::Pending);
-        }
-        output.copy_from_slice(&workspace.detector);
-        let result = DetectorReadoutResult::Complete {
-            sequence: info.sequence,
-            discontinuity: workspace.frame.discontinuity(),
+        self.validate_extents(block.len(), output.len())?;
+        self.store_admitted(&mut workspace.state, info, None, |ordinal, terminal| {
+            self.store_block(output, &mut workspace.detector, block, ordinal, terminal);
+            Ok(())
+        })
+    }
+
+    /// Process portable readout metadata and assemble an admitted block in external storage.
+    ///
+    /// `store` receives the admitted acquisition ordinal and whether this block completes
+    /// the frame. It must store that block and, on completion, publish the assembled frame.
+    /// A storage error leaves the acquisition state unchanged.
+    pub fn process_sample<E>(
+        &self,
+        state: &mut DetectorFrameAssemblerState,
+        block_elements: usize,
+        frame_elements: usize,
+        sample: Option<SampleMetadata>,
+        store: impl FnOnce(usize, bool) -> Result<(), E>,
+    ) -> Result<AlgorithmProcessResult, E>
+    where
+        E: From<DetectorFrameAssemblerProcessError>,
+    {
+        // Match native declaration port validation before consuming metadata.
+        self.validate_block_extent(block_elements)
+            .and_then(|()| self.validate_frame_extent(frame_elements))
+            .map_err(DetectorFrameAssemblerProcessError::from)?;
+        let (sample, info) = state.sample_info(sample)?;
+        self.store_sample(state, sample, info, store)
+    }
+
+    fn store_sample<E>(
+        &self,
+        state: &mut DetectorFrameAssemblerState,
+        sample: SampleMetadata,
+        info: DetectorReadoutBlockInfo,
+        store: impl FnOnce(usize, bool) -> Result<(), E>,
+    ) -> Result<AlgorithmProcessResult, E> {
+        let publication = match self.store_admitted(state, info, Some(sample), store)? {
+            DetectorReadoutResult::Dropped(_) | DetectorReadoutResult::Pending => {
+                AlgorithmProcessResult::deferred()
+            }
+            DetectorReadoutResult::Complete { discontinuity, .. } => {
+                AlgorithmProcessResult::complete_with_metadata(
+                    sample
+                        .with_offset(0)
+                        .with_terminal(true)
+                        .with_discontinuity(discontinuity)
+                        .with_corrupted(false),
+                )
+            }
         };
-        workspace.frame.complete();
+        Ok(publication)
+    }
+
+    fn validate_extents(
+        &self,
+        block_elements: usize,
+        frame_elements: usize,
+    ) -> Result<(), DetectorFrameAssemblerError> {
+        self.validate_frame_extent(frame_elements)?;
+        self.validate_block_extent(block_elements)
+    }
+
+    fn validate_frame_extent(&self, actual: usize) -> Result<(), DetectorFrameAssemblerError> {
+        let expected = self.readout.detector_elements();
+        if actual != expected {
+            return Err(DetectorFrameAssemblerError::OutputExtent { expected, actual });
+        }
+        Ok(())
+    }
+
+    fn validate_block_extent(&self, actual: usize) -> Result<(), DetectorFrameAssemblerError> {
+        let expected = self.readout.block_elements();
+        if actual != expected {
+            return Err(DetectorFrameAssemblerError::InputExtent { expected, actual });
+        }
+        Ok(())
+    }
+
+    fn store_admitted<E>(
+        &self,
+        state: &mut DetectorFrameAssemblerState,
+        info: DetectorReadoutBlockInfo,
+        sample: Option<SampleMetadata>,
+        store: impl FnOnce(usize, bool) -> Result<(), E>,
+    ) -> Result<DetectorReadoutResult, E> {
+        let mut frame = state.frame;
+        let admission = frame.accept_with(info, self.readout.blocks(), |sequence| match sample {
+            Some(sample) => state
+                .first_sample
+                .unwrap_or_else(|| SampleMetadata::new(sequence, 0))
+                .same_acquisition(sample),
+            None => sequence == info.sequence,
+        });
+        let result = match admission {
+            Err(reason) => DetectorReadoutResult::Dropped(reason),
+            Ok(()) => {
+                store(info.ordinal, info.terminal)?;
+                if info.terminal {
+                    let discontinuity = frame.discontinuity();
+                    frame.complete();
+                    DetectorReadoutResult::Complete {
+                        sequence: info.sequence,
+                        discontinuity,
+                    }
+                } else {
+                    DetectorReadoutResult::Pending
+                }
+            }
+        };
+        state.frame = frame;
+        state.first_sample = match result {
+            DetectorReadoutResult::Pending if info.ordinal == 0 => sample,
+            DetectorReadoutResult::Pending => state.first_sample,
+            _ => None,
+        };
         Ok(result)
+    }
+
+    fn store_block<T: Copy>(
+        &self,
+        output: &mut [T],
+        detector: &mut [T],
+        block: &[T],
+        ordinal: usize,
+        terminal: bool,
+    ) {
+        self.readout
+            .scatter_block(detector, block, ordinal)
+            .expect("validated extents and admitted ordinal");
+        if terminal {
+            output.copy_from_slice(detector);
+        }
+    }
+}
+
+/// Acquisition state for an assembler with externally managed detector storage.
+#[derive(Debug)]
+pub struct DetectorFrameAssemblerState {
+    frame: DetectorReadoutFrame,
+    first_sample: Option<SampleMetadata>,
+}
+
+impl Default for DetectorFrameAssemblerState {
+    fn default() -> Self {
+        Self {
+            frame: DetectorReadoutFrame::new(),
+            first_sample: None,
+        }
+    }
+}
+
+impl DetectorFrameAssemblerState {
+    /// Abandons any partial detector frame.
+    pub fn reset(&mut self) {
+        self.frame.abandon();
+        self.first_sample = None;
+    }
+
+    fn sample_info(
+        &mut self,
+        sample: Option<SampleMetadata>,
+    ) -> Result<(SampleMetadata, DetectorReadoutBlockInfo), DetectorFrameAssemblerProcessError>
+    {
+        let Some(sample) = sample else {
+            self.reset();
+            return Err(DetectorFrameAssemblerProcessError::MissingSampleMetadata);
+        };
+        let ordinal = usize::try_from(sample.offset())
+            .map_err(|_| DetectorFrameAssemblerProcessError::OrdinalOverflow)?;
+        let info = DetectorReadoutBlockInfo {
+            sequence: sample.sequence(),
+            ordinal,
+            terminal: sample.is_terminal(),
+            discontinuity: sample.is_discontinuous(),
+            corrupted: sample.is_corrupted(),
+        };
+        Ok((sample, info))
     }
 }
 
@@ -778,18 +945,18 @@ impl DetectorFrameAssemblerPlan {
 #[derive(Debug)]
 pub struct DetectorFrameAssemblerWorkspace<T> {
     detector: Box<[T]>,
-    frame: DetectorReadoutFrame,
+    state: DetectorFrameAssemblerState,
 }
 
 impl<T> DetectorFrameAssemblerWorkspace<T> {
     /// Returns the active detector-frame sequence, if any.
     pub const fn sequence(&self) -> Option<u64> {
-        self.frame.sequence()
+        self.state.frame.sequence()
     }
 
     /// Abandons any partial detector frame.
     pub fn reset(&mut self) {
-        self.frame.abandon();
+        self.state.reset();
     }
 }
 
@@ -865,6 +1032,8 @@ crate::filtergraph_algorithm! {
                 publication = conditional;
         }
         prepare |configuration| {
+            crate::algorithms::f32_detector_elements(configuration.detector_size)
+                .ok_or(crate::DetectorReadoutProfileError::Mapping(crate::DetectorReadoutError::ExtentOverflow))?;
             let readout = DetectorReadoutPlan::from_i32_coordinate_steps(
                 configuration.detector_size,
                 configuration.region_lines,
@@ -880,38 +1049,23 @@ crate::filtergraph_algorithm! {
         }
         prepare_error = DetectorReadoutProfileError;
         process |plan, workspace| {
-            let Some(sample) = readout_sample else {
-                workspace.reset();
-                return Err(DetectorFrameAssemblerProcessError::MissingSampleMetadata);
-            };
-            let ordinal = usize::try_from(sample.offset())
-                .map_err(|_| DetectorFrameAssemblerProcessError::OrdinalOverflow)?;
-            let result = plan.process_block(
-                detector_frame,
-                workspace,
-                readout_block,
-                DetectorReadoutBlockInfo {
-                    sequence: sample.sequence(),
-                    ordinal,
-                    terminal: sample.is_terminal(),
-                    discontinuity: sample.is_discontinuous(),
-                    corrupted: sample.is_corrupted(),
+            let (sample, info) = workspace.state.sample_info(readout_sample)?;
+            plan.validate_extents(readout_block.len(), detector_frame.len())?;
+            plan.store_sample(
+                &mut workspace.state,
+                sample,
+                info,
+                |ordinal, terminal| {
+                    plan.store_block(
+                        detector_frame,
+                        &mut workspace.detector,
+                        readout_block,
+                        ordinal,
+                        terminal,
+                    );
+                    Ok(())
                 },
-            )?;
-            Ok(match result {
-                DetectorReadoutResult::Pending | DetectorReadoutResult::Dropped(_) => {
-                    crate::AlgorithmProcessResult::deferred()
-                }
-                DetectorReadoutResult::Complete {
-                    sequence: _,
-                    discontinuity,
-                } => crate::AlgorithmProcessResult::complete_with_metadata(
-                    sample.with_offset(0)
-
-                        .with_terminal(true)
-                        .with_discontinuity(discontinuity).with_corrupted(false),
-                ),
-            })
+            )
         }
         process_error = DetectorFrameAssemblerProcessError;
         reset |_plan, workspace| {
