@@ -1,7 +1,6 @@
 //! Unified bounded publication for plans with scalar properties and an ndarray parameter.
 
 use core::ffi::c_void;
-use core::ptr;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use filtergraph_algorithms::{AlgorithmProperties, property_values_equal};
@@ -11,8 +10,8 @@ use crate::parameter::{
     parameter_sequence_info,
 };
 use crate::properties::{
-    ACTIVE_GENERATION_ID, AdaptedPlan, FGN_GENERATION_MAX, PropertyAdapterError, PropertySchema,
-    REQUESTED_GENERATION_ID, assignment_from_abi,
+    ACTIVE_GENERATION_ID, AdaptedPlan, PropertyAdapterError, PropertySchema,
+    REQUESTED_GENERATION_ID,
 };
 use crate::{FgnProperties, PlanStore, abi, publication::Publication};
 
@@ -100,46 +99,16 @@ where
         n_properties: u32,
         result: *mut *mut c_void,
     ) -> i32 {
-        if result.is_null() {
-            return -abi::EINVAL;
-        }
-        // SAFETY: result was checked above and is lent for this callback.
+        // SAFETY: the caller lends the ABI assignments and the writable result slot.
         unsafe {
-            *result = ptr::null_mut();
-        }
-        if n_properties == 0 {
-            return 0;
-        }
-        if properties.is_null() {
-            return -abi::EINVAL;
-        }
-        if self.requested_generation.load(Ordering::Acquire) >= FGN_GENERATION_MAX {
-            return -abi::EOVERFLOW;
-        }
-        // SAFETY: the caller supplies n_properties initialized ABI entries.
-        let properties = unsafe { core::slice::from_raw_parts(properties, n_properties as usize) };
-        match self.publication.prepare(
-            UpdateKind::Property(0),
-            |active| -> Result<AdaptedPlan<P>, ()> {
-                let mut assignments = Vec::with_capacity(properties.len());
-                for property in properties {
-                    assignments.push(unsafe { assignment_from_abi(property) }.map_err(|_| ())?);
-                }
-                let replacement = active
-                    .plan()
-                    .prepare_properties(assignments.as_slice())
-                    .map_err(|_| ())?;
-                AdaptedPlan::new(replacement, &self.schema).map_err(|_| ())
-            },
-        ) {
-            Ok(prepared) => {
-                // SAFETY: result is writable for this callback.
-                unsafe {
-                    *result = prepared;
-                }
-                0
-            }
-            Err(error) => -error,
+            self.publication.prepare_properties(
+                UpdateKind::Property(0),
+                &self.schema,
+                &self.requested_generation,
+                properties,
+                n_properties,
+                result,
+            )
         }
     }
 

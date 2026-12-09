@@ -19,7 +19,7 @@ pub const REQUESTED_GENERATION_ID: u32 = u32::MAX - 1;
 /// Adapter-local ID for the property generation used by processing.
 pub const ACTIVE_GENERATION_ID: u32 = u32::MAX;
 
-pub(crate) const FGN_GENERATION_MAX: u64 = i64::MAX as u64;
+const FGN_GENERATION_MAX: u64 = i64::MAX as u64;
 
 /// Failure while admitting a FilterGraph property surface to FGN.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -373,6 +373,68 @@ where
     }
 }
 
+impl<P, K> Publication<AdaptedPlan<P>, K>
+where
+    P: AlgorithmProperties + Send + Sync,
+    K: Copy + Send + Sync,
+{
+    /// Prepare an FGN scalar write using the owner's publication kind.
+    ///
+    /// # Safety
+    ///
+    /// The serial control caller lends the ABI assignments, their strings and
+    /// the writable result slot for this call.
+    pub(crate) unsafe fn prepare_properties(
+        &self,
+        kind: K,
+        schema: &PropertySchema,
+        requested_generation: &AtomicU64,
+        properties: *const abi::Property,
+        n_properties: u32,
+        result: *mut *mut c_void,
+    ) -> i32 {
+        if result.is_null() {
+            return -abi::EINVAL;
+        }
+        // SAFETY: result was checked above and is lent for this callback. An
+        // empty transaction is a successful capacity-free no-op.
+        unsafe {
+            *result = ptr::null_mut();
+        }
+        if n_properties == 0 {
+            return 0;
+        }
+        if properties.is_null() {
+            return -abi::EINVAL;
+        }
+        if requested_generation.load(Ordering::Acquire) >= FGN_GENERATION_MAX {
+            return -abi::EOVERFLOW;
+        }
+        // SAFETY: the caller supplies n_properties initialized ABI entries.
+        let properties = unsafe { core::slice::from_raw_parts(properties, n_properties as usize) };
+        match self.prepare(kind, |active| {
+            let mut assignments = Vec::with_capacity(properties.len());
+            for property in properties {
+                assignments.push(unsafe { assignment_from_abi(property) }.map_err(|_| ())?);
+            }
+            let replacement = active
+                .plan
+                .prepare_properties(assignments.as_slice())
+                .map_err(|_| ())?;
+            AdaptedPlan::new(replacement, schema).map_err(|_| ())
+        }) {
+            Ok(prepared) => {
+                // SAFETY: result is writable for this callback.
+                unsafe {
+                    *result = prepared;
+                }
+                0
+            }
+            Err(error) => -error,
+        }
+    }
+}
+
 /// Two-slot, single-control-owner property publication for an FGN plugin instance.
 ///
 /// Preparation allocates and validates on the serial control path. FGN calls
@@ -447,44 +509,16 @@ where
         n_properties: u32,
         result: *mut *mut c_void,
     ) -> i32 {
-        if result.is_null() {
-            return -abi::EINVAL;
-        }
-        // SAFETY: result was checked above and is lent for this callback. An
-        // empty transaction is a successful capacity-free no-op.
+        // SAFETY: the caller lends the ABI assignments and the writable result slot.
         unsafe {
-            *result = ptr::null_mut();
-        }
-        if n_properties == 0 {
-            return 0;
-        }
-        if properties.is_null() {
-            return -abi::EINVAL;
-        }
-        if self.requested_generation.load(Ordering::Acquire) >= FGN_GENERATION_MAX {
-            return -abi::EOVERFLOW;
-        }
-        // SAFETY: the caller supplies n_properties initialized ABI entries.
-        let properties = unsafe { core::slice::from_raw_parts(properties, n_properties as usize) };
-        match self.publication.prepare(0, |active| {
-            let mut assignments = Vec::with_capacity(properties.len());
-            for property in properties {
-                assignments.push(unsafe { assignment_from_abi(property) }.map_err(|_| ())?);
-            }
-            let replacement = active
-                .plan
-                .prepare_properties(assignments.as_slice())
-                .map_err(|_| ())?;
-            AdaptedPlan::new(replacement, &self.schema).map_err(|_| ())
-        }) {
-            Ok(prepared) => {
-                // SAFETY: result is writable for this callback.
-                unsafe {
-                    *result = prepared;
-                }
-                0
-            }
-            Err(error) => -error,
+            self.publication.prepare_properties(
+                0,
+                &self.schema,
+                &self.requested_generation,
+                properties,
+                n_properties,
+                result,
+            )
         }
     }
 
@@ -541,7 +575,7 @@ pub(crate) fn long_value(generation: u64) -> abi::Value {
     }
 }
 
-pub(crate) unsafe fn assignment_from_abi<'a>(
+unsafe fn assignment_from_abi<'a>(
     property: &'a abi::Property,
 ) -> Result<PropertyAssignment<'a>, i32> {
     let value = match property.value.type_ {
