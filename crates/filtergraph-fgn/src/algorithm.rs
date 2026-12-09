@@ -1906,12 +1906,20 @@ where
         let plans = DeclarationPlans::<D>::from_plan(plan)?;
         let priming = prime_on_input
             .map(|name| {
-                let mut data_inputs = D::PORTS.iter().zip(&portable_formats).filter(|(port, _)| {
-                    port.direction() == PortDirection::Input && port.role() == PortRole::Data
-                });
-                let (port, format) = data_inputs.next().ok_or(abi::EINVAL)?;
+                // Constraint feedback is independent of measurement validity.
+                // A second measurement input needs its own priming check.
+                let mut measurement_inputs = D::PORTS
+                    .iter()
+                    .zip(&portable_formats)
+                    .filter(|(port, format)| {
+                        port.direction() == PortDirection::Input
+                            && port.role() == PortRole::Data
+                            && format.schema()
+                                != filtergraph_algorithms::schemas::CONTROLLER_CONSTRAINT_FEEDBACK_V1
+                    });
+                let (port, format) = measurement_inputs.next().ok_or(abi::EINVAL)?;
                 if port.name() != name
-                    || data_inputs.next().is_some()
+                    || measurement_inputs.next().is_some()
                     || format.element_type() != ElementType::F32
                     || format.schema()
                         != filtergraph_algorithms::schemas::CONTROLLER_RESIDUAL_ERROR_V1

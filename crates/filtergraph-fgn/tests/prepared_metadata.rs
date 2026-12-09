@@ -3,7 +3,8 @@ use core::ffi::{CStr, c_void};
 use filtergraph_algorithms::{
     AlgorithmConfiguration, AlgorithmDeclaration, AlgorithmInputs, AlgorithmOutputs, AlgorithmPort,
     AlgorithmProcessResult, ChoppedDetectorDifferenceF32, ChoppedImageDifferenceF32 as Chopped,
-    LeakyIntegratorF32, PreparedAlgorithm, SccPixelResidualF32,
+    ClosedLoopIntegratorF32, LeakyIntegratorF32, PreparedAlgorithm, SccPixelResidualF32,
+    ValidityGatedClosedLoopIntegratorF32,
 };
 use filtergraph_fgn::{AlgorithmDescriptor, abi};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -527,13 +528,48 @@ impl Frames {
 fn a_rejected_native_residual_withdraws_previous_priming() {
     let owned = AlgorithmDescriptor::new::<LeakyIntegratorF32>().unwrap();
     let descriptor = owned.as_abi();
-    let instance = Instance::new(
+    verify_residual_priming(
         descriptor,
         c"{\"extent\":2,\"initial_state\":0.0,\"prime_on_input\":\"input\",\
           \"input_schema\":\"pipewireao/controller-residual-error-f32/1\",\
           \"output_schema\":\"pipewireao/controller-command-f32/1\"}",
-    )
-    .unwrap();
+        false,
+    );
+}
+
+#[test]
+fn a_feedback_controller_primes_only_from_its_residual() {
+    let owned = AlgorithmDescriptor::new::<ClosedLoopIntegratorF32>().unwrap();
+    let descriptor = owned.as_abi();
+    assert!(matches!(
+        Instance::new(
+            descriptor,
+            c"{\"state_length\":2,\"prime_on_input\":\"constraint-feedback\"}",
+        ),
+        Err(rc) if rc == -abi::EINVAL
+    ));
+    verify_residual_priming(
+        descriptor,
+        c"{\"state_length\":2,\"prime_on_input\":\"residual-error\"}",
+        true,
+    );
+}
+
+#[test]
+fn a_validity_gated_controller_rejects_residual_only_priming() {
+    let owned = AlgorithmDescriptor::new::<ValidityGatedClosedLoopIntegratorF32>().unwrap();
+    assert!(matches!(
+        Instance::new(
+            owned.as_abi(),
+            c"{\"state_length\":2,\"validity_length\":1,\"validity_schema\":\"test.validity/1\",\
+              \"prime_on_input\":\"residual-error\"}",
+        ),
+        Err(rc) if rc == -abi::EINVAL
+    ));
+}
+
+fn verify_residual_priming(descriptor: &abi::Descriptor, config: &CStr, has_feedback: bool) {
+    let instance = Instance::new(descriptor, config).unwrap();
     let property_id = |name: &CStr| {
         for index in 0.. {
             let mut info = core::mem::MaybeUninit::<abi::PropertyInfo>::uninit();
@@ -587,21 +623,42 @@ fn a_rejected_native_residual_withdraws_previous_priming() {
         descriptor.commit_props.unwrap()(instance.data, prepared);
         assert_eq!(descriptor.activate.unwrap()(instance.data), 0);
     }
-    let formats = instance.formats::<2>();
+    let formats = if has_feedback {
+        instance.formats::<4>().to_vec()
+    } else {
+        instance.formats::<2>().to_vec()
+    };
     let mut residual = Packet::new(vec![3.0f32, -2.0], ALL);
+    let mut feedback = Packet::new(vec![0.0f32, 0.0], ALL);
+    feedback.acquisition(1, 1, 2);
     let mut command = Packet::new(vec![0.0f32, 0.0], ALL);
+    let mut state = Packet::new(vec![0.0f32, 0.0], ALL);
     let mut process = |residual: &mut Packet<f32>| {
+        let mut inputs = vec![residual.abi(formats[0])];
+        let mut outputs = Vec::new();
+        if has_feedback {
+            inputs.push(feedback.abi(formats[1]));
+            outputs.push(command.abi(formats[2]));
+            outputs.push(state.abi(formats[3]));
+        } else {
+            outputs.push(command.abi(formats[1]));
+        }
         // SAFETY: each packet owns distinct, live ABI records for this synchronous call.
         unsafe {
             descriptor.process.unwrap()(
                 instance.data,
-                &residual.abi(formats[0]),
-                1,
-                &mut command.abi(formats[1]),
-                1,
+                inputs.as_ptr(),
+                inputs.len() as u32,
+                outputs.as_mut_ptr(),
+                outputs.len() as u32,
             )
         }
     };
+    if has_feedback {
+        let mut unmarked = Packet::new(vec![3.0f32, -2.0], &[]);
+        assert_eq!(process(&mut unmarked), 0);
+        assert!(!read_primed());
+    }
     residual.acquisition(1, 1, 2);
     assert_eq!(process(&mut residual), 0);
     assert!(read_primed());

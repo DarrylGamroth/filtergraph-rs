@@ -94,16 +94,21 @@ acquisition identity to a node. Nodes that declare a bounded, allocation-free
 data-loop reset can enable it. The modal LQG configuration is described in
 [Pair a slow exposure with a fast applied command](exposure-mean.md).
 
-Set `prime_on_input = input` in a `leaky-integrator-f32` configuration to
-publish `<node>:closed.primed` as a read-only Boolean in native `PropInfo` and
-`Props`. The named input must be the controller's sole data input, use the
-`pipewireao/controller-residual-error-f32/1` schema, and carry acquisition
-identity and exposure duration. Set `props = { closed = false }` to start
-this controller open. Initial activation requires an open plan, and the first
+Set `prime_on_input = input` for `leaky-integrator-f32`, or
+`prime_on_input = residual-error` for `closed-loop-integrator-f32`. The
+controller publishes `<node>:closed.primed` as a read-only Boolean in native
+`PropInfo` and `Props`. The selected input must be a data input with the
+`pipewireao/controller-residual-error-f32/1` schema and support acquisition
+identity and exposure duration. Constraint feedback remains a separate data
+input and cannot supply the priming evidence. Preparation rejects
+`prime_on_input` on a controller with a separate measurement-validity input
+because the residual alone cannot establish validity. Set `props = { closed = false }`
+to start this controller open. Initial activation requires an open plan, and the first
 cycle verifies the applied value before executing the integrator. Feed this
 input from a measurement path that establishes usable residuals. For a chopped
-measurement, that path must
-establish a valid pair before delivering a residual to the integrator.
+measurement, that path must establish a valid pair before delivering a residual.
+A sensor that emits a finite placeholder during normalization or a dark
+exposure needs upstream validity handling before selecting this guard.
 
 The value starts false and follows the latest residual processed with `closed`
 false. It requires finite data, a positive acquisition sequence and exposure
