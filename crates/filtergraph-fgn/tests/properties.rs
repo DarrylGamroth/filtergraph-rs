@@ -59,8 +59,8 @@ fn float_property(id: u32, value: f32) -> abi::Property {
     }
 }
 
-fn long(runtime: &PropertyRuntime<LeakyIntegratorPlan<f32>>, id: u32) -> i64 {
-    let value = runtime.get(id).unwrap();
+fn long(runtime: &dyn FgnProperties, id: u32) -> i64 {
+    let value = runtime.property(id).unwrap();
     assert_eq!(value.type_, abi::TYPE_LONG);
     // SAFETY: the type tag was checked above.
     unsafe { value.value.long_integer }
@@ -496,7 +496,7 @@ fn property_update_rejects_bad_abi_strings_without_occupying_publication_slot() 
 #[test]
 fn both_property_owners_preserve_backpressure_before_decoding() {
     let plan = LeakyIntegratorPlan::new(0.5_f32, 0.75).unwrap();
-    let scalar = PropertyRuntime::new(plan.clone()).unwrap();
+    let scalar = PropertyRuntime::new(plan).unwrap();
     let mixed = PropertyParameterRuntime::new(plan).unwrap();
     let valid = float_property(0, 0.25);
     let malformed = abi::Property {
@@ -528,5 +528,7 @@ fn both_property_owners_preserve_backpressure_before_decoding() {
             assert!(result.is_null());
         }
         assert_eq!(owner.revision(), 0);
+        assert_eq!(long(owner, REQUESTED_GENERATION_ID), 0);
+        assert_eq!(long(owner, ACTIVE_GENERATION_ID), 0);
     }
 }
