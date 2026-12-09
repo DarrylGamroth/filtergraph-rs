@@ -772,7 +772,7 @@ crate::filtergraph_algorithm! {
         inputs {
             residual_error: f32 [state_length] = "residual-error", schema = crate::schemas::CONTROLLER_RESIDUAL_ERROR_V1, optional_sample_metadata = ["chopped_image_kind", "trigger_state", "acquisition_identity", "exposure_duration_nanoseconds"];
             constraint_feedback: f32 [state_length] = "constraint-feedback", schema = crate::schemas::CONTROLLER_CONSTRAINT_FEEDBACK_V1;
-            measurement_validity: bool [validity_length] = "measurement-validity", schema = configuration.validity_schema.as_str();
+            measurement_validity: bool [validity_length] = "measurement-validity", schema = configuration.validity_schema.as_str(), optional_sample_metadata = ["acquisition_identity"];
         }
         outputs {
             correction: f32 [state_length] = "correction", schema = crate::schemas::CONTROLLER_COMMAND_V1, metadata_from = "residual-error";

@@ -96,15 +96,18 @@ data-loop reset can enable it. The modal LQG configuration is described in
 
 Set `prime_on_input = input` for `leaky-integrator-f32`, or
 `prime_on_input = residual-error` for `closed-loop-integrator-f32`. The
+same residual selection applies to `validity-gated-closed-loop-integrator-f32`
+when its Boolean measurement validity accompanies the same acquisition. The
 controller publishes `<node>:closed.primed` as a read-only Boolean in native
 `PropInfo` and `Props`. The selected input must be a data input with the
 `pipewireao/controller-residual-error-f32/1` schema and support acquisition
 identity and exposure duration. Constraint feedback remains a separate data
-input and cannot supply the priming evidence. Preparation rejects
-`prime_on_input` on a controller with a separate measurement-validity input
-because the residual alone cannot establish validity. Set `props = { closed = false }`
-to start this controller open. Initial activation requires an open plan, and the first
-cycle verifies the applied value before executing the integrator. Feed this
+input and cannot supply the priming evidence. The validity-gated controller
+also requires every element of its measurement validity to be true. An absent,
+corrupted or different acquisition on that port clears priming.
+Set `props = { closed = false }` to start this controller open. Initial
+activation requires an open plan, and the first cycle verifies the applied
+value before executing the integrator. Feed this
 input from a measurement path that establishes usable residuals. For a chopped
 measurement, that path must establish a valid pair before delivering a residual.
 A sensor that emits a finite placeholder during normalization or a dark
@@ -114,7 +117,10 @@ The value starts false and follows the latest residual processed with `closed`
 false. It requires finite data, a positive acquisition sequence and exposure
 duration, and an uncorrupted sample. Rejection, closure, deactivation and reset
 clear the observation. Deactivation and reset preserve the applied closure
-setting. Changes to the observation trigger native property publication while
+setting. If an upstream rejection ends the graph cycle before the controller
+runs, the controller retains its previous observation until its next process
+callback, deactivation or reset.
+Changes to the observation trigger native property publication while
 leaving the requested and active property generations unchanged. Session
 admission and authorization of Close belong to the client that manages the session.
 
