@@ -64,13 +64,20 @@ unsafe fn calibrate_pixels(
         let detector = offset + index;
         // The host bounds the calibration window and the two block buffers.
         unsafe {
-            let value = f32::from(raw.add(index).read()) - background.add(detector).read();
-            calibrated
-                .add(index)
-                .write(flat.add(detector).read() * value);
+            let value = calibrate_pixel(
+                raw.add(index).read(),
+                flat.add(detector).read(),
+                background.add(detector).read(),
+            );
+            calibrated.add(index).write(value);
         }
         i += stride;
     }
+}
+
+#[inline(always)]
+pub(super) fn calibrate_pixel(raw: u16, flat: f32, background: f32) -> f32 {
+    flat * (f32::from(raw) - background)
 }
 
 #[kernel]

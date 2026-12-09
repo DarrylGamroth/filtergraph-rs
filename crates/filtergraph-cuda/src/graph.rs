@@ -5,6 +5,7 @@ mod detector;
 pub(crate) mod operations;
 
 pub use block_calibration::CudaBlockCalibration;
+pub(crate) use block_calibration::{CalibrationPlane, readout_window};
 
 use crate::{
     Error,
