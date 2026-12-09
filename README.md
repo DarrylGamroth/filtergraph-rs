@@ -65,25 +65,30 @@ their synchronization with external producers and consumers.
 
 Enable the `cuda` feature and put CUDA 13 NVRTC on the dynamic loader path.
 `CudaGraphBuilder` connects complete-frame operations through typed ports.
-A result can feed multiple consumers. This example calibrates an image and
-downloads just the validity flags.
+Validity and pixel selection can read the same calibrated device buffer.
+Use `ndarray_copy_f32` when a consumer needs an independent copy.
 
 ```rust
-use filtergraph_algorithms::PixelCalibrationPlan;
+use filtergraph_algorithms::{PixelCalibrationPlan, PixelSelectionPlan};
 use filtergraph_cuda::CudaGraphBuilder;
 
 let plan = PixelCalibrationPlan::new([1.0_f32; 4], [2.0_f32; 4])?;
+let selection = PixelSelectionPlan::new((2, 2), [true, false, true, false])?;
 let mut builder = CudaGraphBuilder::new(0)?;
 let raw = builder.input_u16(4)?;
 let calibrated = builder.pixel_calibration_u16_f32(&raw, &plan)?;
 let valid = builder.pixel_validity_f32(&calibrated)?;
+let selected = builder.pixel_selection_f32(&calibrated, &selection)?;
 let mut graph = builder.build()?;
 
 graph.upload(&raw, &[0, 2, 3, 65535])?;
 graph.process()?;
 let mut flags = [false; 4];
 graph.download(&valid, &mut flags)?;
+let mut pixels = [0.0; 2];
+graph.download(&selected, &mut pixels)?;
 assert_eq!(flags, [true; 4]);
+assert_eq!(pixels, [-2.0, 1.0]);
 ```
 
 Build once and replay with `process`, which waits for GPU completion. Inputs

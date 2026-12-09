@@ -38,11 +38,6 @@ fn complete_detector_graph_matches_cpu_declarations_across_replay_and_updates() 
         initial_background: Some((0..EXTENT).map(|i| (i % 11) as f32 + 0.5).collect()),
     })
     .unwrap();
-    let mut copy = NdarrayCopyF32::prepare(NdarrayCopyF32Configuration {
-        extent: EXTENT,
-        schema: CALIBRATED_PIXELS_V1.into(),
-    })
-    .unwrap();
     let mut validity = PixelValidityF32::prepare(PixelValidityF32Configuration {
         extent: EXTENT,
         input_schema: CALIBRATED_PIXELS_V1.into(),
@@ -67,18 +62,16 @@ fn complete_detector_graph_matches_cpu_declarations_across_replay_and_updates() 
     let calibrated = builder
         .pixel_calibration_u16_f32(&raw, calibration.plan())
         .unwrap();
-    let copied = builder.ndarray_copy_f32(&calibrated).unwrap();
     let valid = builder.pixel_validity_f32(&calibrated).unwrap();
     let selected = builder
-        .pixel_selection_f32(&copied, selection.plan())
+        .pixel_selection_f32(&calibrated, selection.plan())
         .unwrap();
     let extracted = builder
-        .region_extraction_f32(&copied, regions.plan())
+        .region_extraction_f32(&calibrated, regions.plan())
         .unwrap();
     let mut graph = builder.build().unwrap();
 
     let mut cpu_calibrated = [0.0; EXTENT];
-    let mut cpu_copy = [0.0; EXTENT];
     let mut cpu_valid = [false; EXTENT];
     let mut cpu_selected = [0.0; 4];
     let mut cpu_extracted = [0.0; 12];
@@ -146,7 +139,7 @@ fn complete_detector_graph_matches_cpu_declarations_across_replay_and_updates() 
                         .replace_background(&calibrated, &[0.0; EXTENT - 1])
                         .is_err()
                 );
-                assert!(graph.replace_flat(&copied, &[1.0; EXTENT]).is_err());
+                assert!(graph.replace_flat(&selected, &[1.0; EXTENT]).is_err());
             }
             7 => {
                 let flat = [1.25; EXTENT];
@@ -166,7 +159,7 @@ fn complete_detector_graph_matches_cpu_declarations_across_replay_and_updates() 
         graph.upload(&raw, &raw_pixels).unwrap();
         if frame == 5 {
             assert!(graph.upload(&raw, &[0; EXTENT - 1]).is_err());
-            assert!(graph.upload(&copied, &[0.0; EXTENT]).is_err());
+            assert!(graph.upload(&calibrated, &[0.0; EXTENT]).is_err());
             let mut short = [11.0; 3];
             assert!(graph.download(&selected, &mut short).is_err());
             assert_eq!(short, [11.0; 3]);
@@ -175,15 +168,12 @@ fn complete_detector_graph_matches_cpu_declarations_across_replay_and_updates() 
         graph.process().unwrap();
         PixelCalibrationU16F32::process(&mut calibration, &raw_pixels, &mut cpu_calibrated)
             .unwrap();
-        NdarrayCopyF32::process(&mut copy, &cpu_calibrated, &mut cpu_copy).unwrap();
         PixelValidityF32::process(&mut validity, &cpu_calibrated, &mut cpu_valid).unwrap();
-        PixelSelectionF32::process(&mut selection, &cpu_copy, &mut cpu_selected).unwrap();
-        RegionExtractionF32::process(&mut regions, &cpu_copy, &mut cpu_extracted).unwrap();
+        PixelSelectionF32::process(&mut selection, &cpu_calibrated, &mut cpu_selected).unwrap();
+        RegionExtractionF32::process(&mut regions, &cpu_calibrated, &mut cpu_extracted).unwrap();
 
         graph.download(&calibrated, &mut gpu_image).unwrap();
         assert_pixel_bits(&gpu_image, &cpu_calibrated);
-        graph.download(&copied, &mut gpu_image).unwrap();
-        assert_pixel_bits(&gpu_image, &cpu_copy);
         graph.download(&valid, &mut gpu_valid).unwrap();
         assert_eq!(gpu_valid, cpu_valid, "frame {frame}");
         graph.download(&selected, &mut gpu_selected).unwrap();
@@ -226,7 +216,7 @@ fn padded_detector_preserves_float_bits_and_logical_geometry() {
     assert!(builder.input_u16(usize::MAX).is_err());
     let image = builder.input_f32(EXTENT).unwrap();
     let short = builder.input_f32(12).unwrap();
-    assert!(builder.ndarray_copy_f32(&foreign).is_err());
+    assert!(builder.pixel_validity_f32(&foreign).is_err());
     assert!(
         builder
             .pixel_selection_f32(&short, &selection(&masks[0]))
@@ -238,13 +228,12 @@ fn padded_detector_preserves_float_bits_and_logical_geometry() {
             .is_err()
     );
 
-    let copied = builder.ndarray_copy_f32(&image).unwrap();
-    let valid = builder.pixel_validity_f32(&copied).unwrap();
+    let valid = builder.pixel_validity_f32(&image).unwrap();
     let selected = builder
-        .pixel_selection_f32(&copied, &selection(&masks[0]))
+        .pixel_selection_f32(&image, &selection(&masks[0]))
         .unwrap();
     let extracted = builder
-        .region_extraction_f32(&copied, &regions(&initial_regions))
+        .region_extraction_f32(&image, &regions(&initial_regions))
         .unwrap();
     let mut graph = builder.build().unwrap();
     assert!(graph.upload(&foreign, &[0.0; EXTENT]).is_err());
@@ -274,12 +263,9 @@ fn padded_detector_preserves_float_bits_and_logical_geometry() {
             graph.replace_origins(&extracted, &[0, 1, 0, 2]).unwrap();
         }
         graph.process().unwrap();
-        let mut actual_copy = [0.0; EXTENT];
         let mut actual_validity = [false; EXTENT];
         let mut actual_selected = [0.0; 4];
         let mut actual_regions = [0.0; 8];
-        graph.download(&copied, &mut actual_copy).unwrap();
-        assert_pixel_bits(&actual_copy, &input);
         graph.download(&valid, &mut actual_validity).unwrap();
         assert_eq!(actual_validity, input.map(f32::is_finite));
 
@@ -302,6 +288,44 @@ fn padded_detector_preserves_float_bits_and_logical_geometry() {
             .unwrap();
         graph.download(&extracted, &mut actual_regions).unwrap();
         assert_pixel_bits(&actual_regions, &expected_regions);
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device and NVRTC"]
+fn explicit_ndarray_copy_preserves_bits_in_independent_storage() {
+    let pixels = [
+        f32::from_bits(0x7fc0_beef),
+        -0.0,
+        f32::from_bits(1),
+        f32::NEG_INFINITY,
+    ];
+    let next = [
+        0.0,
+        f32::INFINITY,
+        f32::from_bits(0x8000_0001),
+        f32::from_bits(0xff80_0071),
+    ];
+    let mut cpu = NdarrayCopyF32::prepare(NdarrayCopyF32Configuration {
+        extent: pixels.len(),
+        schema: CALIBRATED_PIXELS_V1.into(),
+    })
+    .unwrap();
+    let mut builder = CudaGraphBuilder::new(0).unwrap();
+    let input = builder.input_f32(pixels.len()).unwrap();
+    let copied = builder.ndarray_copy_f32(&input).unwrap();
+    let mut graph = builder.build().unwrap();
+    graph.upload(&input, &pixels).unwrap();
+
+    for (frame, following) in [(&pixels, &next), (&next, &pixels)] {
+        let mut expected = [0.0; 4];
+        NdarrayCopyF32::process(&mut cpu, frame, &mut expected).unwrap();
+        graph.process().unwrap();
+        // A new input must leave the previous copy intact until the next replay.
+        graph.upload(&input, following).unwrap();
+        let mut actual = [0.0; 4];
+        graph.download(&copied, &mut actual).unwrap();
+        assert_pixel_bits(&actual, &expected);
     }
 }
 
