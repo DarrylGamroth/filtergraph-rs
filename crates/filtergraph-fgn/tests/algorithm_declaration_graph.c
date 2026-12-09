@@ -1431,6 +1431,12 @@ int main(int argc, char *argv[])
 	test_pdm_engineering_offset(argv[1]);
 	test_leaky_rejection_and_reset(argv[1]);
 	test_controller_priming(argv[1]);
+#ifdef SPA_FGN_MEASUREMENT_SOURCE_SUPPORTED
+	test_sensor_priming(argv[1], true);
+	test_sensor_priming(argv[1], false);
+	test_scc_rejection_withdraws_priming(argv[1]);
+	test_independent_controller_retention(argv[1]);
+#endif
 	test_modal_lqg(argv[1]);
 	test_pyramid_pupil_flux(argv[1]);
 	res = snprintf(config, sizeof(config),

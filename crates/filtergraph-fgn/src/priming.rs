@@ -1,11 +1,13 @@
 //! Open-loop acquisition observation for FGN controller inputs.
 
+use core::cell::Cell;
 use core::ffi::CStr;
 use core::mem::size_of;
 use core::ptr;
 use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 use crate::{Bool8, FgnProperties, InputBuffers, abi};
+use filtergraph_algorithms::SampleAcquisitionIdentity;
 
 pub(crate) const PRIMED_ID: u32 = u32::MAX - 4;
 const PRIMED_NAME: &CStr = c"closed.primed";
@@ -17,6 +19,7 @@ pub(crate) struct Priming {
     input: usize,
     elements: usize,
     validity: Option<(usize, usize)>,
+    measurement: Cell<Option<Option<SampleAcquisitionIdentity>>>,
     closed: u32,
     startup: AtomicU8,
     revision: AtomicU64,
@@ -47,6 +50,7 @@ impl Priming {
             input,
             elements,
             validity,
+            measurement: Cell::new(None),
             closed: closed.ok_or(abi::EINVAL)?,
             startup: AtomicU8::new(INITIAL),
             revision: AtomicU64::new(0),
@@ -106,16 +110,38 @@ impl Priming {
         Ok(())
     }
 
+    pub(crate) fn plan_adopted(&self, properties: &impl FgnProperties) {
+        if !self.open(properties) {
+            self.clear();
+        }
+    }
+
     pub(crate) fn observe(&self, inputs: &InputBuffers<'_>, properties: &impl FgnProperties) {
+        let measurement = self.measurement.get();
+        self.discard_measurement();
         let usable = self.open(properties)
-            && self.usable_acquisition(inputs)
+            && self.usable_acquisition(inputs, measurement)
             && inputs
                 .f32(self.input, self.elements)
                 .is_ok_and(|residual| residual.iter().all(|value| value.is_finite()));
         self.set(usable);
     }
 
-    fn usable_acquisition(&self, inputs: &InputBuffers<'_>) -> bool {
+    pub(crate) fn set_measurement(&self, identity: Option<SampleAcquisitionIdentity>) {
+        self.measurement.set(Some(identity));
+    }
+
+    fn discard_measurement(&self) {
+        if self.measurement.get().is_some() {
+            self.measurement.set(Some(None));
+        }
+    }
+
+    fn usable_acquisition(
+        &self,
+        inputs: &InputBuffers<'_>,
+        measurement: Option<Option<SampleAcquisitionIdentity>>,
+    ) -> bool {
         let Ok(Some(sample)) = inputs.sample_metadata(self.input) else {
             return false;
         };
@@ -124,6 +150,7 @@ impl Priming {
         };
         if sample.is_corrupted()
             || identity.sequence() == 0
+            || measurement.is_some_and(|sensor| sensor != Some(identity))
             || sample
                 .exposure_duration_nanoseconds()
                 .is_none_or(|duration| duration == 0)
@@ -150,6 +177,7 @@ impl Priming {
     }
 
     pub(crate) fn clear(&self) {
+        self.discard_measurement();
         self.set(false);
     }
 

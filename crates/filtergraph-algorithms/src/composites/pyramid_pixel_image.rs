@@ -456,7 +456,7 @@ crate::filtergraph_algorithm! {
         }
         inputs {
             image: f32 [image_rows, image_columns] = "image",
-                schema = crate::schemas::CALIBRATED_PIXELS_V1;
+                schema = crate::schemas::CALIBRATED_PIXELS_V1, optional_sample_metadata = ["acquisition_identity", "exposure_duration_nanoseconds"];
         }
         outputs {
             reconstruction_pixels: f32 [PYRAMID_PUPIL_COUNT, selected_pixel_count]
