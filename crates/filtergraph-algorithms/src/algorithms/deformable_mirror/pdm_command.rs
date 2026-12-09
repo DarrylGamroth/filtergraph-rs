@@ -19,6 +19,8 @@ use crate::{
     PdmStrokeOptimizationWorkspace, ScalarOrVector, ScalarOrVectorExtentError,
 };
 
+mod slew;
+
 /// Invalid prepared PDM command configuration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PdmCommandPlanError {
@@ -205,13 +207,19 @@ where
         if lower_limits
             .iter()
             .zip(upper_limits.iter())
-            .any(|(lower, upper)| lower > upper)
+            .any(|(&lower, &upper)| {
+                if slew_limits.is_some() {
+                    slew::order(lower) > slew::order(upper)
+                } else {
+                    lower > upper
+                }
+            })
         {
             return Err(PdmCommandPlanError::InvalidActuatorRange);
         }
         if slew_limits
             .as_ref()
-            .is_some_and(|limits| limits.iter().any(|limit| *limit < T::zero()))
+            .is_some_and(|limits| limits.iter().any(|&limit| slew::order(limit) < 0))
         {
             return Err(PdmCommandPlanError::InvalidSlewLimit);
         }
@@ -330,7 +338,14 @@ where
         if initial_current
             .iter()
             .zip(self.lower_limits.iter().zip(self.upper_limits.iter()))
-            .any(|(value, (lower, upper))| value < lower || value > upper)
+            .any(|(&value, (&lower, &upper))| {
+                if self.slew_limits.is_some() {
+                    let value = slew::order(value);
+                    value < slew::order(lower) || value > slew::order(upper)
+                } else {
+                    value < lower || value > upper
+                }
+            })
         {
             return Err(PdmCommandWorkspaceError::InitialCurrentOutsideRange);
         }
@@ -459,14 +474,14 @@ impl<T: MatrixElement + NumCast + 'static> PdmCommandPlan<T> {
             } else {
                 input.requested[index]
             };
-            let safe_target = num_traits::clamp(
-                requested,
-                self.lower_limits[index],
-                self.upper_limits[index],
-            );
-            let current = self.slew_limits.as_ref().map_or(safe_target, |limits| {
-                move_toward(workspace.current[index], safe_target, limits[index])
-            });
+            let lower = self.lower_limits[index];
+            let upper = self.upper_limits[index];
+            let current = if let Some(limits) = &self.slew_limits {
+                let target = slew::clamp(requested, lower, upper);
+                slew::move_toward(workspace.current[index], target, limits[index])
+            } else {
+                num_traits::clamp(requested, lower, upper)
+            };
             if !current.is_finite() {
                 return Err(PdmCommandError::NonFiniteOutput);
             }
@@ -482,11 +497,14 @@ impl<T: MatrixElement + NumCast + 'static> PdmCommandPlan<T> {
         );
 
         for index in 0..self.pdm_size {
-            let demanded = num_traits::clamp(
-                workspace.next_current[index],
-                self.lower_limits[index],
-                self.upper_limits[index],
-            );
+            let current = workspace.next_current[index];
+            let lower = self.lower_limits[index];
+            let upper = self.upper_limits[index];
+            let demanded = if self.slew_limits.is_some() {
+                slew::clamp(current, lower, upper)
+            } else {
+                num_traits::clamp(current, lower, upper)
+            };
             if !demanded.is_finite() {
                 return Err(PdmCommandError::NonFiniteOutput);
             }
@@ -547,35 +565,6 @@ impl<T: MatrixElement + NumCast + 'static> PdmCommandPlan<T> {
         }
         Ok(())
     }
-}
-
-fn move_toward<T: MatrixElement>(current: T, target: T, limit: T) -> T {
-    if limit.is_zero() || current == target {
-        return current;
-    }
-    let increasing = target > current;
-    let step = if increasing { limit } else { -limit };
-    let bound = current + step;
-    if (increasing && bound > target) || (!increasing && bound < target) {
-        return target;
-    }
-
-    // FastTwoSum recovers the rounding direction from the larger addend.
-    // If the rounded bound permits more than one tick's motion, select the
-    // adjacent representable value on the inside of the exact bound.
-    let (larger, smaller) = if current.abs() >= limit {
-        (current, step)
-    } else {
-        (step, current)
-    };
-    let recovered = bound - larger;
-    if increasing && recovered > smaller {
-        return bound.next_down();
-    }
-    if !increasing && recovered < smaller {
-        return bound.next_up();
-    }
-    if bound == target { target } else { bound }
 }
 
 /// Device-rate PDM slew state and constraint scratch.

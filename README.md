@@ -227,9 +227,10 @@ initial command for the next successful tick without copying it.
 At a slew boundary the demanded command rounds toward the previous command,
 so one tick cannot move farther than the configured limit. For example, from
 `1.0_f32`, a limit of three quarters of the gap to the next float holds the
-command at `1.0`. CPU parity for this rule assumes round-to-nearest and
-gradual underflow. With CPU flush-to-zero enabled, a subnormal step result
-can become zero and exceed the bound. The CUDA kernel retains subnormals.
+command at `1.0`. For values near underflow, the CPU uses the stored
+significands to preserve the slew bound even when the host flushes subnormals
+to zero. Constraint feedback uses the host's floating-point subtraction mode.
+The CUDA kernel retains subnormals.
 
 ### CPU and CUDA algorithm coverage
 

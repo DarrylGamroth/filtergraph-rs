@@ -5,12 +5,24 @@ use num_traits::Float;
 mod private {
     use num_traits::Float;
 
-    pub trait FloatNeighbors {
+    pub trait FloatEncoding {
+        const FRACTION_BITS: u32;
+        const SIGN_MASK: u64;
+        fn to_bits(self) -> u64;
+        fn from_bits(bits: u64) -> Self;
         fn next_up(self) -> Self;
         fn next_down(self) -> Self;
     }
 
-    impl FloatNeighbors for f32 {
+    impl FloatEncoding for f32 {
+        const FRACTION_BITS: u32 = f32::MANTISSA_DIGITS - 1;
+        const SIGN_MASK: u64 = 1 << 31;
+        fn to_bits(self) -> u64 {
+            u64::from(f32::to_bits(self))
+        }
+        fn from_bits(bits: u64) -> Self {
+            f32::from_bits(bits as u32)
+        }
         fn next_up(self) -> Self {
             f32::next_up(self)
         }
@@ -19,7 +31,15 @@ mod private {
         }
     }
 
-    impl FloatNeighbors for f64 {
+    impl FloatEncoding for f64 {
+        const FRACTION_BITS: u32 = f64::MANTISSA_DIGITS - 1;
+        const SIGN_MASK: u64 = 1 << 63;
+        fn to_bits(self) -> u64 {
+            f64::to_bits(self)
+        }
+        fn from_bits(bits: u64) -> Self {
+            f64::from_bits(bits)
+        }
         fn next_up(self) -> Self {
             f64::next_up(self)
         }
@@ -85,7 +105,7 @@ mod private {
 /// Floating-point element supported by prepared matrix operations.
 ///
 /// This sealed trait is implemented for `f32` and `f64` only.
-pub trait MatrixElement: Float + private::Gemv + private::FloatNeighbors {}
+pub trait MatrixElement: Float + private::Gemv + private::FloatEncoding {}
 
 impl MatrixElement for f32 {}
 impl MatrixElement for f64 {}
