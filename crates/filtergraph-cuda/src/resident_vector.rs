@@ -1,0 +1,301 @@
+//! Captured single-kernel replay with failure-atomic vector publication.
+use std::{mem::ManuallyDrop, sync::Arc};
+
+use cuda_core::{DriverError, launch_kernel_on_stream};
+use filtergraph_algorithms::AlgorithmProcessResult;
+
+use crate::{
+    Error,
+    driver::{
+        DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_arg,
+        kernel_stream, load_kernels, memcpy_dtoh_async, memcpy_htod_async, memset_d8_async,
+        parameter_buffer, pinned,
+    },
+    gpu::lock_lifecycle,
+    graph::{
+        byte_extent,
+        operations::{THREADS, grid},
+    },
+};
+
+pub(crate) struct PublishedParameter<T> {
+    adopted: T,
+    previous: Option<T>,
+    adopted_is_published: bool,
+}
+
+impl<T> PublishedParameter<T> {
+    pub(crate) fn new(adopted: T) -> Self {
+        Self {
+            adopted,
+            previous: None,
+            adopted_is_published: false,
+        }
+    }
+    pub(crate) fn adopted(&self) -> &T {
+        &self.adopted
+    }
+    pub(crate) fn adopt(&mut self, next: T) {
+        let old = std::mem::replace(&mut self.adopted, next);
+        if self.adopted_is_published {
+            self.previous = Some(old);
+            self.adopted_is_published = false;
+        }
+    }
+    // Reclamation stays on the parameter adoption path.
+    pub(crate) fn publish(&mut self) {
+        self.adopted_is_published = true;
+    }
+    pub(crate) fn published(&self) -> Option<&T> {
+        if self.adopted_is_published {
+            Some(&self.adopted)
+        } else {
+            self.previous.as_ref()
+        }
+    }
+}
+
+pub(crate) enum VectorOperation<'a> {
+    LinearCombination((f32, f32)),
+    Offset(&'a [f32]),
+    LinearCombinationWithOffset((f32, f32), &'a [f32]),
+    SystemFlat(&'a [f32]),
+    EngineeringOffset(&'a [f32]),
+    SystemFlatWithEngineeringOffset(&'a [f32], &'a [f32]),
+}
+
+struct Prepared {
+    // Both graphs must be destroyed before the buffers referenced by their nodes.
+    graphs: [Graph; 2],
+    _function: Function,
+    stream: Arc<Stream>,
+    operands: Vec<DeviceBuffer<f32>>,
+    outputs: [DeviceBuffer<f32>; 2],
+    _status: DeviceBuffer<u32>,
+    host_status: PinnedHostBuffer<u32>,
+    staging: PinnedHostBuffer<f32>,
+}
+
+pub(crate) struct ResidentVector {
+    prepared: ManuallyDrop<Prepared>,
+    published: Option<usize>,
+    faulted: bool,
+}
+
+impl ResidentVector {
+    // Kernel ABI: FP32 operands, candidate output, u32 status, extent, optional scales.
+    pub(crate) fn new(
+        device: usize,
+        extent: usize,
+        operation: VectorOperation<'_>,
+    ) -> Result<Self, Error> {
+        byte_extent::<f32>(extent)?;
+        // Select the entry point and its complete ABI together before capture.
+        use VectorOperation::*;
+        let (kernel, scales, parameters): (_, _, &[&[f32]]) = match operation {
+            LinearCombination(scales) => ("vector_linear_combination_f32", Some(scales), &[]),
+            Offset(offset) => ("vector_offset_f32", None, &[offset]),
+            LinearCombinationWithOffset(scales, offset) => (
+                "vector_linear_combination_offset_f32",
+                Some(scales),
+                &[offset],
+            ),
+            SystemFlat(flat) => ("pdm_system_flat_f32", None, &[flat]),
+            EngineeringOffset(offset) => ("pdm_engineering_offset_f32", None, &[offset]),
+            SystemFlatWithEngineeringOffset(flat, offset) => (
+                "pdm_system_flat_engineering_offset_f32",
+                None,
+                &[flat, offset],
+            ),
+        };
+        if parameters.iter().any(|p| p.len() != extent) {
+            return Err(Error::Invalid("vector parameter extent differs from input"));
+        }
+        let lifecycle = lock_lifecycle();
+        let stream = kernel_stream(device)?;
+        let function = load_kernels(&stream)?.load_function(kernel)?;
+        let mut operands = vec![DeviceBuffer::<f32>::zeroed(&stream, extent)?];
+        if scales.is_some() {
+            operands.push(DeviceBuffer::zeroed(&stream, extent)?);
+        }
+        for parameter in parameters {
+            operands.push(parameter_buffer(&stream, parameter)?);
+        }
+        let outputs = [
+            DeviceBuffer::zeroed(&stream, extent)?,
+            DeviceBuffer::zeroed(&stream, extent)?,
+        ];
+        let status = DeviceBuffer::<u32>::zeroed(&stream, 1)?;
+        let mut host_status = pinned::<u32>(stream.context(), 1)?;
+        let staging = pinned::<f32>(stream.context(), extent)?;
+        stream.synchronize()?;
+
+        let len = extent as u32;
+        let mut capture_output = |output: &DeviceBuffer<f32>| {
+            capture(&stream, || {
+                let addresses: Vec<_> = operands
+                    .iter()
+                    .chain([output])
+                    .map(DeviceBuffer::cu_deviceptr)
+                    .chain([status.cu_deviceptr()])
+                    .collect();
+                let mut args: Vec<_> = addresses.iter().map(kernel_arg).collect();
+                args.push(kernel_arg(&len));
+                if let Some((a, b)) = &scales {
+                    args.extend([kernel_arg(a), kernel_arg(b)]);
+                }
+                // Capture copies the launch arguments. Both graphs retain the same
+                // stream and status storage; each selects a different output slot.
+                unsafe {
+                    memset_d8_async(status.cu_deviceptr(), 0xff, size_of::<u32>(), &stream)?;
+                    launch_kernel_on_stream(
+                        &function,
+                        grid(u64::from(len)),
+                        (THREADS, 1, 1),
+                        0,
+                        &stream,
+                        &mut args,
+                    )?;
+                    memcpy_dtoh_async(host_status.as_mut_ptr(), status.cu_deviceptr(), 1, &stream)?;
+                }
+                Ok(())
+            })
+        };
+        let graphs = [capture_output(&outputs[0])?, capture_output(&outputs[1])?];
+        drop(lifecycle);
+        let graph = Self {
+            prepared: ManuallyDrop::new(Prepared {
+                graphs,
+                _function: function,
+                stream,
+                operands,
+                outputs,
+                _status: status,
+                host_status,
+                staging,
+            }),
+            published: None,
+            faulted: false,
+        };
+        for executable in &graph.prepared.graphs {
+            executable.upload()?;
+        }
+        graph.prepared.stream.synchronize()?;
+        Ok(graph)
+    }
+
+    pub(crate) fn extent(&self) -> usize {
+        self.prepared.staging.len()
+    }
+
+    pub(crate) fn address(&self, index: usize) -> u64 {
+        self.prepared.operands[index].cu_deviceptr()
+    }
+
+    pub(crate) fn ensure_healthy(&self) -> Result<(), Error> {
+        if self.faulted {
+            Err(Error::Faulted)
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn upload(
+        &mut self,
+        index: usize,
+        values: &[f32],
+        extent_error: Error,
+    ) -> Result<(), Error> {
+        self.ensure_healthy()?;
+        let address = self.address(index);
+        let prepared = &mut *self.prepared;
+        if values.len() != prepared.staging.len() {
+            return Err(extent_error);
+        }
+        prepared.staging.copy_from_slice(values);
+        // The full-sized destination is an input or adopted parameter of this graph.
+        // Wait for a submitted DMA before making staging available for another call.
+        let transfer = unsafe {
+            memcpy_htod_async(
+                address,
+                prepared.staging.as_ptr(),
+                values.len(),
+                &prepared.stream,
+            )
+        };
+        self.finish(transfer)
+    }
+
+    // Always attempt synchronization, including after a submission error. A
+    // driver failure prevents further use of the graph or its pinned staging.
+    fn finish(&mut self, submission: Result<(), DriverError>) -> Result<(), Error> {
+        let completion = self.prepared.stream.synchronize();
+        self.faulted = submission.is_err() || completion.is_err();
+        completion?;
+        Ok(submission?)
+    }
+
+    pub(crate) fn process(
+        &mut self,
+        decode_failure: impl FnOnce(u32) -> Option<Error>,
+    ) -> Result<AlgorithmProcessResult, Error> {
+        self.ensure_healthy()?;
+        let candidate = self.published.map_or(0, |slot| 1 - slot);
+        let launch = self.prepared.graphs[candidate].launch();
+        self.finish(launch)?;
+        let status = self.prepared.host_status[0];
+        if status != u32::MAX {
+            if let Some(error) = decode_failure(status) {
+                return Err(error);
+            }
+            self.faulted = true;
+            return Err(Error::Invalid("unexpected CUDA vector status"));
+        }
+        self.published = Some(candidate);
+        Ok(AlgorithmProcessResult::complete())
+    }
+    pub(crate) fn output_device_address(&self) -> Result<u64, Error> {
+        if self.faulted {
+            return Err(Error::Faulted);
+        }
+        let slot = self
+            .published
+            .ok_or(Error::Invalid("no vector has been published"))?;
+        Ok(self.prepared.outputs[slot].cu_deviceptr())
+    }
+
+    /// Copy the last published vector to the host on request.
+    pub(crate) fn download_output(
+        &mut self,
+        output: &mut [f32],
+        extent_error: Error,
+    ) -> Result<(), Error> {
+        let address = self.output_device_address()?;
+        let prepared = &mut *self.prepared;
+        if output.len() != prepared.staging.len() {
+            return Err(extent_error);
+        }
+        // Output and staging cover the same full vector. Staging remains owned
+        // through DMA completion and the caller sees only a completed download.
+        let transfer = unsafe {
+            memcpy_dtoh_async(
+                prepared.staging.as_mut_ptr(),
+                address,
+                output.len(),
+                &prepared.stream,
+            )
+        };
+        self.finish(transfer)?;
+        output.copy_from_slice(&self.prepared.staging);
+        Ok(())
+    }
+}
+impl Drop for ResidentVector {
+    fn drop(&mut self) {
+        let _lifecycle = lock_lifecycle();
+        if self.prepared.stream.synchronize().is_ok() {
+            // Keep resources live if the device cannot confirm that DMA is idle.
+            unsafe { ManuallyDrop::drop(&mut self.prepared) };
+        }
+    }
+}

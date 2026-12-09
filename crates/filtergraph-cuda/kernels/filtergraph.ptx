@@ -507,6 +507,507 @@ $L__BB5_3:                              // %filtergraph_kernels__detector__calib
 	ret;
                                         // -- End function
 }
+	// .globl	vector_linear_combination_f32 // -- Begin function vector_linear_combination_f32
+.visible .entry vector_linear_combination_f32(
+	.param .u64 vector_linear_combination_f32_param_0,
+	.param .u64 vector_linear_combination_f32_param_1,
+	.param .u64 vector_linear_combination_f32_param_2,
+	.param .u64 vector_linear_combination_f32_param_3,
+	.param .u32 vector_linear_combination_f32_param_4,
+	.param .f32 vector_linear_combination_f32_param_5,
+	.param .f32 vector_linear_combination_f32_param_6
+)                                       // @vector_linear_combination_f32
+{
+	.reg .pred 	%p<7>;
+	.reg .b32 	%r<22>;
+	.reg .b64 	%rd<13>;
+
+// %bb.0:                               // %entry
+	ld.param.b32 	%r2, [vector_linear_combination_f32_param_4];
+	ld.param.b64 	%rd5, [vector_linear_combination_f32_param_0];
+	ld.param.b64 	%rd6, [vector_linear_combination_f32_param_1];
+	cvta.to.global.u64 	%rd1, %rd5;
+	ld.param.b64 	%rd7, [vector_linear_combination_f32_param_2];
+	cvta.to.global.u64 	%rd2, %rd6;
+	cvta.to.global.u64 	%rd3, %rd7;
+	mov.u32 	%r5, %ctaid.x;
+	mov.u32 	%r6, %ntid.x;
+	mov.u32 	%r7, %tid.x;
+	mad.lo.s32 	%r20, %r5, %r6, %r7;
+	setp.ge.u32 	%p1, %r20, %r2;
+	mov.b32 	%r21, -1;
+	@%p1 bra 	$L__BB6_3;
+	bra.uni 	$L__BB6_1;
+$L__BB6_1:                              // %bb7.i.preheader
+	ld.param.b32 	%r4, [vector_linear_combination_f32_param_6];
+	ld.param.b32 	%r3, [vector_linear_combination_f32_param_5];
+	mov.u32 	%r8, %nctaid.x;
+	mul.lo.s32 	%r1, %r8, %r6;
+	mov.b32 	%r21, -1;
+$L__BB6_2:                              // %bb7.i
+                                        // =>This Inner Loop Header: Depth=1
+	mul.wide.u32 	%rd8, %r20, 4;
+	add.s64 	%rd9, %rd1, %rd8;
+	ld.global.b32 	%r9, [%rd9];
+	add.s64 	%rd10, %rd2, %rd8;
+	ld.global.b32 	%r10, [%rd10];
+	mul.rn.f32 	%r11, %r4, %r10;
+	fma.rn.f32 	%r12, %r3, %r9, %r11;
+	add.s64 	%rd11, %rd3, %rd8;
+	st.global.b32 	[%rd11], %r12;
+	shl.b32 	%r13, %r12, 1;
+	setp.lt.u32 	%p2, %r13, -16777216;
+	shl.b32 	%r14, %r9, 1;
+	setp.lt.u32 	%p3, %r14, -16777216;
+	shl.b32 	%r15, %r10, 1;
+	setp.lt.u32 	%p4, %r15, -16777216;
+	selp.b32 	%r16, 2, 1, %p4;
+	selp.b32 	%r17, %r16, 1, %p3;
+	min.u32 	%r18, %r17, %r21;
+	selp.b32 	%r21, %r21, %r18, %p2;
+	add.s32 	%r20, %r20, %r1;
+	setp.lt.u32 	%p5, %r20, %r2;
+	@%p5 bra 	$L__BB6_2;
+	bra.uni 	$L__BB6_3;
+$L__BB6_3:                              // %bb22.i
+	setp.eq.b32 	%p6, %r21, -1;
+	@%p6 bra 	$L__BB6_5;
+	bra.uni 	$L__BB6_4;
+$L__BB6_4:                              // %bb27.i
+	ld.param.b64 	%rd4, [vector_linear_combination_f32_param_3];
+	cvta.to.global.u64 	%rd12, %rd4;
+	atom.relaxed.gpu.global.min.u32 	%r19, [%rd12], %r21;
+$L__BB6_5:                              // %filtergraph_kernels__vector__combine.exit
+	ret;
+                                        // -- End function
+}
+	// .globl	vector_offset_f32       // -- Begin function vector_offset_f32
+.visible .entry vector_offset_f32(
+	.param .u64 vector_offset_f32_param_0,
+	.param .u64 vector_offset_f32_param_1,
+	.param .u64 vector_offset_f32_param_2,
+	.param .u64 vector_offset_f32_param_3,
+	.param .u32 vector_offset_f32_param_4
+)                                       // @vector_offset_f32
+{
+	.reg .pred 	%p<6>;
+	.reg .b32 	%r<17>;
+	.reg .b64 	%rd<13>;
+
+// %bb.0:                               // %entry
+	ld.param.b32 	%r2, [vector_offset_f32_param_4];
+	ld.param.b64 	%rd5, [vector_offset_f32_param_0];
+	ld.param.b64 	%rd6, [vector_offset_f32_param_1];
+	cvta.to.global.u64 	%rd1, %rd5;
+	ld.param.b64 	%rd7, [vector_offset_f32_param_2];
+	cvta.to.global.u64 	%rd2, %rd6;
+	cvta.to.global.u64 	%rd3, %rd7;
+	mov.u32 	%r3, %ctaid.x;
+	mov.u32 	%r4, %ntid.x;
+	mov.u32 	%r5, %tid.x;
+	mad.lo.s32 	%r15, %r3, %r4, %r5;
+	setp.ge.u32 	%p1, %r15, %r2;
+	mov.b32 	%r16, -1;
+	@%p1 bra 	$L__BB7_3;
+	bra.uni 	$L__BB7_1;
+$L__BB7_1:                              // %bb7.preheader
+	mov.u32 	%r6, %nctaid.x;
+	mul.lo.s32 	%r1, %r6, %r4;
+	mov.b32 	%r16, -1;
+$L__BB7_2:                              // %bb7
+                                        // =>This Inner Loop Header: Depth=1
+	mul.wide.u32 	%rd8, %r15, 4;
+	add.s64 	%rd9, %rd1, %rd8;
+	ld.global.b32 	%r7, [%rd9];
+	add.s64 	%rd10, %rd2, %rd8;
+	ld.global.b32 	%r8, [%rd10];
+	add.rn.f32 	%r9, %r7, %r8;
+	add.s64 	%rd11, %rd3, %rd8;
+	st.global.b32 	[%rd11], %r9;
+	shl.b32 	%r10, %r9, 1;
+	setp.lt.u32 	%p2, %r10, -16777216;
+	shl.b32 	%r11, %r7, 1;
+	setp.lt.u32 	%p3, %r11, -16777216;
+	selp.b32 	%r12, 2, 1, %p3;
+	min.u32 	%r13, %r12, %r16;
+	selp.b32 	%r16, %r16, %r13, %p2;
+	add.s32 	%r15, %r15, %r1;
+	setp.lt.u32 	%p4, %r15, %r2;
+	@%p4 bra 	$L__BB7_2;
+	bra.uni 	$L__BB7_3;
+$L__BB7_3:                              // %bb14
+	setp.ne.b32 	%p5, %r16, -1;
+	@%p5 bra 	$L__BB7_5;
+	bra.uni 	$L__BB7_4;
+$L__BB7_4:                              // %bb17
+	ret;
+$L__BB7_5:                              // %bb18
+	ld.param.b64 	%rd4, [vector_offset_f32_param_3];
+	cvta.to.global.u64 	%rd12, %rd4;
+	atom.relaxed.gpu.global.min.u32 	%r14, [%rd12], %r16;
+	bra.uni 	$L__BB7_4;
+                                        // -- End function
+}
+	// .globl	vector_linear_combination_offset_f32 // -- Begin function vector_linear_combination_offset_f32
+.visible .entry vector_linear_combination_offset_f32(
+	.param .u64 vector_linear_combination_offset_f32_param_0,
+	.param .u64 vector_linear_combination_offset_f32_param_1,
+	.param .u64 vector_linear_combination_offset_f32_param_2,
+	.param .u64 vector_linear_combination_offset_f32_param_3,
+	.param .u64 vector_linear_combination_offset_f32_param_4,
+	.param .u32 vector_linear_combination_offset_f32_param_5,
+	.param .f32 vector_linear_combination_offset_f32_param_6,
+	.param .f32 vector_linear_combination_offset_f32_param_7
+)                                       // @vector_linear_combination_offset_f32
+{
+	.reg .pred 	%p<7>;
+	.reg .b32 	%r<24>;
+	.reg .b64 	%rd<16>;
+
+// %bb.0:                               // %entry
+	ld.param.b32 	%r2, [vector_linear_combination_offset_f32_param_5];
+	ld.param.b64 	%rd6, [vector_linear_combination_offset_f32_param_0];
+	ld.param.b64 	%rd7, [vector_linear_combination_offset_f32_param_1];
+	ld.param.b64 	%rd8, [vector_linear_combination_offset_f32_param_2];
+	cvta.to.global.u64 	%rd1, %rd8;
+	ld.param.b64 	%rd9, [vector_linear_combination_offset_f32_param_3];
+	cvta.to.global.u64 	%rd2, %rd6;
+	cvta.to.global.u64 	%rd3, %rd7;
+	cvta.to.global.u64 	%rd4, %rd9;
+	mov.u32 	%r5, %ctaid.x;
+	mov.u32 	%r6, %ntid.x;
+	mov.u32 	%r7, %tid.x;
+	mad.lo.s32 	%r22, %r5, %r6, %r7;
+	setp.ge.u32 	%p1, %r22, %r2;
+	mov.b32 	%r23, -1;
+	@%p1 bra 	$L__BB8_3;
+	bra.uni 	$L__BB8_1;
+$L__BB8_1:                              // %bb7.i.preheader
+	ld.param.b32 	%r4, [vector_linear_combination_offset_f32_param_7];
+	ld.param.b32 	%r3, [vector_linear_combination_offset_f32_param_6];
+	mov.u32 	%r8, %nctaid.x;
+	mul.lo.s32 	%r1, %r8, %r6;
+	mov.b32 	%r23, -1;
+$L__BB8_2:                              // %bb7.i
+                                        // =>This Inner Loop Header: Depth=1
+	mul.wide.u32 	%rd10, %r22, 4;
+	add.s64 	%rd11, %rd2, %rd10;
+	ld.global.b32 	%r9, [%rd11];
+	add.s64 	%rd12, %rd3, %rd10;
+	ld.global.b32 	%r10, [%rd12];
+	mul.rn.f32 	%r11, %r4, %r10;
+	fma.rn.f32 	%r12, %r3, %r9, %r11;
+	add.s64 	%rd13, %rd1, %rd10;
+	ld.global.b32 	%r13, [%rd13];
+	add.rn.f32 	%r14, %r13, %r12;
+	add.s64 	%rd14, %rd4, %rd10;
+	st.global.b32 	[%rd14], %r14;
+	shl.b32 	%r15, %r14, 1;
+	setp.lt.u32 	%p2, %r15, -16777216;
+	shl.b32 	%r16, %r9, 1;
+	setp.lt.u32 	%p3, %r16, -16777216;
+	shl.b32 	%r17, %r10, 1;
+	setp.lt.u32 	%p4, %r17, -16777216;
+	selp.b32 	%r18, 2, 1, %p4;
+	selp.b32 	%r19, %r18, 1, %p3;
+	min.u32 	%r20, %r19, %r23;
+	selp.b32 	%r23, %r23, %r20, %p2;
+	add.s32 	%r22, %r22, %r1;
+	setp.lt.u32 	%p5, %r22, %r2;
+	@%p5 bra 	$L__BB8_2;
+	bra.uni 	$L__BB8_3;
+$L__BB8_3:                              // %bb22.i
+	setp.eq.b32 	%p6, %r23, -1;
+	@%p6 bra 	$L__BB8_5;
+	bra.uni 	$L__BB8_4;
+$L__BB8_4:                              // %bb27.i
+	ld.param.b64 	%rd5, [vector_linear_combination_offset_f32_param_4];
+	cvta.to.global.u64 	%rd15, %rd5;
+	atom.relaxed.gpu.global.min.u32 	%r21, [%rd15], %r23;
+$L__BB8_5:                              // %filtergraph_kernels__vector__combine.exit
+	ret;
+                                        // -- End function
+}
+	// .globl	pdm_system_flat_engineering_offset_f32 // -- Begin function pdm_system_flat_engineering_offset_f32
+.visible .entry pdm_system_flat_engineering_offset_f32(
+	.param .u64 pdm_system_flat_engineering_offset_f32_param_0,
+	.param .u64 pdm_system_flat_engineering_offset_f32_param_1,
+	.param .u64 pdm_system_flat_engineering_offset_f32_param_2,
+	.param .u64 pdm_system_flat_engineering_offset_f32_param_3,
+	.param .u64 pdm_system_flat_engineering_offset_f32_param_4,
+	.param .u32 pdm_system_flat_engineering_offset_f32_param_5
+)                                       // @pdm_system_flat_engineering_offset_f32
+{
+	.reg .pred 	%p<8>;
+	.reg .b32 	%r<23>;
+	.reg .b64 	%rd<22>;
+
+// %bb.0:                               // %entry
+	ld.param.b64 	%rd9, [pdm_system_flat_engineering_offset_f32_param_0];
+	ld.param.b64 	%rd10, [pdm_system_flat_engineering_offset_f32_param_1];
+	cvta.to.global.u64 	%rd1, %rd10;
+	ld.param.b64 	%rd11, [pdm_system_flat_engineering_offset_f32_param_2];
+	ld.param.b64 	%rd12, [pdm_system_flat_engineering_offset_f32_param_3];
+	cvta.to.global.u64 	%rd2, %rd11;
+	ld.param.b32 	%rd6, [pdm_system_flat_engineering_offset_f32_param_5];
+	cvta.to.global.u64 	%rd3, %rd9;
+	cvta.to.global.u64 	%rd4, %rd12;
+	mov.u32 	%r1, %ctaid.x;
+	mov.u32 	%r2, %ntid.x;
+	mul.wide.u32 	%rd13, %r1, %r2;
+	mov.u32 	%r3, %tid.x;
+	cvt.u64.u32 	%rd14, %r3;
+	add.s64 	%rd20, %rd13, %rd14;
+	setp.ge.u64 	%p1, %rd20, %rd6;
+	mov.b32 	%r22, -1;
+	@%p1 bra 	$L__BB9_8;
+	bra.uni 	$L__BB9_1;
+$L__BB9_1:                              // %bb5.i.preheader
+	mov.u32 	%r4, %nctaid.x;
+	mul.wide.u32 	%rd5, %r4, %r2;
+	shl.b64 	%rd21, %rd20, 2;
+	shl.b64 	%rd7, %rd5, 2;
+	mad.lo.s32 	%r9, %r2, %r1, %r3;
+	shl.b32 	%r21, %r9, 1;
+	mul.lo.s32 	%r10, %r2, %r4;
+	shl.b32 	%r5, %r10, 1;
+	mov.b32 	%r22, -1;
+$L__BB9_2:                              // %bb5.i
+                                        // =>This Inner Loop Header: Depth=1
+	add.s64 	%rd15, %rd3, %rd21;
+	ld.global.b32 	%r6, [%rd15];
+	add.s64 	%rd16, %rd1, %rd21;
+	ld.global.b32 	%r11, [%rd16];
+	add.rn.f32 	%r7, %r6, %r11;
+	shl.b32 	%r12, %r7, 1;
+	setp.gt.u32 	%p2, %r12, -16777217;
+	@%p2 bra 	$L__BB9_4;
+	bra.uni 	$L__BB9_3;
+$L__BB9_3:                              // %bb12.i
+                                        //   in Loop: Header=BB9_2 Depth=1
+	add.s64 	%rd17, %rd2, %rd21;
+	ld.global.b32 	%r13, [%rd17];
+	setp.neu.f32 	%p3, %r13, 0f00000000;
+	selp.f32 	%r14, %r13, 0f80000000, %p3;
+	add.rn.f32 	%r8, %r7, %r14;
+	shl.b32 	%r15, %r8, 1;
+	setp.gt.u32 	%p4, %r15, -16777217;
+	@%p4 bra 	$L__BB9_6;
+	bra.uni 	$L__BB9_5;
+$L__BB9_4:                              // %bb13.i
+                                        //   in Loop: Header=BB9_2 Depth=1
+	abs.f32 	%r17, %r6;
+	setp.ne.f32 	%p5, %r17, 0f7F800000;
+	selp.b32 	%r18, 1, 0, %p5;
+	add.s32 	%r19, %r21, %r18;
+	min.u32 	%r22, %r19, %r22;
+	bra.uni 	$L__BB9_7;
+$L__BB9_5:                              // %bb21.i
+                                        //   in Loop: Header=BB9_2 Depth=1
+	add.s64 	%rd18, %rd4, %rd21;
+	st.global.b32 	[%rd18], %r8;
+	bra.uni 	$L__BB9_7;
+$L__BB9_6:                              // %bb22.i
+                                        //   in Loop: Header=BB9_2 Depth=1
+	or.b32 	%r16, %r21, -2147483647;
+	min.u32 	%r22, %r16, %r22;
+$L__BB9_7:                              // %bb25.i
+                                        //   in Loop: Header=BB9_2 Depth=1
+	add.s64 	%rd21, %rd21, %rd7;
+	add.s64 	%rd20, %rd20, %rd5;
+	add.s32 	%r21, %r21, %r5;
+	setp.lt.u64 	%p6, %rd20, %rd6;
+	@%p6 bra 	$L__BB9_2;
+	bra.uni 	$L__BB9_8;
+$L__BB9_8:                              // %bb26.i
+	setp.eq.b32 	%p7, %r22, -1;
+	@%p7 bra 	$L__BB9_10;
+	bra.uni 	$L__BB9_9;
+$L__BB9_9:                              // %bb27.i
+	ld.param.b64 	%rd8, [pdm_system_flat_engineering_offset_f32_param_4];
+	cvta.to.global.u64 	%rd19, %rd8;
+	atom.relaxed.gpu.global.min.u32 	%r20, [%rd19], %r22;
+$L__BB9_10:                             // %filtergraph_kernels__mirror_offset__apply_offsets.exit
+	ret;
+                                        // -- End function
+}
+	// .globl	pdm_system_flat_f32     // -- Begin function pdm_system_flat_f32
+.visible .entry pdm_system_flat_f32(
+	.param .u64 pdm_system_flat_f32_param_0,
+	.param .u64 pdm_system_flat_f32_param_1,
+	.param .u64 pdm_system_flat_f32_param_2,
+	.param .u64 pdm_system_flat_f32_param_3,
+	.param .u32 pdm_system_flat_f32_param_4
+)                                       // @pdm_system_flat_f32
+{
+	.reg .pred 	%p<6>;
+	.reg .b32 	%r<18>;
+	.reg .b64 	%rd<19>;
+
+// %bb.0:                               // %entry
+	ld.param.b64 	%rd8, [pdm_system_flat_f32_param_0];
+	ld.param.b64 	%rd9, [pdm_system_flat_f32_param_1];
+	cvta.to.global.u64 	%rd1, %rd9;
+	ld.param.b64 	%rd10, [pdm_system_flat_f32_param_2];
+	cvta.to.global.u64 	%rd2, %rd8;
+	ld.param.b32 	%rd5, [pdm_system_flat_f32_param_4];
+	cvta.to.global.u64 	%rd3, %rd10;
+	mov.u32 	%r1, %ctaid.x;
+	mov.u32 	%r2, %ntid.x;
+	mul.wide.u32 	%rd11, %r1, %r2;
+	mov.u32 	%r3, %tid.x;
+	cvt.u64.u32 	%rd12, %r3;
+	add.s64 	%rd17, %rd11, %rd12;
+	setp.ge.u64 	%p1, %rd17, %rd5;
+	mov.b32 	%r17, -1;
+	@%p1 bra 	$L__BB10_6;
+	bra.uni 	$L__BB10_1;
+$L__BB10_1:                             // %bb5.i.preheader
+	mov.u32 	%r4, %nctaid.x;
+	mul.wide.u32 	%rd4, %r4, %r2;
+	shl.b64 	%rd18, %rd17, 2;
+	shl.b64 	%rd6, %rd4, 2;
+	mad.lo.s32 	%r8, %r2, %r1, %r3;
+	shl.b32 	%r16, %r8, 1;
+	mul.lo.s32 	%r9, %r2, %r4;
+	shl.b32 	%r5, %r9, 1;
+	mov.b32 	%r17, -1;
+$L__BB10_2:                             // %bb5.i
+                                        // =>This Inner Loop Header: Depth=1
+	add.s64 	%rd13, %rd2, %rd18;
+	ld.global.b32 	%r6, [%rd13];
+	add.s64 	%rd14, %rd1, %rd18;
+	ld.global.b32 	%r10, [%rd14];
+	add.rn.f32 	%r7, %r6, %r10;
+	shl.b32 	%r11, %r7, 1;
+	setp.lt.u32 	%p2, %r11, -16777216;
+	@%p2 bra 	$L__BB10_4;
+	bra.uni 	$L__BB10_3;
+$L__BB10_3:                             // %bb13.i
+                                        //   in Loop: Header=BB10_2 Depth=1
+	abs.f32 	%r12, %r6;
+	setp.ne.f32 	%p3, %r12, 0f7F800000;
+	selp.b32 	%r13, 1, 0, %p3;
+	add.s32 	%r14, %r16, %r13;
+	min.u32 	%r17, %r14, %r17;
+	bra.uni 	$L__BB10_5;
+$L__BB10_4:                             // %bb21.i
+                                        //   in Loop: Header=BB10_2 Depth=1
+	add.s64 	%rd15, %rd3, %rd18;
+	st.global.b32 	[%rd15], %r7;
+$L__BB10_5:                             // %bb25.i
+                                        //   in Loop: Header=BB10_2 Depth=1
+	add.s64 	%rd18, %rd18, %rd6;
+	add.s64 	%rd17, %rd17, %rd4;
+	add.s32 	%r16, %r16, %r5;
+	setp.lt.u64 	%p4, %rd17, %rd5;
+	@%p4 bra 	$L__BB10_2;
+	bra.uni 	$L__BB10_6;
+$L__BB10_6:                             // %bb26.i
+	setp.eq.b32 	%p5, %r17, -1;
+	@%p5 bra 	$L__BB10_8;
+	bra.uni 	$L__BB10_7;
+$L__BB10_7:                             // %bb27.i
+	ld.param.b64 	%rd7, [pdm_system_flat_f32_param_3];
+	cvta.to.global.u64 	%rd16, %rd7;
+	atom.relaxed.gpu.global.min.u32 	%r15, [%rd16], %r17;
+$L__BB10_8:                             // %filtergraph_kernels__mirror_offset__apply_offsets.exit
+	ret;
+                                        // -- End function
+}
+	// .globl	pdm_engineering_offset_f32 // -- Begin function pdm_engineering_offset_f32
+.visible .entry pdm_engineering_offset_f32(
+	.param .u64 pdm_engineering_offset_f32_param_0,
+	.param .u64 pdm_engineering_offset_f32_param_1,
+	.param .u64 pdm_engineering_offset_f32_param_2,
+	.param .u64 pdm_engineering_offset_f32_param_3,
+	.param .u32 pdm_engineering_offset_f32_param_4
+)                                       // @pdm_engineering_offset_f32
+{
+	.reg .pred 	%p<7>;
+	.reg .b32 	%r<18>;
+	.reg .b64 	%rd<19>;
+
+// %bb.0:                               // %entry
+	ld.param.b64 	%rd8, [pdm_engineering_offset_f32_param_0];
+	ld.param.b64 	%rd9, [pdm_engineering_offset_f32_param_1];
+	cvta.to.global.u64 	%rd1, %rd9;
+	ld.param.b64 	%rd10, [pdm_engineering_offset_f32_param_2];
+	cvta.to.global.u64 	%rd2, %rd8;
+	ld.param.b32 	%rd5, [pdm_engineering_offset_f32_param_4];
+	cvta.to.global.u64 	%rd3, %rd10;
+	mov.u32 	%r1, %ctaid.x;
+	mov.u32 	%r2, %ntid.x;
+	mul.wide.u32 	%rd11, %r1, %r2;
+	mov.u32 	%r3, %tid.x;
+	cvt.u64.u32 	%rd12, %r3;
+	add.s64 	%rd17, %rd11, %rd12;
+	setp.ge.u64 	%p1, %rd17, %rd5;
+	mov.b32 	%r17, -1;
+	@%p1 bra 	$L__BB11_8;
+	bra.uni 	$L__BB11_1;
+$L__BB11_1:                             // %bb5.i.preheader
+	mov.u32 	%r4, %nctaid.x;
+	mul.wide.u32 	%rd4, %r4, %r2;
+	shl.b64 	%rd18, %rd17, 2;
+	shl.b64 	%rd6, %rd4, 2;
+	mad.lo.s32 	%r8, %r2, %r1, %r3;
+	shl.b32 	%r16, %r8, 1;
+	mul.lo.s32 	%r9, %r2, %r4;
+	shl.b32 	%r5, %r9, 1;
+	mov.b32 	%r17, -1;
+$L__BB11_2:                             // %bb5.i
+                                        // =>This Inner Loop Header: Depth=1
+	add.s64 	%rd13, %rd2, %rd18;
+	ld.global.b32 	%r6, [%rd13];
+	shl.b32 	%r10, %r6, 1;
+	setp.gt.u32 	%p2, %r10, -16777217;
+	@%p2 bra 	$L__BB11_4;
+	bra.uni 	$L__BB11_3;
+$L__BB11_3:                             // %bb12.i
+                                        //   in Loop: Header=BB11_2 Depth=1
+	add.s64 	%rd14, %rd1, %rd18;
+	ld.global.b32 	%r11, [%rd14];
+	setp.neu.f32 	%p3, %r11, 0f00000000;
+	selp.f32 	%r12, %r11, 0f80000000, %p3;
+	add.rn.f32 	%r7, %r6, %r12;
+	shl.b32 	%r13, %r7, 1;
+	setp.gt.u32 	%p4, %r13, -16777217;
+	@%p4 bra 	$L__BB11_6;
+	bra.uni 	$L__BB11_5;
+$L__BB11_4:                             // %bb13.i
+                                        //   in Loop: Header=BB11_2 Depth=1
+	min.u32 	%r17, %r16, %r17;
+	bra.uni 	$L__BB11_7;
+$L__BB11_5:                             // %bb21.i
+                                        //   in Loop: Header=BB11_2 Depth=1
+	add.s64 	%rd15, %rd3, %rd18;
+	st.global.b32 	[%rd15], %r7;
+	bra.uni 	$L__BB11_7;
+$L__BB11_6:                             // %bb22.i
+                                        //   in Loop: Header=BB11_2 Depth=1
+	add.s32 	%r14, %r16, 1;
+	min.u32 	%r17, %r14, %r17;
+$L__BB11_7:                             // %bb25.i
+                                        //   in Loop: Header=BB11_2 Depth=1
+	add.s64 	%rd18, %rd18, %rd6;
+	add.s64 	%rd17, %rd17, %rd4;
+	add.s32 	%r16, %r16, %r5;
+	setp.lt.u64 	%p5, %rd17, %rd5;
+	@%p5 bra 	$L__BB11_2;
+	bra.uni 	$L__BB11_8;
+$L__BB11_8:                             // %bb26.i
+	setp.eq.b32 	%p6, %r17, -1;
+	@%p6 bra 	$L__BB11_10;
+	bra.uni 	$L__BB11_9;
+$L__BB11_9:                             // %bb27.i
+	ld.param.b64 	%rd7, [pdm_engineering_offset_f32_param_3];
+	cvta.to.global.u64 	%rd16, %rd7;
+	atom.relaxed.gpu.global.min.u32 	%r15, [%rd16], %r17;
+$L__BB11_10:                            // %filtergraph_kernels__mirror_offset__apply_offsets.exit
+	ret;
+                                        // -- End function
+}
 	// .globl	calibrate_signed_pixels // -- Begin function calibrate_signed_pixels
 .visible .entry calibrate_signed_pixels(
 	.param .u64 calibrate_signed_pixels_param_0,
@@ -538,16 +1039,16 @@ $L__BB5_3:                              // %filtergraph_kernels__detector__calib
 	mad.lo.s32 	%r24, %r6, %r7, %r8;
 	setp.ge.u32 	%p1, %r24, %r3;
 	mov.b32 	%r25, -1;
-	@%p1 bra 	$L__BB6_6;
-	bra.uni 	$L__BB6_1;
-$L__BB6_1:                              // %bb7.lr.ph
+	@%p1 bra 	$L__BB12_6;
+	bra.uni 	$L__BB12_1;
+$L__BB12_1:                             // %bb7.lr.ph
 	ld.param.b32 	%r5, [calibrate_signed_pixels_param_6];
 	ld.param.b32 	%r4, [calibrate_signed_pixels_param_5];
 	mov.u32 	%r9, %nctaid.x;
 	mul.lo.s32 	%r1, %r9, %r7;
 	mov.b32 	%r25, -1;
 	setp.eq.b32 	%p5, %r5, 0;
-$L__BB6_2:                              // %bb7
+$L__BB12_2:                             // %bb7
                                         // =>This Inner Loop Header: Depth=1
 	mul.wide.u32 	%rd11, %r24, 4;
 	add.s64 	%rd12, %rd1, %rd11;
@@ -565,14 +1066,14 @@ $L__BB6_2:                              // %bb7
 	abs.f32 	%r15, %r13;
 	setp.ne.f32 	%p3, %r15, 0f7F800000;
 	and.pred 	%p4, %p2, %p3;
-	@%p4 bra 	$L__BB6_5;
-	bra.uni 	$L__BB6_3;
-$L__BB6_3:                              // %bb9
-                                        //   in Loop: Header=BB6_2 Depth=1
-	@%p5 bra 	$L__BB6_9;
-	bra.uni 	$L__BB6_4;
-$L__BB6_4:                              // %bb11
-                                        //   in Loop: Header=BB6_2 Depth=1
+	@%p4 bra 	$L__BB12_5;
+	bra.uni 	$L__BB12_3;
+$L__BB12_3:                             // %bb9
+                                        //   in Loop: Header=BB12_2 Depth=1
+	@%p5 bra 	$L__BB12_9;
+	bra.uni 	$L__BB12_4;
+$L__BB12_4:                             // %bb11
+                                        //   in Loop: Header=BB12_2 Depth=1
 	div.u32 	%r16, %r24, %r5;
 	mul.lo.s32 	%r17, %r16, %r5;
 	sub.s32 	%r18, %r24, %r17;
@@ -581,23 +1082,23 @@ $L__BB6_4:                              // %bb11
 	selp.b32 	%r21, 1, 0, %p2;
 	or.b32 	%r22, %r20, %r21;
 	min.u32 	%r25, %r22, %r25;
-$L__BB6_5:                              // %bb15
-                                        //   in Loop: Header=BB6_2 Depth=1
+$L__BB12_5:                             // %bb15
+                                        //   in Loop: Header=BB12_2 Depth=1
 	add.s32 	%r24, %r24, %r1;
 	setp.lt.u32 	%p6, %r24, %r3;
-	@%p6 bra 	$L__BB6_2;
-	bra.uni 	$L__BB6_6;
-$L__BB6_6:                              // %bb16
+	@%p6 bra 	$L__BB12_2;
+	bra.uni 	$L__BB12_6;
+$L__BB12_6:                             // %bb16
 	setp.eq.b32 	%p7, %r25, -1;
-	@%p7 bra 	$L__BB6_8;
-	bra.uni 	$L__BB6_7;
-$L__BB6_7:                              // %bb17
+	@%p7 bra 	$L__BB12_8;
+	bra.uni 	$L__BB12_7;
+$L__BB12_7:                             // %bb17
 	mul.wide.u32 	%rd10, %r3, 4;
 	add.s64 	%rd5, %rd4, %rd10;
 	atom.relaxed.gpu.global.min.u32 	%r23, [%rd5], %r25;
-$L__BB6_8:                              // %bb23
+$L__BB12_8:                             // %bb23
 	ret;
-$L__BB6_9:                              // %bb26
+$L__BB12_9:                             // %bb26
 	trap; exit;
                                         // -- End function
 }
@@ -638,9 +1139,9 @@ $L__BB6_9:                              // %bb26
 	cvt.u64.u32 	%rd8, %r3;
 	add.s64 	%rd29, %rd7, %rd8;
 	setp.ge.u64 	%p1, %rd29, %rd12;
-	@%p1 bra 	$L__BB7_3;
-	bra.uni 	$L__BB7_1;
-$L__BB7_1:                              // %bb7.i.preheader
+	@%p1 bra 	$L__BB13_3;
+	bra.uni 	$L__BB13_1;
+$L__BB13_1:                             // %bb7.i.preheader
 	ld.global.b64 	%rd6, [%rd19];
 	mov.u32 	%r4, %nctaid.x;
 	mul.wide.u32 	%rd9, %r4, %r2;
@@ -651,7 +1152,7 @@ $L__BB7_1:                              // %bb7.i.preheader
 	add.s64 	%rd22, %rd21, %rd8;
 	shl.b64 	%rd28, %rd22, 2;
 	shl.b64 	%rd11, %rd9, 2;
-$L__BB7_2:                              // %bb7.i
+$L__BB13_2:                             // %bb7.i
                                         // =>This Inner Loop Header: Depth=1
 	add.s64 	%rd23, %rd5, %rd28;
 	ld.global.b32 	%r5, [%rd23];
@@ -670,9 +1171,9 @@ $L__BB7_2:                              // %bb7.i
 	add.s64 	%rd29, %rd29, %rd9;
 	add.s64 	%rd28, %rd28, %rd11;
 	setp.lt.u64 	%p2, %rd29, %rd12;
-	@%p2 bra 	$L__BB7_2;
-	bra.uni 	$L__BB7_3;
-$L__BB7_3:                              // %_RINvNtCs1YakUeILQCg_19filtergraph_kernels9assembler13scatter_blockNCNvB2_86cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_calibrate_and_assemble_detector_block0EB4_.exit
+	@%p2 bra 	$L__BB13_2;
+	bra.uni 	$L__BB13_3;
+$L__BB13_3:                             // %_RINvNtCs1YakUeILQCg_19filtergraph_kernels9assembler13scatter_blockNCNvB2_86cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_calibrate_and_assemble_detector_block0EB4_.exit
 	ret;
                                         // -- End function
 }
@@ -702,9 +1203,9 @@ $L__BB7_3:                              // %_RINvNtCs1YakUeILQCg_19filtergraph_k
 	cvt.u64.u32 	%rd12, %r3;
 	add.s64 	%rd21, %rd11, %rd12;
 	setp.ge.u64 	%p1, %rd21, %rd7;
-	@%p1 bra 	$L__BB8_3;
-	bra.uni 	$L__BB8_1;
-$L__BB8_1:                              // %bb7.i.lr.ph
+	@%p1 bra 	$L__BB14_3;
+	bra.uni 	$L__BB14_1;
+$L__BB14_1:                             // %bb7.i.lr.ph
 	ld.param.b64 	%rd8, [assemble_detector_frame_block_param_4];
 	ld.param.b64 	%rd6, [assemble_detector_frame_block_param_1];
 	mov.u32 	%r4, %nctaid.x;
@@ -716,7 +1217,7 @@ $L__BB8_1:                              // %bb7.i.lr.ph
 	add.s64 	%rd4, %rd15, %rd16;
 	shl.b64 	%rd22, %rd21, 2;
 	shl.b64 	%rd5, %rd3, 2;
-$L__BB8_2:                              // %bb7.i
+$L__BB14_2:                             // %bb7.i
                                         // =>This Inner Loop Header: Depth=1
 	add.s64 	%rd17, %rd4, %rd22;
 	ld.global.b32 	%r5, [%rd17];
@@ -728,9 +1229,9 @@ $L__BB8_2:                              // %bb7.i
 	add.s64 	%rd22, %rd22, %rd5;
 	add.s64 	%rd21, %rd21, %rd3;
 	setp.lt.u64 	%p2, %rd21, %rd7;
-	@%p2 bra 	$L__BB8_2;
-	bra.uni 	$L__BB8_3;
-$L__BB8_3:                              // %_RINvNtCs1YakUeILQCg_19filtergraph_kernels9assembler13scatter_blockNCNvB2_78cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_assemble_detector_frame_block0EB4_.exit
+	@%p2 bra 	$L__BB14_2;
+	bra.uni 	$L__BB14_3;
+$L__BB14_3:                             // %_RINvNtCs1YakUeILQCg_19filtergraph_kernels9assembler13scatter_blockNCNvB2_78cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_assemble_detector_frame_block0EB4_.exit
 	ret;
                                         // -- End function
 }
@@ -764,11 +1265,11 @@ $L__BB8_3:                              // %_RINvNtCs1YakUeILQCg_19filtergraph_k
 	ld.param.b64 	%rd23, [normalize_pyramid_pupils_param_0];
 	ld.param.b32 	%r6, [normalize_pyramid_pupils_param_1];
 	setp.eq.b32 	%p1, %r6, 0;
-	@%p1 bra 	$L__BB9_2;
-	bra.uni 	$L__BB9_1;
-$L__BB9_1:                              // %bb1
+	@%p1 bra 	$L__BB15_2;
+	bra.uni 	$L__BB15_1;
+$L__BB15_1:                             // %bb1
 	ld.b64 	%rd23, [%rd23];
-$L__BB9_2:                              // %bb3
+$L__BB15_2:                             // %bb3
 	cvta.to.global.u64 	%rd24, %rd6;
 	cvta.to.global.u64 	%rd1, %rd7;
 	cvta.to.global.u64 	%rd2, %rd8;
@@ -780,12 +1281,12 @@ $L__BB9_2:                              // %bb3
 	ld.global.b32 	%r2, [%rd2];
 	setp.ge.u32 	%p2, %r28, %r4;
 	mov.b32 	%r23, 0;
-	@%p2 bra 	$L__BB9_6;
-	bra.uni 	$L__BB9_3;
-$L__BB9_3:                              // %bb7.preheader
+	@%p2 bra 	$L__BB15_6;
+	bra.uni 	$L__BB15_3;
+$L__BB15_3:                             // %bb7.preheader
 	mov.pred 	%p18, 0;
 	mov.b32 	%r22, %r28;
-$L__BB9_4:                              // %bb7
+$L__BB15_4:                             // %bb7
                                         // =>This Inner Loop Header: Depth=1
 	mul.wide.u32 	%rd12, %r22, 4;
 	add.s64 	%rd13, %rd1, %rd12;
@@ -799,28 +1300,28 @@ $L__BB9_4:                              // %bb7
 	or.pred 	%p18, %p18, %p3;
 	add.s32 	%r22, %r22, %r1;
 	setp.lt.u32 	%p4, %r22, %r4;
-	@%p4 bra 	$L__BB9_4;
-	bra.uni 	$L__BB9_5;
-$L__BB9_5:                              // %bb8.loopexit
+	@%p4 bra 	$L__BB15_4;
+	bra.uni 	$L__BB15_5;
+$L__BB15_5:                             // %bb8.loopexit
 	selp.b32 	%r23, 1, 0, %p18;
-$L__BB9_6:                              // %bb8
+$L__BB15_6:                             // %bb8
 	setp.ne.b32 	%p5, %r28, 0;
 	mov.b32 	%r26, 0f00000000;
 	mov.b32 	%r27, %r26;
-	@%p5 bra 	$L__BB9_12;
-	bra.uni 	$L__BB9_7;
-$L__BB9_7:                              // %bb10.preheader
+	@%p5 bra 	$L__BB15_12;
+	bra.uni 	$L__BB15_7;
+$L__BB15_7:                             // %bb10.preheader
 	ld.param.b32 	%r5, [normalize_pyramid_pupils_param_6];
 	ld.param.b32 	%r3, [normalize_pyramid_pupils_param_3];
 	setp.eq.b32 	%p6, %r3, 0;
 	mov.b32 	%r27, 0f00000000;
 	mov.b32 	%r25, %r27;
-	@%p6 bra 	$L__BB9_10;
-	bra.uni 	$L__BB9_8;
-$L__BB9_8:                              // %bb11.preheader
+	@%p6 bra 	$L__BB15_10;
+	bra.uni 	$L__BB15_8;
+$L__BB15_8:                             // %bb11.preheader
 	add.s32 	%r24, %r3, -1;
 	mov.b32 	%r25, 0f00000000;
-$L__BB9_9:                              // %bb11
+$L__BB15_9:                             // %bb11
                                         // =>This Inner Loop Header: Depth=1
 	ld.global.b32 	%r11, [%rd24];
 	mul.wide.u32 	%rd16, %r11, 4;
@@ -833,50 +1334,50 @@ $L__BB9_9:                              // %bb11
 	add.s32 	%r24, %r24, -1;
 	add.s64 	%rd24, %rd24, 4;
 	and.pred 	%p9, %p7, %p8;
-	@%p9 bra 	$L__BB9_9;
-	bra.uni 	$L__BB9_10;
-$L__BB9_10:                             // %bb15
+	@%p9 bra 	$L__BB15_9;
+	bra.uni 	$L__BB15_10;
+$L__BB15_10:                            // %bb15
 	mul.rn.f32 	%r26, %r5, %r25;
 	setp.leu.f32 	%p10, %r26, 0f00000000;
-	@%p10 bra 	$L__BB9_12;
-	bra.uni 	$L__BB9_11;
-$L__BB9_11:                             // %bb16
+	@%p10 bra 	$L__BB15_12;
+	bra.uni 	$L__BB15_11;
+$L__BB15_11:                            // %bb16
 	mov.b32 	%r14, 0f3F800000;
 	div.rn.f32 	%r27, %r14, %r26;
-$L__BB9_12:                             // %bb20
+$L__BB15_12:                            // %bb20
 	// begin inline asm
 	{ .reg .pred p; setp.ne.u32 p, %r23, 0; bar.red.or.pred p, 0, p; selp.u32 %r15, 1, 0, p; }
 	// end inline asm
-	@%p5 bra 	$L__BB9_17;
-	bra.uni 	$L__BB9_13;
-$L__BB9_13:                             // %bb21
+	@%p5 bra 	$L__BB15_17;
+	bra.uni 	$L__BB15_13;
+$L__BB15_13:                            // %bb21
 	shl.b32 	%r16, %r26, 1;
 	setp.gt.u32 	%p11, %r16, -16777217;
-	@%p11 bra 	$L__BB9_16;
-	bra.uni 	$L__BB9_14;
-$L__BB9_14:                             // %bb22
+	@%p11 bra 	$L__BB15_16;
+	bra.uni 	$L__BB15_14;
+$L__BB15_14:                            // %bb22
 	setp.ne.b32 	%p12, %r15, 0;
 	abs.f32 	%r17, %r27;
 	setp.equ.f32 	%p13, %r17, 0f7F800000;
 	or.pred 	%p14, %p13, %p12;
-	@%p14 bra 	$L__BB9_16;
-	bra.uni 	$L__BB9_15;
-$L__BB9_15:                             // %bb26
+	@%p14 bra 	$L__BB15_16;
+	bra.uni 	$L__BB15_15;
+$L__BB15_15:                            // %bb26
 	st.global.b32 	[%rd5], 0;
 	st.global.b32 	[%rd4], %r26;
 	st.global.b32 	[%rd2], %r27;
-	bra.uni 	$L__BB9_17;
-$L__BB9_16:                             // %bb27
+	bra.uni 	$L__BB15_17;
+$L__BB15_16:                            // %bb27
 	st.global.b32 	[%rd5], 1;
-$L__BB9_17:                             // %bb29
+$L__BB15_17:                            // %bb29
 	bar.sync 	0;
 	ld.global.b32 	%r18, [%rd5];
 	setp.ne.b32 	%p15, %r18, 0;
 	or.pred 	%p16, %p15, %p2;
-	@%p16 bra 	$L__BB9_20;
-	bra.uni 	$L__BB9_18;
-$L__BB9_18:                             // %bb33.preheader
-$L__BB9_19:                             // %bb33
+	@%p16 bra 	$L__BB15_20;
+	bra.uni 	$L__BB15_18;
+$L__BB15_18:                            // %bb33.preheader
+$L__BB15_19:                            // %bb33
                                         // =>This Inner Loop Header: Depth=1
 	mul.wide.u32 	%rd18, %r28, 4;
 	add.s64 	%rd19, %rd1, %rd18;
@@ -889,9 +1390,9 @@ $L__BB9_19:                             // %bb33
 	st.global.b32 	[%rd22], %r21;
 	add.s32 	%r28, %r28, %r1;
 	setp.lt.u32 	%p17, %r28, %r4;
-	@%p17 bra 	$L__BB9_19;
-	bra.uni 	$L__BB9_20;
-$L__BB9_20:                             // %bb36
+	@%p17 bra 	$L__BB15_19;
+	bra.uni 	$L__BB15_20;
+$L__BB15_20:                            // %bb36
 	ret;
                                         // -- End function
 }
@@ -923,20 +1424,20 @@ $L__BB9_20:                             // %bb36
 	cvta.to.global.u64 	%rd5, %rd13;
 	ld.global.b32 	%r5, [%rd5];
 	setp.ne.b32 	%p1, %r5, 0;
-	@%p1 bra 	$L__BB10_16;
-	bra.uni 	$L__BB10_1;
-$L__BB10_1:                             // %bb2
+	@%p1 bra 	$L__BB16_16;
+	bra.uni 	$L__BB16_1;
+$L__BB16_1:                             // %bb2
 	ld.param.b32 	%r4, [publish_pyramid_outputs_param_5];
 	mov.u32 	%r1, %tid.x;
 	mov.u32 	%r2, %ntid.x;
 	setp.ge.u32 	%p2, %r1, %r4;
 	mov.b32 	%r13, 0;
-	@%p2 bra 	$L__BB10_5;
-	bra.uni 	$L__BB10_2;
-$L__BB10_2:                             // %bb6.preheader
+	@%p2 bra 	$L__BB16_5;
+	bra.uni 	$L__BB16_2;
+$L__BB16_2:                             // %bb6.preheader
 	mov.pred 	%p11, 0;
 	mov.b32 	%r12, %r1;
-$L__BB10_3:                             // %bb6
+$L__BB16_3:                             // %bb6
                                         // =>This Inner Loop Header: Depth=1
 	mul.wide.u32 	%rd14, %r12, 4;
 	add.s64 	%rd15, %rd4, %rd14;
@@ -946,40 +1447,40 @@ $L__BB10_3:                             // %bb6
 	or.pred 	%p11, %p11, %p3;
 	add.s32 	%r12, %r12, %r2;
 	setp.lt.u32 	%p4, %r12, %r4;
-	@%p4 bra 	$L__BB10_3;
-	bra.uni 	$L__BB10_4;
-$L__BB10_4:                             // %bb7.loopexit
+	@%p4 bra 	$L__BB16_3;
+	bra.uni 	$L__BB16_4;
+$L__BB16_4:                             // %bb7.loopexit
 	selp.b32 	%r13, 1, 0, %p11;
-$L__BB10_5:                             // %bb7
+$L__BB16_5:                             // %bb7
 	// begin inline asm
 	{ .reg .pred p; setp.ne.u32 p, %r13, 0; bar.red.or.pred p, 0, p; selp.u32 %r8, 1, 0, p; }
 	// end inline asm
 	setp.eq.b32 	%p5, %r8, 0;
-	@%p5 bra 	$L__BB10_8;
-	bra.uni 	$L__BB10_6;
-$L__BB10_6:                             // %bb8
+	@%p5 bra 	$L__BB16_8;
+	bra.uni 	$L__BB16_6;
+$L__BB16_6:                             // %bb8
 	setp.ne.b32 	%p6, %r1, 0;
-	@%p6 bra 	$L__BB10_16;
-	bra.uni 	$L__BB10_7;
-$L__BB10_7:                             // %bb9
+	@%p6 bra 	$L__BB16_16;
+	bra.uni 	$L__BB16_7;
+$L__BB16_7:                             // %bb9
 	st.global.b32 	[%rd5], 2;
-	bra.uni 	$L__BB10_16;
-$L__BB10_8:                             // %bb11
+	bra.uni 	$L__BB16_16;
+$L__BB16_8:                             // %bb11
 	ld.param.b32 	%r3, [publish_pyramid_outputs_param_2];
 	ld.global.b64 	%rd7, [%rd1+16];
 	ld.global.b64 	%rd8, [%rd1+24];
 	setp.ge.u32 	%p7, %r1, %r3;
-	@%p7 bra 	$L__BB10_10;
+	@%p7 bra 	$L__BB16_10;
 // %bb.9:
 	ld.global.b64 	%rd6, [%rd1+8];
 	mov.b32 	%r14, %r1;
-	bra.uni 	$L__BB10_12;
-$L__BB10_10:                            // %bb15.preheader
-	@%p2 bra 	$L__BB10_14;
+	bra.uni 	$L__BB16_12;
+$L__BB16_10:                            // %bb15.preheader
+	@%p2 bra 	$L__BB16_14;
 // %bb.11:
 	mov.b32 	%r15, %r1;
-	bra.uni 	$L__BB10_13;
-$L__BB10_12:                            // %bb13
+	bra.uni 	$L__BB16_13;
+$L__BB16_12:                            // %bb13
                                         // =>This Inner Loop Header: Depth=1
 	mul.wide.u32 	%rd16, %r14, 4;
 	add.s64 	%rd17, %rd6, %rd16;
@@ -988,9 +1489,9 @@ $L__BB10_12:                            // %bb13
 	st.b32 	[%rd17], %r9;
 	add.s32 	%r14, %r14, %r2;
 	setp.lt.u32 	%p8, %r14, %r3;
-	@%p8 bra 	$L__BB10_12;
-	bra.uni 	$L__BB10_10;
-$L__BB10_13:                            // %bb16
+	@%p8 bra 	$L__BB16_12;
+	bra.uni 	$L__BB16_10;
+$L__BB16_13:                            // %bb16
                                         // =>This Inner Loop Header: Depth=1
 	mul.wide.u32 	%rd19, %r15, 4;
 	add.s64 	%rd20, %rd8, %rd19;
@@ -999,237 +1500,16 @@ $L__BB10_13:                            // %bb16
 	st.b32 	[%rd20], %r10;
 	add.s32 	%r15, %r15, %r2;
 	setp.lt.u32 	%p9, %r15, %r4;
-	@%p9 bra 	$L__BB10_13;
-	bra.uni 	$L__BB10_14;
-$L__BB10_14:                            // %bb17
+	@%p9 bra 	$L__BB16_13;
+	bra.uni 	$L__BB16_14;
+$L__BB16_14:                            // %bb17
 	setp.ne.b32 	%p10, %r1, 0;
-	@%p10 bra 	$L__BB10_16;
-	bra.uni 	$L__BB10_15;
-$L__BB10_15:                            // %bb18
+	@%p10 bra 	$L__BB16_16;
+	bra.uni 	$L__BB16_15;
+$L__BB16_15:                            // %bb18
 	ld.global.b32 	%r11, [%rd3];
 	st.b32 	[%rd7], %r11;
-$L__BB10_16:                            // %bb21
-	ret;
-                                        // -- End function
-}
-	// .globl	vector_linear_combination_f32 // -- Begin function vector_linear_combination_f32
-.visible .entry vector_linear_combination_f32(
-	.param .u64 vector_linear_combination_f32_param_0,
-	.param .u64 vector_linear_combination_f32_param_1,
-	.param .u64 vector_linear_combination_f32_param_2,
-	.param .u64 vector_linear_combination_f32_param_3,
-	.param .u32 vector_linear_combination_f32_param_4,
-	.param .f32 vector_linear_combination_f32_param_5,
-	.param .f32 vector_linear_combination_f32_param_6
-)                                       // @vector_linear_combination_f32
-{
-	.reg .pred 	%p<7>;
-	.reg .b32 	%r<22>;
-	.reg .b64 	%rd<13>;
-
-// %bb.0:                               // %entry
-	ld.param.b32 	%r2, [vector_linear_combination_f32_param_4];
-	ld.param.b64 	%rd5, [vector_linear_combination_f32_param_0];
-	ld.param.b64 	%rd6, [vector_linear_combination_f32_param_1];
-	cvta.to.global.u64 	%rd1, %rd5;
-	ld.param.b64 	%rd7, [vector_linear_combination_f32_param_2];
-	cvta.to.global.u64 	%rd2, %rd6;
-	cvta.to.global.u64 	%rd3, %rd7;
-	mov.u32 	%r5, %ctaid.x;
-	mov.u32 	%r6, %ntid.x;
-	mov.u32 	%r7, %tid.x;
-	mad.lo.s32 	%r20, %r5, %r6, %r7;
-	setp.ge.u32 	%p1, %r20, %r2;
-	mov.b32 	%r21, -1;
-	@%p1 bra 	$L__BB11_3;
-	bra.uni 	$L__BB11_1;
-$L__BB11_1:                             // %bb7.i.preheader
-	ld.param.b32 	%r4, [vector_linear_combination_f32_param_6];
-	ld.param.b32 	%r3, [vector_linear_combination_f32_param_5];
-	mov.u32 	%r8, %nctaid.x;
-	mul.lo.s32 	%r1, %r8, %r6;
-	mov.b32 	%r21, -1;
-$L__BB11_2:                             // %bb7.i
-                                        // =>This Inner Loop Header: Depth=1
-	mul.wide.u32 	%rd8, %r20, 4;
-	add.s64 	%rd9, %rd1, %rd8;
-	ld.global.b32 	%r9, [%rd9];
-	add.s64 	%rd10, %rd2, %rd8;
-	ld.global.b32 	%r10, [%rd10];
-	mul.rn.f32 	%r11, %r4, %r10;
-	fma.rn.f32 	%r12, %r3, %r9, %r11;
-	add.s64 	%rd11, %rd3, %rd8;
-	st.global.b32 	[%rd11], %r12;
-	shl.b32 	%r13, %r12, 1;
-	setp.lt.u32 	%p2, %r13, -16777216;
-	shl.b32 	%r14, %r9, 1;
-	setp.lt.u32 	%p3, %r14, -16777216;
-	shl.b32 	%r15, %r10, 1;
-	setp.lt.u32 	%p4, %r15, -16777216;
-	selp.b32 	%r16, 2, 1, %p4;
-	selp.b32 	%r17, %r16, 1, %p3;
-	min.u32 	%r18, %r17, %r21;
-	selp.b32 	%r21, %r21, %r18, %p2;
-	add.s32 	%r20, %r20, %r1;
-	setp.lt.u32 	%p5, %r20, %r2;
-	@%p5 bra 	$L__BB11_2;
-	bra.uni 	$L__BB11_3;
-$L__BB11_3:                             // %bb22.i
-	setp.eq.b32 	%p6, %r21, -1;
-	@%p6 bra 	$L__BB11_5;
-	bra.uni 	$L__BB11_4;
-$L__BB11_4:                             // %bb27.i
-	ld.param.b64 	%rd4, [vector_linear_combination_f32_param_3];
-	cvta.to.global.u64 	%rd12, %rd4;
-	atom.relaxed.gpu.global.min.u32 	%r19, [%rd12], %r21;
-$L__BB11_5:                             // %filtergraph_kernels__vector__combine.exit
-	ret;
-                                        // -- End function
-}
-	// .globl	vector_offset_f32       // -- Begin function vector_offset_f32
-.visible .entry vector_offset_f32(
-	.param .u64 vector_offset_f32_param_0,
-	.param .u64 vector_offset_f32_param_1,
-	.param .u64 vector_offset_f32_param_2,
-	.param .u64 vector_offset_f32_param_3,
-	.param .u32 vector_offset_f32_param_4
-)                                       // @vector_offset_f32
-{
-	.reg .pred 	%p<6>;
-	.reg .b32 	%r<17>;
-	.reg .b64 	%rd<13>;
-
-// %bb.0:                               // %entry
-	ld.param.b32 	%r2, [vector_offset_f32_param_4];
-	ld.param.b64 	%rd5, [vector_offset_f32_param_0];
-	ld.param.b64 	%rd6, [vector_offset_f32_param_1];
-	cvta.to.global.u64 	%rd1, %rd5;
-	ld.param.b64 	%rd7, [vector_offset_f32_param_2];
-	cvta.to.global.u64 	%rd2, %rd6;
-	cvta.to.global.u64 	%rd3, %rd7;
-	mov.u32 	%r3, %ctaid.x;
-	mov.u32 	%r4, %ntid.x;
-	mov.u32 	%r5, %tid.x;
-	mad.lo.s32 	%r15, %r3, %r4, %r5;
-	setp.ge.u32 	%p1, %r15, %r2;
-	mov.b32 	%r16, -1;
-	@%p1 bra 	$L__BB12_3;
-	bra.uni 	$L__BB12_1;
-$L__BB12_1:                             // %bb7.preheader
-	mov.u32 	%r6, %nctaid.x;
-	mul.lo.s32 	%r1, %r6, %r4;
-	mov.b32 	%r16, -1;
-$L__BB12_2:                             // %bb7
-                                        // =>This Inner Loop Header: Depth=1
-	mul.wide.u32 	%rd8, %r15, 4;
-	add.s64 	%rd9, %rd1, %rd8;
-	ld.global.b32 	%r7, [%rd9];
-	add.s64 	%rd10, %rd2, %rd8;
-	ld.global.b32 	%r8, [%rd10];
-	add.rn.f32 	%r9, %r7, %r8;
-	add.s64 	%rd11, %rd3, %rd8;
-	st.global.b32 	[%rd11], %r9;
-	shl.b32 	%r10, %r9, 1;
-	setp.lt.u32 	%p2, %r10, -16777216;
-	shl.b32 	%r11, %r7, 1;
-	setp.lt.u32 	%p3, %r11, -16777216;
-	selp.b32 	%r12, 2, 1, %p3;
-	min.u32 	%r13, %r12, %r16;
-	selp.b32 	%r16, %r16, %r13, %p2;
-	add.s32 	%r15, %r15, %r1;
-	setp.lt.u32 	%p4, %r15, %r2;
-	@%p4 bra 	$L__BB12_2;
-	bra.uni 	$L__BB12_3;
-$L__BB12_3:                             // %bb14
-	setp.ne.b32 	%p5, %r16, -1;
-	@%p5 bra 	$L__BB12_5;
-	bra.uni 	$L__BB12_4;
-$L__BB12_4:                             // %bb17
-	ret;
-$L__BB12_5:                             // %bb18
-	ld.param.b64 	%rd4, [vector_offset_f32_param_3];
-	cvta.to.global.u64 	%rd12, %rd4;
-	atom.relaxed.gpu.global.min.u32 	%r14, [%rd12], %r16;
-	bra.uni 	$L__BB12_4;
-                                        // -- End function
-}
-	// .globl	vector_linear_combination_offset_f32 // -- Begin function vector_linear_combination_offset_f32
-.visible .entry vector_linear_combination_offset_f32(
-	.param .u64 vector_linear_combination_offset_f32_param_0,
-	.param .u64 vector_linear_combination_offset_f32_param_1,
-	.param .u64 vector_linear_combination_offset_f32_param_2,
-	.param .u64 vector_linear_combination_offset_f32_param_3,
-	.param .u64 vector_linear_combination_offset_f32_param_4,
-	.param .u32 vector_linear_combination_offset_f32_param_5,
-	.param .f32 vector_linear_combination_offset_f32_param_6,
-	.param .f32 vector_linear_combination_offset_f32_param_7
-)                                       // @vector_linear_combination_offset_f32
-{
-	.reg .pred 	%p<7>;
-	.reg .b32 	%r<24>;
-	.reg .b64 	%rd<16>;
-
-// %bb.0:                               // %entry
-	ld.param.b32 	%r2, [vector_linear_combination_offset_f32_param_5];
-	ld.param.b64 	%rd6, [vector_linear_combination_offset_f32_param_0];
-	ld.param.b64 	%rd7, [vector_linear_combination_offset_f32_param_1];
-	ld.param.b64 	%rd8, [vector_linear_combination_offset_f32_param_2];
-	cvta.to.global.u64 	%rd1, %rd8;
-	ld.param.b64 	%rd9, [vector_linear_combination_offset_f32_param_3];
-	cvta.to.global.u64 	%rd2, %rd6;
-	cvta.to.global.u64 	%rd3, %rd7;
-	cvta.to.global.u64 	%rd4, %rd9;
-	mov.u32 	%r5, %ctaid.x;
-	mov.u32 	%r6, %ntid.x;
-	mov.u32 	%r7, %tid.x;
-	mad.lo.s32 	%r22, %r5, %r6, %r7;
-	setp.ge.u32 	%p1, %r22, %r2;
-	mov.b32 	%r23, -1;
-	@%p1 bra 	$L__BB13_3;
-	bra.uni 	$L__BB13_1;
-$L__BB13_1:                             // %bb7.i.preheader
-	ld.param.b32 	%r4, [vector_linear_combination_offset_f32_param_7];
-	ld.param.b32 	%r3, [vector_linear_combination_offset_f32_param_6];
-	mov.u32 	%r8, %nctaid.x;
-	mul.lo.s32 	%r1, %r8, %r6;
-	mov.b32 	%r23, -1;
-$L__BB13_2:                             // %bb7.i
-                                        // =>This Inner Loop Header: Depth=1
-	mul.wide.u32 	%rd10, %r22, 4;
-	add.s64 	%rd11, %rd2, %rd10;
-	ld.global.b32 	%r9, [%rd11];
-	add.s64 	%rd12, %rd3, %rd10;
-	ld.global.b32 	%r10, [%rd12];
-	mul.rn.f32 	%r11, %r4, %r10;
-	fma.rn.f32 	%r12, %r3, %r9, %r11;
-	add.s64 	%rd13, %rd1, %rd10;
-	ld.global.b32 	%r13, [%rd13];
-	add.rn.f32 	%r14, %r13, %r12;
-	add.s64 	%rd14, %rd4, %rd10;
-	st.global.b32 	[%rd14], %r14;
-	shl.b32 	%r15, %r14, 1;
-	setp.lt.u32 	%p2, %r15, -16777216;
-	shl.b32 	%r16, %r9, 1;
-	setp.lt.u32 	%p3, %r16, -16777216;
-	shl.b32 	%r17, %r10, 1;
-	setp.lt.u32 	%p4, %r17, -16777216;
-	selp.b32 	%r18, 2, 1, %p4;
-	selp.b32 	%r19, %r18, 1, %p3;
-	min.u32 	%r20, %r19, %r23;
-	selp.b32 	%r23, %r23, %r20, %p2;
-	add.s32 	%r22, %r22, %r1;
-	setp.lt.u32 	%p5, %r22, %r2;
-	@%p5 bra 	$L__BB13_2;
-	bra.uni 	$L__BB13_3;
-$L__BB13_3:                             // %bb22.i
-	setp.eq.b32 	%p6, %r23, -1;
-	@%p6 bra 	$L__BB13_5;
-	bra.uni 	$L__BB13_4;
-$L__BB13_4:                             // %bb27.i
-	ld.param.b64 	%rd5, [vector_linear_combination_offset_f32_param_4];
-	cvta.to.global.u64 	%rd15, %rd5;
-	atom.relaxed.gpu.global.min.u32 	%r21, [%rd15], %r23;
-$L__BB13_5:                             // %filtergraph_kernels__vector__combine.exit
+$L__BB16_16:                            // %bb21
 	ret;
                                         // -- End function
 }
