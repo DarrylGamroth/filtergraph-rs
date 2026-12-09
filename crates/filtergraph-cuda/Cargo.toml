@@ -6,13 +6,21 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-cuda = ["dep:cudarc", "dep:thiserror", "dep:filtergraph-algorithms"]
+cuda = [
+    "dep:cuda-bindings",
+    "dep:cuda-core",
+    "dep:filtergraph-algorithms",
+    "dep:libloading",
+    "dep:thiserror",
+]
 device-buffers = ["cuda"]
 
 [dependencies]
-thiserror = { version = "2", optional = true }
-cudarc = { version = "0.19.10", optional = true, default-features = false, features = ["std", "driver", "cublas", "nvrtc", "dynamic-loading", "cuda-13000"] }
+cuda-bindings = { git = "https://github.com/NVIDIA/cuda-rust.git", rev = "acce4737795773a89c2fb8d6e737566f4bfcdede", optional = true }
+cuda-core = { git = "https://github.com/NVIDIA/cuda-rust.git", rev = "acce4737795773a89c2fb8d6e737566f4bfcdede", optional = true }
 filtergraph-algorithms = { path = "../filtergraph-algorithms", optional = true, default-features = false }
+libloading = { version = "0.8", optional = true }
+thiserror = { version = "2", optional = true }
 
 [[example]]
 name = "pwfs"

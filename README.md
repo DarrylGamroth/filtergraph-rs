@@ -35,9 +35,16 @@ The standalone Rust example runs the two scientific stages in
 `examples/pwfs-filter-chain.conf` on an NVIDIA GPU. It supplies a synthetic
 2 × 12 reconstructor and prints the 12 normalized pupil pixels, mean pupil
 intensity, and two reconstructed values for each of four frames.
-Put CUDA 13 NVRTC and cuBLAS on the dynamic loader path. The graph compiles
-its kernels at preparation, so the driver must support the PTX version emitted
-by the installed NVRTC. The default CPU build requires none of these libraries.
+Build the optional CUDA backend with libclang and CUDA 13 development headers
+(including cuRAND). Set `CUDA_TOOLKIT_PATH` to the toolkit root if needed.
+At runtime, use a CUDA 13 driver, an NVIDIA GPU with compute capability 7.5 or
+newer, and cuBLAS 13 on the dynamic loader path for pyramid reconstruction.
+The driver loads the [embedded PTX compiled from Rust](crates/filtergraph-cuda/kernels/README.md).
+The default CPU build has no CUDA requirement.
+
+When updating code that matches `filtergraph_cuda::Error`, `Driver` now
+contains `cuda_core::DriverError` and `Blas` contains the integer cuBLAS
+status. The runtime compilation error variant (`Compile`) was removed.
 
 ```sh
 cargo run --release --locked -p filtergraph-cuda --features cuda --example pwfs
@@ -63,7 +70,7 @@ their synchronization with external producers and consumers.
 
 ## Connect detector operations on CUDA
 
-Enable the `cuda` feature and put CUDA 13 NVRTC on the dynamic loader path.
+Enable the `cuda` feature with the build prerequisites above.
 `CudaGraphBuilder` connects complete-frame operations through typed ports.
 Validity and pixel selection can read the same calibrated device buffer.
 Use `ndarray_copy_f32` when a consumer needs an independent copy.

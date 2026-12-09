@@ -1,8 +1,6 @@
 use std::sync::Arc;
 
-use cudarc::driver::{
-    CudaFunction, CudaModule, CudaSlice, CudaStream, LaunchConfig, PushKernelArg, result,
-};
+use cuda_core::launch_kernel_on_stream;
 use filtergraph_algorithms::{
     PYRAMID_PUPIL_COUNT, PixelCalibrationPlan, PixelSelectionPlan, PyramidPupilFluxPlan,
     RegionExtractionPlan,
@@ -10,7 +8,10 @@ use filtergraph_algorithms::{
 
 use crate::{
     Error,
-    gpu::{parameter_buffer, write_parameter},
+    driver::{
+        DeviceBuffer, Function, Module, Stream, kernel_arg, memcpy_dtod_async, memset_d8_async,
+        parameter_buffer, write_parameter,
+    },
 };
 
 pub(super) enum Operation {
@@ -20,16 +21,16 @@ pub(super) enum Operation {
         len: usize, // Bytes.
     },
     Calibrate {
-        function: CudaFunction,
+        function: Function,
         plan: PixelCalibrationPlan<f32, u16>,
-        flat: CudaSlice<f32>,
-        background: CudaSlice<f32>,
+        flat: DeviceBuffer<f32>,
+        background: DeviceBuffer<f32>,
         input: u64,
         output: u64,
         len: u64,
     },
     PupilFlux {
-        function: CudaFunction,
+        function: Function,
         input: u64,
         output: u64,
         origins: [u64; PYRAMID_PUPIL_COUNT],
@@ -38,23 +39,23 @@ pub(super) enum Operation {
         pupil_pixels: u64,
     },
     Validity {
-        function: CudaFunction,
+        function: Function,
         input: u64,
         output: u64,
         len: u64,
     },
     Select {
-        function: CudaFunction,
+        function: Function,
         plan: PixelSelectionPlan<f32>,
-        indices: CudaSlice<u64>,
+        indices: DeviceBuffer<u64>,
         input: u64,
         output: u64,
         len: u64,
     },
     Extract {
-        function: CudaFunction,
+        function: Function,
         plan: RegionExtractionPlan<f32>,
-        origins: CudaSlice<u64>,
+        origins: DeviceBuffer<u64>,
         input: u64,
         output: u64,
         len: u64,
@@ -71,14 +72,10 @@ fn checked_extent<T>(len: usize) -> Result<u64, Error> {
     Ok(len as u64)
 }
 
-fn launch_config(len: u64) -> LaunchConfig {
-    const THREADS: u32 = 256;
-    let blocks = len.div_ceil(u64::from(THREADS)).min(65_535) as u32;
-    LaunchConfig {
-        grid_dim: (blocks, 1, 1),
-        block_dim: (THREADS, 1, 1),
-        shared_mem_bytes: 0,
-    }
+const THREADS: u32 = 256;
+
+fn grid(len: u64) -> (u32, u32, u32) {
+    (len.div_ceil(u64::from(THREADS)).min(65_535) as u32, 1, 1)
 }
 
 fn selection_indices(plan: &PixelSelectionPlan<f32>) -> Vec<u64> {
@@ -98,8 +95,8 @@ fn region_origins(plan: &RegionExtractionPlan<f32>) -> Vec<u64> {
 
 impl Operation {
     pub(super) fn calibrate(
-        stream: &Arc<CudaStream>,
-        module: &Arc<CudaModule>,
+        stream: &Arc<Stream>,
+        module: &Arc<Module>,
         plan: &PixelCalibrationPlan<f32, u16>,
         input: u64,
         output: u64,
@@ -117,7 +114,7 @@ impl Operation {
     }
 
     pub(super) fn pupil_flux(
-        module: &Arc<CudaModule>,
+        module: &Arc<Module>,
         plan: &PyramidPupilFluxPlan,
         input: u64,
         output: u64,
@@ -139,7 +136,7 @@ impl Operation {
     }
 
     pub(super) fn validity(
-        module: &Arc<CudaModule>,
+        module: &Arc<Module>,
         len: usize,
         input: u64,
         output: u64,
@@ -154,8 +151,8 @@ impl Operation {
     }
 
     pub(super) fn select(
-        stream: &Arc<CudaStream>,
-        module: &Arc<CudaModule>,
+        stream: &Arc<Stream>,
+        module: &Arc<Module>,
         plan: &PixelSelectionPlan<f32>,
         input: u64,
         output: u64,
@@ -173,8 +170,8 @@ impl Operation {
     }
 
     pub(super) fn extract(
-        stream: &Arc<CudaStream>,
-        module: &Arc<CudaModule>,
+        stream: &Arc<Stream>,
+        module: &Arc<Module>,
         plan: &RegionExtractionPlan<f32>,
         input: u64,
         output: u64,
@@ -290,14 +287,13 @@ impl Operation {
     /// disjoint device storage covering the prepared input and output extents.
     /// The graph must order all dependencies and retain the storage, functions,
     /// and operation allocations through graph destruction and completion.
-    pub(super) unsafe fn enqueue(&self, stream: &Arc<CudaStream>) -> Result<(), Error> {
+    pub(super) unsafe fn enqueue(&self, stream: &Arc<Stream>) -> Result<(), Error> {
         // Constructors pair each function with its typed constants and checked
         // geometry. The caller supplies the corresponding raw device buffers.
         unsafe {
             match self {
                 Self::Copy { input, output, len } => {
-                    stream.context().bind_to_thread()?;
-                    result::memcpy_dtod_async(*output, *input, *len, stream.cu_stream())?;
+                    memcpy_dtod_async(*output, *input, *len, stream)?;
                 }
                 Self::Calibrate {
                     function,
@@ -308,14 +304,20 @@ impl Operation {
                     len,
                     ..
                 } => {
-                    stream
-                        .launch_builder(function)
-                        .arg(input)
-                        .arg(flat)
-                        .arg(background)
-                        .arg(output)
-                        .arg(len)
-                        .launch(launch_config(*len))?;
+                    launch_kernel_on_stream(
+                        function,
+                        grid(*len),
+                        (THREADS, 1, 1),
+                        0,
+                        stream,
+                        &mut [
+                            kernel_arg(input),
+                            kernel_arg(&flat.cu_deviceptr()),
+                            kernel_arg(&background.cu_deviceptr()),
+                            kernel_arg(output),
+                            kernel_arg(len),
+                        ],
+                    )?;
                 }
                 Self::PupilFlux {
                     function,
@@ -326,29 +328,26 @@ impl Operation {
                     pupil_columns,
                     pupil_pixels,
                 } => {
-                    const THREADS: u32 = 256;
                     let blocks = pupil_pixels.div_ceil(u64::from(THREADS)).min(256) as u32;
-                    let config = LaunchConfig {
-                        grid_dim: (blocks, PYRAMID_PUPIL_COUNT as u32, 1),
-                        block_dim: (THREADS, 1, 1),
-                        shared_mem_bytes: THREADS * size_of::<u64>() as u32,
-                    };
-                    stream.context().bind_to_thread()?;
-                    result::memset_d8_async(
-                        *output,
-                        0,
-                        PYRAMID_PUPIL_COUNT * size_of::<f64>(),
-                        stream.cu_stream(),
+                    memset_d8_async(*output, 0, PYRAMID_PUPIL_COUNT * size_of::<f64>(), stream)?;
+                    launch_kernel_on_stream(
+                        function,
+                        (blocks, PYRAMID_PUPIL_COUNT as u32, 1),
+                        (THREADS, 1, 1),
+                        THREADS * size_of::<u64>() as u32,
+                        stream,
+                        &mut [
+                            kernel_arg(input),
+                            kernel_arg(output),
+                            kernel_arg(&origins[0]),
+                            kernel_arg(&origins[1]),
+                            kernel_arg(&origins[2]),
+                            kernel_arg(&origins[3]),
+                            kernel_arg(image_columns),
+                            kernel_arg(pupil_columns),
+                            kernel_arg(pupil_pixels),
+                        ],
                     )?;
-                    stream
-                        .launch_builder(function)
-                        .arg(input)
-                        .arg(output)
-                        .arg(origins)
-                        .arg(image_columns)
-                        .arg(pupil_columns)
-                        .arg(pupil_pixels)
-                        .launch(config)?;
                 }
                 Self::Validity {
                     function,
@@ -356,12 +355,14 @@ impl Operation {
                     output,
                     len,
                 } => {
-                    stream
-                        .launch_builder(function)
-                        .arg(input)
-                        .arg(output)
-                        .arg(len)
-                        .launch(launch_config(*len))?;
+                    launch_kernel_on_stream(
+                        function,
+                        grid(*len),
+                        (THREADS, 1, 1),
+                        0,
+                        stream,
+                        &mut [kernel_arg(input), kernel_arg(output), kernel_arg(len)],
+                    )?;
                 }
                 Self::Select {
                     function,
@@ -371,13 +372,19 @@ impl Operation {
                     len,
                     ..
                 } => {
-                    stream
-                        .launch_builder(function)
-                        .arg(input)
-                        .arg(indices)
-                        .arg(output)
-                        .arg(len)
-                        .launch(launch_config(*len))?;
+                    launch_kernel_on_stream(
+                        function,
+                        grid(*len),
+                        (THREADS, 1, 1),
+                        0,
+                        stream,
+                        &mut [
+                            kernel_arg(input),
+                            kernel_arg(&indices.cu_deviceptr()),
+                            kernel_arg(output),
+                            kernel_arg(len),
+                        ],
+                    )?;
                 }
                 Self::Extract {
                     function,
@@ -390,16 +397,22 @@ impl Operation {
                     pixels_per_region,
                     ..
                 } => {
-                    stream
-                        .launch_builder(function)
-                        .arg(input)
-                        .arg(origins)
-                        .arg(output)
-                        .arg(len)
-                        .arg(row_stride)
-                        .arg(region_columns)
-                        .arg(pixels_per_region)
-                        .launch(launch_config(*len))?;
+                    launch_kernel_on_stream(
+                        function,
+                        grid(*len),
+                        (THREADS, 1, 1),
+                        0,
+                        stream,
+                        &mut [
+                            kernel_arg(input),
+                            kernel_arg(&origins.cu_deviceptr()),
+                            kernel_arg(output),
+                            kernel_arg(len),
+                            kernel_arg(row_stride),
+                            kernel_arg(region_columns),
+                            kernel_arg(pixels_per_region),
+                        ],
+                    )?;
                 }
             }
         }

@@ -1,0 +1,318 @@
+use crate::Error;
+use cuda_bindings as cuda;
+use cuda_core::{Context, DeviceCopy, DriverError, IntoResult};
+pub(crate) use cuda_core::{Function, Module, PinnedHostBuffer, Stream};
+use std::{ffi::c_void, marker::PhantomData, ptr, sync::Arc};
+
+pub(crate) fn kernel_stream(device: usize) -> Result<Arc<Stream>, Error> {
+    match cuda::cuda_driver_load_error() {
+        Some(cuda::DynLoadError::LoadFailed { .. }) => {
+            return Err(Error::MissingLibrary("CUDA driver"));
+        }
+        Some(cuda::DynLoadError::RuntimeTooOld { .. }) => return Err(Error::IncompatibleRuntime),
+        None => {}
+    }
+    i32::try_from(device).map_err(|_| Error::Invalid("invalid CUDA device ordinal"))?;
+    let primary = Context::new(device)?;
+    // cuda-core explicitly destroys streams created from borrowed contexts.
+    // The ownership token retains the primary context through that teardown.
+    let context = unsafe {
+        Context::borrow_with_owner(
+            primary.cu_ctx().cast(),
+            primary.cu_device(),
+            device,
+            primary,
+        )
+    };
+    Ok(context.new_stream()?)
+}
+
+pub(crate) fn load_kernels(stream: &Stream) -> Result<Arc<Module>, Error> {
+    let ptx = include_bytes!("../kernels/filtergraph.ptx");
+    Ok(stream.context().load_module_from_image(ptx)?)
+}
+
+pub(crate) fn pinned<T: DeviceCopy>(
+    ctx: &Arc<Context>,
+    len: usize,
+) -> Result<PinnedHostBuffer<T>, Error> {
+    Ok(PinnedHostBuffer::zeroed(ctx, len)?)
+}
+
+/// Fixed-address memory used exclusively on the owner's stream.
+/// Prepared graphs retain it until the stream has completed all submitted work.
+pub(crate) struct DeviceBuffer<T> {
+    address: cuda::CUdeviceptr,
+    len: usize,
+    stream: Arc<Stream>,
+    stream_ordered: bool,
+    element: PhantomData<T>,
+}
+
+impl<T: DeviceCopy> DeviceBuffer<T> {
+    pub(crate) fn zeroed(stream: &Arc<Stream>, len: usize) -> Result<Self, Error> {
+        let bytes = len
+            .checked_mul(size_of::<T>())
+            .ok_or(Error::Invalid("CUDA buffer byte extent overflow"))?;
+        let mut buffer = Self {
+            address: 0,
+            len,
+            stream: stream.clone(),
+            stream_ordered: false,
+            element: PhantomData,
+        };
+        if bytes != 0 {
+            stream.context().bind_to_thread()?;
+            let mut memory_pools = 0;
+            let mut address = 0;
+            // The driver writes to local integers and allocates in the current context.
+            unsafe {
+                cuda::cuDeviceGetAttribute(
+                    &mut memory_pools,
+                    cuda::CUdevice_attribute_enum_CU_DEVICE_ATTRIBUTE_MEMORY_POOLS_SUPPORTED,
+                    stream.context().cu_device(),
+                )
+                .result()?;
+                buffer.stream_ordered = memory_pools > 0;
+                if buffer.stream_ordered {
+                    cuda::cuMemAllocAsync(&mut address, bytes, stream.cu_stream()).result()?;
+                } else {
+                    cuda::cuMemAlloc_v2(&mut address, bytes).result()?;
+                }
+            }
+            buffer.address = address;
+            buffer.zero_async()?;
+        }
+        Ok(buffer)
+    }
+
+    pub(crate) fn zero_async(&self) -> Result<(), Error> {
+        if self.address != 0 {
+            // The whole allocation belongs to this stream, including during replay.
+            unsafe { memset_d8_async(self.address, 0, self.len * size_of::<T>(), &self.stream) }?;
+        }
+        Ok(())
+    }
+}
+
+impl<T> DeviceBuffer<T> {
+    pub(crate) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(crate) fn cu_deviceptr(&self) -> cuda::CUdeviceptr {
+        self.address
+    }
+}
+
+impl<T> Drop for DeviceBuffer<T> {
+    fn drop(&mut self) {
+        if self.address == 0 {
+            return;
+        }
+        let context = self.stream.context();
+        let result = if self.stream_ordered {
+            context.bind_to_thread().and_then(|()| {
+                // Free follows all accesses on the same stream.
+                unsafe { cuda::cuMemFreeAsync(self.address, self.stream.cu_stream()) }.result()
+            })
+        } else {
+            self.stream.synchronize().and_then(|()| {
+                // All accesses have completed and synchronize bound the owning context.
+                unsafe { cuda::cuMemFree_v2(self.address) }.result()
+            })
+        };
+        context.record_err(result);
+    }
+}
+
+pub(crate) fn write_parameter<T: DeviceCopy>(
+    dst: &DeviceBuffer<T>,
+    values: &[T],
+) -> Result<(), Error> {
+    if values.len() != dst.len() {
+        return Err(Error::Invalid(
+            "parameter extent differs from its device allocation",
+        ));
+    }
+    if size_of_val(values) == 0 {
+        return Ok(());
+    }
+    let staging = PinnedHostBuffer::from_slice(dst.stream.context(), values)?;
+    // The source and destination have the same extent and remain alive through synchronization.
+    let copy =
+        unsafe { memcpy_htod_async(dst.address, staging.as_ptr(), staging.len(), &dst.stream) };
+    if let Err(error) = dst.stream.synchronize() {
+        // The driver may still be reading staging memory.
+        std::mem::forget(staging);
+        return Err(error.into());
+    }
+    Ok(copy?)
+}
+
+pub(crate) fn parameter_buffer<T: DeviceCopy>(
+    stream: &Arc<Stream>,
+    values: &[T],
+) -> Result<DeviceBuffer<T>, Error> {
+    let dst = DeviceBuffer::zeroed(stream, values.len())?;
+    if let Err(error) = write_parameter(&dst, values) {
+        if stream.synchronize().is_err() {
+            std::mem::forget(dst);
+        }
+        return Err(error);
+    }
+    Ok(dst)
+}
+
+/// `src` and `dst` must cover `len` elements and remain alive until completion.
+/// The pinned host source must stay unchanged, and the device destination is exclusively
+/// available to the copy while it executes.
+pub(crate) unsafe fn memcpy_htod_async<T>(
+    dst: cuda::CUdeviceptr,
+    src: *const T,
+    len: usize,
+    stream: &Stream,
+) -> Result<(), DriverError> {
+    stream.context().bind_to_thread()?;
+    let bytes = len * size_of::<T>();
+    unsafe { cuda::cuMemcpyHtoDAsync_v2(dst, src.cast(), bytes, stream.cu_stream()) }.result()
+}
+
+/// `dst` and `src` must cover `len` elements and remain alive until completion.
+/// The device source must stay unchanged, and the pinned host destination is exclusively
+/// available to the copy while it executes.
+pub(crate) unsafe fn memcpy_dtoh_async<T>(
+    dst: *mut T,
+    src: cuda::CUdeviceptr,
+    len: usize,
+    stream: &Stream,
+) -> Result<(), DriverError> {
+    stream.context().bind_to_thread()?;
+    let bytes = len * size_of::<T>();
+    unsafe { cuda::cuMemcpyDtoHAsync_v2(dst.cast(), src, bytes, stream.cu_stream()) }.result()
+}
+
+/// The two device ranges must cover `bytes`, must not overlap, and must remain alive until completion.
+pub(crate) unsafe fn memcpy_dtod_async(
+    dst: cuda::CUdeviceptr,
+    src: cuda::CUdeviceptr,
+    bytes: usize,
+    stream: &Stream,
+) -> Result<(), DriverError> {
+    stream.context().bind_to_thread()?;
+    unsafe { cuda::cuMemcpyDtoDAsync_v2(dst, src, bytes, stream.cu_stream()) }.result()
+}
+
+/// The device allocation must cover `bytes` and remain writable until completion.
+pub(crate) unsafe fn memset_d8_async(
+    dst: cuda::CUdeviceptr,
+    value: u8,
+    bytes: usize,
+    stream: &Stream,
+) -> Result<(), DriverError> {
+    stream.context().bind_to_thread()?;
+    unsafe { cuda::cuMemsetD8Async(dst, value, bytes, stream.cu_stream()) }.result()
+}
+
+/// CUDA reads each argument synchronously during launch or capture.
+pub(crate) fn kernel_arg<T>(value: &T) -> *mut c_void {
+    ptr::from_ref(value).cast_mut().cast()
+}
+
+pub(crate) struct Graph {
+    source: cuda::CUgraph,
+    executable: cuda::CUgraphExec,
+    stream: Arc<Stream>,
+}
+
+impl Graph {
+    pub(crate) fn upload(&self) -> Result<(), DriverError> {
+        self.stream.context().bind_to_thread()?;
+        unsafe { cuda::cuGraphUpload(self.executable, self.stream.cu_stream()) }.result()
+    }
+
+    pub(crate) fn launch(&self) -> Result<(), DriverError> {
+        self.stream.context().bind_to_thread()?;
+        unsafe { cuda::cuGraphLaunch(self.executable, self.stream.cu_stream()) }.result()
+    }
+}
+
+impl Drop for Graph {
+    fn drop(&mut self) {
+        if self.executable.is_null() && self.source.is_null() {
+            return;
+        }
+        let ctx = self.stream.context();
+        if let Err(error) = ctx.bind_to_thread() {
+            ctx.record_err(Err::<(), _>(error));
+            return;
+        }
+        if !self.executable.is_null() {
+            ctx.record_err(unsafe { cuda::cuGraphExecDestroy(self.executable) }.result());
+        }
+        if !self.source.is_null() {
+            ctx.record_err(unsafe { cuda::cuGraphDestroy(self.source) }.result());
+        }
+    }
+}
+
+struct ActiveCapture<'a> {
+    stream: &'a Stream,
+    active: bool,
+}
+
+impl ActiveCapture<'_> {
+    fn end(&mut self) -> Result<cuda::CUgraph, DriverError> {
+        self.active = false;
+        // Capture started on this thread and all enqueues use the same current context.
+        unsafe { self.stream.end_capture() }
+    }
+}
+
+impl Drop for ActiveCapture<'_> {
+    fn drop(&mut self) {
+        // End capture when unwinding as well as when an enqueue returns an error.
+        if self.active {
+            match self.end() {
+                Ok(source) if !source.is_null() => {
+                    self.stream
+                        .context()
+                        .record_err(unsafe { cuda::cuGraphDestroy(source) }.result());
+                }
+                result => self.stream.context().record_err(result),
+            }
+        }
+    }
+}
+
+pub(crate) fn capture(
+    stream: &Arc<Stream>,
+    enqueue: impl FnOnce() -> Result<(), Error>,
+) -> Result<Graph, Error> {
+    stream.context().bind_to_thread()?;
+    // Each prepared owner uses a private non-blocking stream for its capture.
+    unsafe {
+        stream.begin_capture(cuda::CUstreamCaptureMode_enum_CU_STREAM_CAPTURE_MODE_THREAD_LOCAL)
+    }?;
+    let mut capture = ActiveCapture {
+        stream,
+        active: true,
+    };
+    let captured = enqueue();
+    let source = capture.end();
+    let mut graph = Graph {
+        source: source.unwrap_or(ptr::null_mut()),
+        executable: ptr::null_mut(),
+        stream: stream.clone(),
+    };
+    captured?;
+    source?;
+    if graph.source.is_null() {
+        return Err(Error::Invalid("empty CUDA graph"));
+    }
+    // The executable owns no buffers. The prepared owner retains all node resources.
+    let mut executable = ptr::null_mut();
+    unsafe { cuda::cuGraphInstantiateWithFlags(&mut executable, graph.source, 0) }.result()?;
+    graph.executable = executable;
+    Ok(graph)
+}
