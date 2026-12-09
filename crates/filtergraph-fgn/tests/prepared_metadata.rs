@@ -4,6 +4,7 @@ use filtergraph_algorithms::{
     AlgorithmConfiguration, AlgorithmDeclaration, AlgorithmInputs, AlgorithmOutputs, AlgorithmPort,
     AlgorithmProcessResult, ChoppedDetectorDifferenceF32, ChoppedImageDifferenceF32 as Chopped,
     ClosedLoopIntegratorF32, LeakyIntegratorF32, PreparedAlgorithm, SccPixelResidualF32,
+    ValidityGatedClosedLoopIntegratorF32,
 };
 use filtergraph_fgn::{AlgorithmDescriptor, abi};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -552,6 +553,19 @@ fn a_feedback_controller_primes_only_from_its_residual() {
         c"{\"state_length\":2,\"prime_on_input\":\"residual-error\"}",
         true,
     );
+}
+
+#[test]
+fn a_validity_gated_controller_rejects_residual_only_priming() {
+    let owned = AlgorithmDescriptor::new::<ValidityGatedClosedLoopIntegratorF32>().unwrap();
+    assert!(matches!(
+        Instance::new(
+            owned.as_abi(),
+            c"{\"state_length\":2,\"validity_length\":1,\"validity_schema\":\"test.validity/1\",\
+              \"prime_on_input\":\"residual-error\"}",
+        ),
+        Err(rc) if rc == -abi::EINVAL
+    ));
 }
 
 fn verify_residual_priming(descriptor: &abi::Descriptor, config: &CStr, has_feedback: bool) {

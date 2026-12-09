@@ -100,7 +100,9 @@ controller publishes `<node>:closed.primed` as a read-only Boolean in native
 `PropInfo` and `Props`. The selected input must be a data input with the
 `pipewireao/controller-residual-error-f32/1` schema and support acquisition
 identity and exposure duration. Constraint feedback remains a separate data
-input and cannot supply the priming evidence. Set `props = { closed = false }`
+input and cannot supply the priming evidence. Preparation rejects
+`prime_on_input` on a controller with a separate measurement-validity input
+because the residual alone cannot establish validity. Set `props = { closed = false }`
 to start this controller open. Initial activation requires an open plan, and the first
 cycle verifies the applied value before executing the integrator. Feed this
 input from a measurement path that establishes usable residuals. For a chopped
