@@ -5,11 +5,11 @@ mod operations;
 
 use crate::{
     Error,
-    gpu::{compile_module, kernel_stream, lock_lifecycle, pinned},
-};
-use cudarc::driver::{
-    CudaFunction, CudaGraph as NativeGraph, CudaModule, CudaSlice, CudaStream, DevicePtrMut,
-    PinnedHostSlice, result, sys,
+    driver::{
+        DeviceBuffer, Graph as NativeGraph, Module, PinnedHostBuffer, Stream, capture,
+        kernel_stream, load_kernels, memcpy_dtoh_async, memcpy_htod_async, pinned,
+    },
+    gpu::lock_lifecycle,
 };
 use operations::Operation;
 use std::{marker::PhantomData, mem::ManuallyDrop, sync::Arc};
@@ -52,10 +52,9 @@ fn byte_extent<T>(len: usize) -> Result<usize, Error> {
 /// Connect complete-frame operations in producer order. Ports can feed multiple consumers.
 pub struct CudaGraphBuilder {
     owner: Arc<()>,
-    stream: Arc<CudaStream>,
-    module: Arc<CudaModule>,
-    validity: CudaFunction,
-    buffers: Vec<CudaSlice<u8>>,
+    stream: Arc<Stream>,
+    module: Arc<Module>,
+    buffers: Vec<DeviceBuffer<u8>>,
     operations: Vec<Operation>,
 }
 
@@ -63,11 +62,9 @@ impl CudaGraphBuilder {
     /// Create an empty graph on the specified CUDA device.
     pub fn new(device: usize) -> Result<Self, Error> {
         let stream = kernel_stream(device)?;
-        let module = compile_module(&stream, include_str!("graph/detector.cu"))?;
-        let validity = module.load_function("detector_pixel_validity")?;
+        let module = load_kernels(&stream)?;
         Ok(Self {
             owner: Arc::new(()),
-            validity,
             stream,
             module,
             buffers: Vec::new(),
@@ -75,28 +72,14 @@ impl CudaGraphBuilder {
         })
     }
 
-    /// Prepare the same graph with the Rust-compiled FP32 validity kernel.
-    /// All other detector functions still use the NVRTC module.
-    #[cfg(feature = "cuda-oxide")]
-    pub fn new_with_oxide_pixel_validity(device: usize) -> Result<Self, Error> {
-        let mut builder = Self::new(device)?;
-        let ptx = cudarc::nvrtc::Ptx::from_src(include_str!(
-            "../kernels/pixel-validity-oxide/pixel-validity.ptx"
-        ));
-        let module = builder.stream.context().load_module(ptx)?;
-        // CudaFunction retains the module through capture, replay and teardown.
-        builder.validity = module.load_function("detector_pixel_validity_oxide")?;
-        Ok(builder)
-    }
-
     fn allocate<T>(
         &self,
         len: usize,
         producer: Option<usize>,
-    ) -> Result<(CudaPort<T>, CudaSlice<u8>), Error> {
+    ) -> Result<(CudaPort<T>, DeviceBuffer<u8>), Error> {
         // Device allocations are suitably aligned for each supported element type.
-        let mut buffer = self.stream.alloc_zeros(byte_extent::<T>(len)?)?;
-        let address = buffer.device_ptr_mut(&self.stream).0;
+        let buffer = DeviceBuffer::zeroed(&self.stream, byte_extent::<T>(len)?)?;
+        let address = buffer.cu_deviceptr();
         let port = CudaPort {
             owner: self.owner.clone(),
             address,
@@ -146,19 +129,15 @@ impl CudaGraphBuilder {
             return Err(Error::Invalid("detector graph has no operations"));
         }
         let stream = &self.stream;
-        let max_bytes = self.buffers.iter().map(CudaSlice::len).max().unwrap();
+        let max_bytes = self.buffers.iter().map(DeviceBuffer::len).max().unwrap();
         let staging = pinned(stream.context(), max_bytes)?;
         stream.synchronize()?;
-        stream.begin_capture(sys::CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_THREAD_LOCAL)?;
-        // Each node uses separate graph-owned allocations on this stream. Its inputs
-        // come from this builder and precede its output in capture order.
-        let captured = self
-            .operations
-            .iter()
-            .try_for_each(|op| unsafe { op.enqueue(stream) });
-        let graph = stream.end_capture(sys::CUgraphInstantiate_flags(0));
-        captured?;
-        let graph = graph?.ok_or(Error::Invalid("empty CUDA detector capture"))?;
+        let graph = capture(stream, || {
+            // Each operation's inputs precede its output on the same capture stream.
+            self.operations
+                .iter()
+                .try_for_each(|op| unsafe { op.enqueue(stream) })
+        })?;
         drop(lifecycle);
         let mut detector = CudaGraph {
             prepared: ManuallyDrop::new(Prepared {
@@ -180,7 +159,7 @@ struct Prepared {
     // Destroy the graph before its module, device allocations and launch parameters.
     graph: NativeGraph,
     builder: CudaGraphBuilder,
-    staging: PinnedHostSlice<u8>,
+    staging: PinnedHostBuffer<u8>,
 }
 
 /// A prepared detector graph with one frame in flight and device-resident intermediates.
@@ -213,7 +192,7 @@ impl CudaGraph {
             }
             let stream = &p.builder.stream;
             stream.context().bind_to_thread()?;
-            let staging = &mut p.staging.as_mut_slice()?[..size_of_val(values)];
+            let staging = &mut p.staging.as_mut_slice()[..size_of_val(values)];
             // Only f32/u16 input ports can be constructed. The staging buffer is private
             // and retained until the stream is quiescent, including on transfer failure.
             unsafe {
@@ -222,7 +201,7 @@ impl CudaGraph {
                     staging.as_mut_ptr(),
                     staging.len(),
                 );
-                result::memcpy_htod_async(input.address, staging, stream.cu_stream())?;
+                memcpy_htod_async(input.address, staging.as_ptr(), staging.len(), stream)?;
             }
             Ok(stream.synchronize()?)
         })
@@ -247,8 +226,10 @@ impl CudaGraph {
             }
             let stream = &p.builder.stream;
             stream.context().bind_to_thread()?;
-            let staging = &mut p.staging.as_mut_slice()?[..size_of_val(output)];
-            unsafe { result::memcpy_dtoh_async(staging, port.address, stream.cu_stream())? };
+            let staging = &mut p.staging.as_mut_slice()[..size_of_val(output)];
+            unsafe {
+                memcpy_dtoh_async(staging.as_mut_ptr(), port.address, staging.len(), stream)?
+            };
             stream.synchronize()?;
             // The port fixes T to the allocation's element type. The only bool writer
             // stores 0 or 1. All numeric port types admit every bit pattern.

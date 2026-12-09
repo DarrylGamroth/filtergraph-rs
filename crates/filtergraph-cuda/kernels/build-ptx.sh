@@ -1,15 +1,15 @@
 #!/bin/sh
 set -eu
 
-if [ "$#" -ne 2 ]; then
-    echo "Usage: $0 BUILD_DIRECTORY OUTPUT_PTX" >&2
+if [ "$#" -lt 1 ] || [ "$#" -gt 2 ]; then
+    echo "Usage: $0 BUILD_DIRECTORY [OUTPUT_PTX]" >&2
     exit 2
 fi
 
 kernel_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 mkdir -p -- "$1"
 build_dir=$(CDPATH='' cd -- "$1" && pwd)
-output=$2
+output=${2:-$kernel_dir/filtergraph.ptx}
 toolchain=1.99.1
 revision=acce4737795773a89c2fb8d6e737566f4bfcdede
 checkout=$build_dir/nvidia
@@ -38,7 +38,8 @@ fi
 )
 
 export CUDA_OXIDE_DEVICE_BACKEND=native
-export CUDA_OXIDE_TARGET=sm_86
+export CUDA_OXIDE_TARGET=sm_75
+export CUDA_OXIDE_NO_FMA=1
 # Cargo does not track the PTX side output. Reuse the compiler, but build
 # the device crate in fresh storage so this invocation must emit the PTX.
 generation=$(mktemp -d "$build_dir/kernel.XXXXXXXX")
@@ -52,5 +53,5 @@ CARGO_TARGET_DIR="$generation/target" cargo +"$toolchain" rustc \
     "-Zcodegen-backend=$build_dir/compiler-target/debug/librustc_codegen_cuda.so" \
     -Zmir-enable-passes=-JumpThreading -Zalways-encode-mir -Csymbol-mangling-version=v0
 
-cp -- "$CUDA_OXIDE_PTX_DIR/pixel_validity_oxide.ptx" "$output"
+cp -- "$CUDA_OXIDE_PTX_DIR/filtergraph_kernels.ptx" "$output"
 sha256sum -- "$output"

@@ -8,7 +8,7 @@ use filtergraph_algorithms::{
 use filtergraph_cuda::PyramidPupilReconstruction;
 
 #[test]
-#[ignore = "requires a CUDA device, cuBLAS and NVRTC"]
+#[ignore = "requires a CUDA device and cuBLAS 13"]
 fn masked_nonsquare_pupils_match_cpu_declarations() {
     let mut normalizer = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
         image_size: (6, 8),
@@ -127,7 +127,7 @@ fn compare(frame: usize, output: &str, actual: &[f32], expected: &[f32]) {
 }
 
 #[test]
-#[ignore = "requires a CUDA device, cuBLAS and NVRTC"]
+#[ignore = "requires a CUDA device and cuBLAS 13"]
 fn normalization_history_survives_reconstruction_failure() {
     let pyramid = PyramidPixelImagePlan::from_detector_pupils(
         (2, 2),
@@ -180,7 +180,7 @@ fn normalization_history_survives_reconstruction_failure() {
 }
 
 #[test]
-#[ignore = "requires a CUDA device, cuBLAS and NVRTC"]
+#[ignore = "requires a CUDA device and cuBLAS 13"]
 fn full_pupil_mean_preserves_order_above_one_block() {
     let mut mask = vec![false; 128];
     mask[0] = true;
@@ -228,7 +228,7 @@ fn incompatible_reconstructor_is_rejected_before_device_selection() {
 }
 
 #[test]
-#[ignore = "requires a CUDA device, cuBLAS and NVRTC"]
+#[ignore = "requires a CUDA device and cuBLAS 13"]
 fn padded_image_uses_the_cpu_plans_physical_layout() {
     use filtergraph_algorithms::{PyramidPixelPlan, RegionExtractionPlan};
     let regions =
