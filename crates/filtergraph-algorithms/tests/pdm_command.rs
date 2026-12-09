@@ -236,6 +236,202 @@ fn rejected_actuator_tick_preserves_slew_state_and_both_outputs() {
         },
     )
     .unwrap();
-    assert_eq!(demanded, [0.3, -0.3]);
-    assert_eq!(feedback, [0.7, -0.7]);
+    // The exact sum of these FP32 limits lies below 0.3_f32.
+    let bound = 0.3_f32.next_down();
+    assert_eq!(demanded, [bound, -bound]);
+    assert_eq!(feedback, [1.0 - bound, bound - 1.0]);
+}
+
+#[test]
+fn exact_slew_limit_applies_even_when_the_rounded_sum_reaches_the_target() {
+    fn check<T: filtergraph_algorithms::MatrixElement + std::fmt::Debug + 'static>(
+        one: T,
+        three_quarter_ulp: T,
+        next: T,
+    ) {
+        // No representable command lies between the initial command and its
+        // exact slew bound. Both directions must retain their initial value.
+        let plan = PdmCommandPlan::new(
+            Arc::from([-next; 2]),
+            Arc::from([next; 2]),
+            Some(Arc::from([three_quarter_ulp; 2])),
+        )
+        .unwrap();
+        let initial = [one, -one];
+        let mut ws = plan.workspace(&initial).unwrap();
+        let mut demanded = initial;
+        let mut feedback = initial;
+        plan.process(
+            PdmCommandOutput {
+                demanded: &mut demanded,
+                constraint_feedback: &mut feedback,
+            },
+            &mut ws,
+            PdmCommandInput {
+                requested: &[next, -next],
+            },
+        )
+        .unwrap();
+        assert_eq!(demanded, initial);
+        assert_eq!(ws.current(), initial);
+        assert_eq!(feedback, [next - one, one - next]);
+    }
+    check(1.0_f32, 0.75 * f32::EPSILON, 1.0_f32.next_up());
+    check(1.0_f64, 0.75 * f64::EPSILON, 1.0_f64.next_up());
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn slew_preserves_subnormal_commands_under_ftz_and_daz() {
+    use std::{arch::asm, hint::black_box};
+
+    use filtergraph_algorithms::{
+        PdmCommandPlanError::{InvalidActuatorRange, InvalidSlewLimit},
+        PdmCommandWorkspaceError::InitialCurrentOutsideRange,
+    };
+
+    fn mxcsr() -> u32 {
+        let mut value = 0_u32;
+        // SAFETY: STMXCSR writes four bytes into the supplied stack slot.
+        unsafe { asm!("stmxcsr [{}]", in(reg) &mut value, options(nostack, preserves_flags)) };
+        value
+    }
+
+    fn set_mxcsr(value: u32) {
+        // SAFETY: Every caller derives value from a valid MXCSR. This changes
+        // only floating-point modes on the current test thread.
+        unsafe { asm!("ldmxcsr [{}]", in(reg) &value, options(nostack, preserves_flags)) };
+    }
+
+    fn mxcsr_mask() -> u32 {
+        #[repr(align(16))]
+        struct Fxsave([u8; 512]);
+        let mut state = Fxsave([0; 512]);
+        // SAFETY: x86_64 supports FXSAVE and the destination is 16-byte aligned.
+        unsafe {
+            asm!("fxsave [{}]", in(reg) state.0.as_mut_ptr(), options(nostack, preserves_flags))
+        };
+        let mask = u32::from_le_bytes(state.0[28..32].try_into().unwrap());
+        // The architectural default for an unreported mask excludes DAZ.
+        if mask == 0 { 0xffbf } else { mask }
+    }
+
+    struct RestoreMxcsr(u32);
+    impl Drop for RestoreMxcsr {
+        fn drop(&mut self) {
+            set_mxcsr(self.0);
+        }
+    }
+
+    macro_rules! check {
+        ($float:ty, $mode:expr) => {{
+            let tiny = <$float>::from_bits(1);
+            let normal = <$float>::MIN_POSITIVE;
+            let largest_subnormal = normal.next_down();
+            let inputs: [($float, $float, $float, $float); 19] = [
+                (normal, largest_subnormal, 0.0, tiny),
+                (-normal, largest_subnormal, 0.0, -tiny),
+                (normal * 2.0, normal.next_up(), 0.0, largest_subnormal),
+                (-normal * 2.0, normal.next_up(), 0.0, -largest_subnormal),
+                (-tiny, normal.next_up(), normal, normal),
+                (tiny, normal.next_up(), -normal, -normal),
+                (0.0, tiny, normal, tiny),
+                (-0.0, tiny, -normal, -tiny),
+                (-0.0, normal, tiny, tiny),
+                (-0.0, -0.0, 1.0, -0.0),
+                (-tiny, 1.0, 2.0, (1.0 as $float).next_down()),
+                (tiny, 1.0, -2.0, (-1.0 as $float).next_up()),
+                (1.0, tiny, 2.0, 1.0),
+                (-1.0, tiny, -2.0, -1.0),
+                (-normal, normal, 1.0, 0.0),
+                (normal, normal, -1.0, 0.0),
+                (-normal, normal, -0.0, -0.0),
+                (-1.0, 1.0, tiny, 0.0),
+                (1.0, 1.0, -tiny, 0.0),
+            ];
+            let lower = Arc::from(inputs.map(|_| -2.0));
+            let upper = Arc::from(inputs.map(|_| 2.0));
+            let plan = PdmCommandPlan::<$float>::new(
+                lower,
+                upper,
+                Some(Arc::from(black_box(inputs.map(|(_, limit, _, _)| limit)))),
+            )
+            .unwrap();
+            let initial = black_box(inputs.map(|(value, _, _, _)| value));
+            let requested = black_box(inputs.map(|(_, _, request, _)| request));
+            let expected = inputs.map(|(_, _, _, expected)| expected.to_bits());
+            let mut workspace = plan.workspace(&initial).unwrap();
+            let mut demanded = inputs.map(|_| 0.0);
+            let mut feedback = inputs.map(|_| 0.0);
+            plan.process(
+                PdmCommandOutput {
+                    demanded: &mut demanded,
+                    constraint_feedback: &mut feedback,
+                },
+                &mut workspace,
+                PdmCommandInput {
+                    requested: &requested,
+                },
+            )
+            .unwrap();
+            assert_eq!(demanded.map(<$float>::to_bits), expected, "{:#x}", $mode);
+            assert!(workspace.current().iter().map(|x| x.to_bits()).eq(expected));
+
+            let tiny = black_box(tiny);
+            assert_eq!(
+                PdmCommandPlan::<$float>::new(
+                    Arc::from([tiny]),
+                    Arc::from([0.0]),
+                    Some(Arc::from([1.0]))
+                )
+                .unwrap_err(),
+                InvalidActuatorRange
+            );
+            assert_eq!(
+                PdmCommandPlan::<$float>::new(
+                    Arc::from([0.0]),
+                    Arc::from([1.0]),
+                    Some(Arc::from([-tiny]))
+                )
+                .unwrap_err(),
+                InvalidSlewLimit
+            );
+            let plan = PdmCommandPlan::<$float>::new(
+                Arc::from([-tiny]),
+                Arc::from([0.0]),
+                Some(Arc::from([1.0])),
+            )
+            .unwrap();
+            assert_eq!(
+                plan.workspace(&[tiny]).unwrap_err(),
+                InitialCurrentOutsideRange
+            );
+
+            let mut workspace = plan.workspace(&[-tiny]).unwrap();
+            plan.process(
+                PdmCommandOutput {
+                    demanded: &mut demanded[..1],
+                    constraint_feedback: &mut feedback[..1],
+                },
+                &mut workspace,
+                PdmCommandInput { requested: &[tiny] },
+            )
+            .unwrap();
+            assert_eq!(demanded[0].to_bits(), (0.0 as $float).to_bits());
+        }};
+    }
+
+    const FTZ: u32 = 1 << 15;
+    const DAZ: u32 = 1 << 6;
+    let original = RestoreMxcsr(mxcsr());
+    let supported = mxcsr_mask();
+    for mode in [0, FTZ, DAZ, FTZ | DAZ]
+        .into_iter()
+        .filter(|mode| mode & !supported == 0)
+    {
+        set_mxcsr((original.0 & !(FTZ | DAZ)) | mode);
+        check!(f32, mode);
+        check!(f64, mode);
+        assert_eq!(mxcsr() & (FTZ | DAZ), mode);
+    }
 }
