@@ -42,7 +42,7 @@ impl CudaGraphBuilder {
     /// Classify each input pixel by FP32 finiteness.
     pub fn pixel_validity_f32(&mut self, input: &CudaPort<f32>) -> Result<CudaPort<bool>, Error> {
         self.node(input, input.len, |builder, address, output| {
-            Operation::validity(&builder.module, input.len, address, output)
+            Operation::validity(&builder.validity, input.len, address, output)
         })
     }
 

@@ -103,6 +103,10 @@ Use `pyramid_pupil_flux_u16_f64` to sum each raw pupil directly from the same
 UInt16 input that feeds calibration. Its four Float64 results follow the
 configured pupil order.
 
+An opt-in [CUDA Oxide prototype](crates/filtergraph-cuda/kernels/pixel-validity-oxide/README.md)
+runs the FP32 validity kernel written in Rust through the same cudarc graph.
+Its comparison example checks the CPU result and measures synchronous replay.
+
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific

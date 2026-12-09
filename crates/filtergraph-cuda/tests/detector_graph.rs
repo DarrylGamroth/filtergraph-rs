@@ -23,6 +23,17 @@ fn assert_pixel_bits(actual: &[f32], expected: &[f32]) {
 #[test]
 #[ignore = "requires a CUDA device and NVRTC"]
 fn complete_detector_graph_matches_cpu_declarations_across_replay_and_updates() {
+    check_detector_graph(CudaGraphBuilder::new(0).unwrap());
+}
+
+#[cfg(feature = "cuda-oxide")]
+#[test]
+#[ignore = "requires an sm_86-compatible CUDA device and NVRTC"]
+fn oxide_pixel_validity_matches_cpu_in_detector_graph() {
+    check_detector_graph(CudaGraphBuilder::new_with_oxide_pixel_validity(0).unwrap());
+}
+
+fn check_detector_graph(mut builder: CudaGraphBuilder) {
     const IMAGE_SIZE: (usize, usize) = (17, 19);
     const EXTENT: usize = IMAGE_SIZE.0 * IMAGE_SIZE.1;
     const MASK: [usize; 4] = [0, 21, 256, EXTENT - 1];
@@ -57,7 +68,6 @@ fn complete_detector_graph_matches_cpu_declarations_across_replay_and_updates() 
     })
     .unwrap();
 
-    let mut builder = CudaGraphBuilder::new(0).unwrap();
     let raw = builder.input_u16(EXTENT).unwrap();
     let calibrated = builder
         .pixel_calibration_u16_f32(&raw, calibration.plan())

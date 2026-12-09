@@ -1,0 +1,10 @@
+[package]
+name = "pixel-validity-oxide"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+cuda-device = { git = "https://github.com/NVIDIA/cuda-rust.git", rev = "acce4737795773a89c2fb8d6e737566f4bfcdede" }

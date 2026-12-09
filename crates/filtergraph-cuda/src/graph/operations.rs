@@ -139,14 +139,14 @@ impl Operation {
     }
 
     pub(super) fn validity(
-        module: &Arc<CudaModule>,
+        function: &CudaFunction,
         len: usize,
         input: u64,
         output: u64,
     ) -> Result<Self, Error> {
         let len = checked_extent::<f32>(len)?;
         Ok(Self::Validity {
-            function: module.load_function("detector_pixel_validity")?,
+            function: function.clone(),
             input,
             output,
             len,

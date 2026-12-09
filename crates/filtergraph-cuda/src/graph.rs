@@ -8,8 +8,8 @@ use crate::{
     gpu::{compile_module, kernel_stream, lock_lifecycle, pinned},
 };
 use cudarc::driver::{
-    CudaGraph as NativeGraph, CudaModule, CudaSlice, CudaStream, DevicePtrMut, PinnedHostSlice,
-    result, sys,
+    CudaFunction, CudaGraph as NativeGraph, CudaModule, CudaSlice, CudaStream, DevicePtrMut,
+    PinnedHostSlice, result, sys,
 };
 use operations::Operation;
 use std::{marker::PhantomData, mem::ManuallyDrop, sync::Arc};
@@ -54,6 +54,7 @@ pub struct CudaGraphBuilder {
     owner: Arc<()>,
     stream: Arc<CudaStream>,
     module: Arc<CudaModule>,
+    validity: CudaFunction,
     buffers: Vec<CudaSlice<u8>>,
     operations: Vec<Operation>,
 }
@@ -63,13 +64,29 @@ impl CudaGraphBuilder {
     pub fn new(device: usize) -> Result<Self, Error> {
         let stream = kernel_stream(device)?;
         let module = compile_module(&stream, include_str!("graph/detector.cu"))?;
+        let validity = module.load_function("detector_pixel_validity")?;
         Ok(Self {
             owner: Arc::new(()),
+            validity,
             stream,
             module,
             buffers: Vec::new(),
             operations: Vec::new(),
         })
+    }
+
+    /// Prepare the same graph with the Rust-compiled FP32 validity kernel.
+    /// All other detector functions still use the NVRTC module.
+    #[cfg(feature = "cuda-oxide")]
+    pub fn new_with_oxide_pixel_validity(device: usize) -> Result<Self, Error> {
+        let mut builder = Self::new(device)?;
+        let ptx = cudarc::nvrtc::Ptx::from_src(include_str!(
+            "../kernels/pixel-validity-oxide/pixel-validity.ptx"
+        ));
+        let module = builder.stream.context().load_module(ptx)?;
+        // CudaFunction retains the module through capture, replay and teardown.
+        builder.validity = module.load_function("detector_pixel_validity_oxide")?;
+        Ok(builder)
     }
 
     fn allocate<T>(
