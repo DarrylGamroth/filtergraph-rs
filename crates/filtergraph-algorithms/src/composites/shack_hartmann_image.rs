@@ -540,7 +540,7 @@ crate::filtergraph_algorithm! {
         }
         inputs {
             image: f32 [image_rows, image_columns] = "image",
-                schema = configuration.image_schema.as_str();
+                schema = configuration.image_schema.as_str(), optional_sample_metadata = ["acquisition_identity", "exposure_duration_nanoseconds"];
         }
         outputs {
             slopes: f32 [subaperture_count, 2] = "slopes",

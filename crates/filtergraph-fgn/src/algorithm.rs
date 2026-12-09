@@ -1473,6 +1473,91 @@ where
     None
 }
 
+fn measurement_output<'a, D: AlgorithmDeclaration>(
+    formats: &'a [AlgorithmFormat],
+    name: &str,
+) -> Option<(usize, usize, &'a AlgorithmFormat)> {
+    D::PORTS
+        .iter()
+        .zip(formats)
+        .filter(|(port, _)| port.direction() == PortDirection::Output)
+        .enumerate()
+        .find_map(|(index, (port, format))| {
+            (port.name() == name).then_some((index, format.elements(), format))
+        })
+}
+
+unsafe extern "C" fn get_measurement<D>(
+    data: *mut c_void,
+    outputs: *const abi::Buffer,
+    count: u32,
+    result: *mut abi::SpaMetaAcquisitionIdentity,
+) -> bool
+where
+    D: AlgorithmDeclaration + Send + Sync,
+    D::Configuration: DeserializeOwned,
+    D::Plan: Send + Sync,
+    D::Workspace: Send,
+    D::ScalarProperties: FgnDeclarationProperties<D::Plan, D::Parameters>,
+{
+    crate::contained(|| {
+        // SAFETY: the FGN host lends the live instance and its completed outputs.
+        let Some(instance) = (unsafe { crate::instance::<AlgorithmInstance<D>>(data) }) else {
+            return 0;
+        };
+        if outputs.is_null() || result.is_null() || count as usize != instance.output_port_count() {
+            return 0;
+        }
+        let outputs = InputBuffers {
+            buffers: unsafe { core::slice::from_raw_parts(outputs, count as usize) },
+        };
+        let Some(identity) = instance.measurement(outputs) else {
+            return 0;
+        };
+        unsafe {
+            result.write(abi::SpaMetaAcquisitionIdentity {
+                flags: 1,
+                reserved: 0,
+                domain: identity.domain(),
+                generation: identity.generation(),
+                sequence: identity.sequence(),
+            });
+        }
+        1
+    }) == 1
+}
+
+unsafe extern "C" fn set_measurement<D>(
+    data: *mut c_void,
+    measurement: *const abi::SpaMetaAcquisitionIdentity,
+) where
+    D: AlgorithmDeclaration + Send + Sync,
+    D::Configuration: DeserializeOwned,
+    D::Plan: Send + Sync,
+    D::Workspace: Send,
+    D::ScalarProperties: FgnDeclarationProperties<D::Plan, D::Parameters>,
+{
+    crate::contained(|| {
+        // SAFETY: the FGN host lends the instance and optional identity for this call.
+        if let Some(instance) = unsafe { crate::instance::<AlgorithmInstance<D>>(data) }
+            && let Some(priming) = &instance.priming
+        {
+            let identity = unsafe { measurement.as_ref() }
+                .filter(|sample| sample.flags == 1 && sample.reserved == 0)
+                .and_then(|sample| {
+                    SampleAcquisitionIdentity::new(
+                        sample.domain,
+                        sample.generation,
+                        sample.sequence,
+                    )
+                    .ok()
+                });
+            priming.set_measurement(identity);
+        }
+        0
+    });
+}
+
 struct AcquisitionReset {
     input: usize,
     port_index: usize,
@@ -1555,6 +1640,77 @@ where
     D::Workspace: Send,
     D::ScalarProperties: FgnDeclarationProperties<D::Plan, D::Parameters>,
 {
+    fn measurement(&self, outputs: InputBuffers<'_>) -> Option<SampleAcquisitionIdentity> {
+        let (output, elements, format) = match D::NAME {
+            "pyramid-pupil-image-f32" => {
+                measurement_output::<D>(&self.portable_formats, "reconstruction-pixels")?
+            }
+            "shack-hartmann-image-f32" => {
+                measurement_output::<D>(&self.portable_formats, "slopes")?
+            }
+            _ => return None,
+        };
+        let sample = outputs.sample_metadata(output).ok().flatten()?;
+        let identity = sample.acquisition_identity()?;
+        if identity.sequence() == 0
+            || sample.is_corrupted()
+            || sample
+                .exposure_duration_nanoseconds()
+                .is_none_or(|duration| duration == 0)
+        {
+            return None;
+        }
+        let values = outputs.f32(output, elements).ok()?;
+        if !values.iter().all(|value| value.is_finite()) {
+            return None;
+        }
+        let usable = if D::NAME == "pyramid-pupil-image-f32" {
+            let [_, selected] = format.shape() else {
+                return None;
+            };
+            let mut sum = 0.0_f64;
+            if format.layout() == ArrayLayout::RowMajor {
+                let selected = *selected as usize;
+                for pixel in 0..selected {
+                    for value in values[pixel..].iter().step_by(selected) {
+                        sum += f64::from(*value);
+                    }
+                }
+            } else {
+                for value in values {
+                    sum += f64::from(*value);
+                }
+            }
+            sum > 0.0
+        } else {
+            let AlgorithmOperationPlan::ShackHartmannImageF32(plan) =
+                D::operation_plan(self.plans.active_plan())
+            else {
+                return None;
+            };
+            let (index, elements, _) = measurement_output::<D>(&self.portable_formats, "validity")?;
+            let sample = outputs.sample_metadata(index).ok().flatten()?;
+            !sample.is_corrupted()
+                && sample.acquisition_identity() == Some(identity)
+                && outputs
+                    .slice::<Bool8>(index, elements)
+                    .ok()?
+                    .iter()
+                    .zip(plan.measurement().active())
+                    .any(|(valid, active)| *active && valid.get() == Some(true))
+        };
+        usable.then_some(identity)
+    }
+
+    fn adopt_plan(&self, workspace: &mut D::Workspace) {
+        if self.plans.adopt() {
+            D::plan_adopted(self.plans.active_plan(), workspace);
+            if let Some(priming) = &self.priming {
+                priming.plan_adopted(&self.plans);
+            }
+        }
+    }
+
     fn process_impl(
         &self,
         executor: Option<&abi::Executor>,
@@ -1569,12 +1725,9 @@ where
         }
         // SAFETY: FGN serializes the data-loop call and reset for this instance.
         let workspace = unsafe { &mut *self.workspace.get() };
-        let adopted = self.plans.adopt();
+        self.adopt_plan(workspace);
         if let Some(priming) = &self.priming {
             priming.check_initial_plan(&self.plans)?;
-        }
-        if adopted {
-            D::plan_adopted(self.plans.active_plan(), workspace);
         }
         let mut required_input_index = 0;
         for (port, &required) in D::PORTS.iter().zip(&self.required_sample_metadata) {
@@ -2024,6 +2177,11 @@ where
         }
     }
 
+    fn adopt_props(&self) {
+        // SAFETY: FGN adopts plans on the serialized data loop before node processing.
+        self.adopt_plan(unsafe { &mut *self.workspace.get() });
+    }
+
     fn activate(&self) -> Result<(), i32> {
         if let Some(priming) = &self.priming {
             priming.activate(&self.plans)?;
@@ -2127,10 +2285,7 @@ where
     fn adopt_parameters(&self) {
         // SAFETY: graph-transaction adoption runs on the same serialized data
         // owner immediately before node processing.
-        let workspace = unsafe { &mut *self.workspace.get() };
-        if self.plans.adopt() {
-            D::plan_adopted(self.plans.active_plan(), workspace);
-        }
+        self.adopt_plan(unsafe { &mut *self.workspace.get() });
     }
 
     unsafe fn commit_parameter(&self, prepared: *mut c_void) {
@@ -2349,11 +2504,26 @@ impl AlgorithmDescriptor {
             ports.push(info);
         }
         let ports = ports.into_boxed_slice();
-        let descriptor = crate::descriptor_with::<AlgorithmInstance<D>>(
+        let mut descriptor = crate::descriptor_with::<AlgorithmInstance<D>>(
             name.as_ptr(),
             ports.len() as u32,
             ports.as_ptr(),
         );
+        if matches!(
+            D::NAME,
+            "pyramid-pupil-image-f32" | "shack-hartmann-image-f32"
+        ) {
+            descriptor.get_measurement = Some(get_measurement::<D>);
+        }
+        if matches!(
+            D::NAME,
+            "leaky-integrator-f32"
+                | "closed-loop-integrator-f32"
+                | "closed-loop-correction-f32"
+                | "validity-gated-closed-loop-integrator-f32"
+        ) {
+            descriptor.set_measurement = Some(set_measurement::<D>);
+        }
         Ok(Self {
             descriptor,
             name,

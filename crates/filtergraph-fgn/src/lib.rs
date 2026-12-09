@@ -680,9 +680,13 @@ pub unsafe trait PluginInstance: Send + Sync + Sized + 'static {
         self.process(inputs, outputs)
     }
 
-    /// Withdraw observations after an ABI process call rejects a frame.
+    /// Withdraw observations after a rejected frame on this node's input path.
     #[doc(hidden)]
     fn process_rejected(&self) {}
+
+    /// Apply a committed property transaction between graph cycles.
+    #[doc(hidden)]
+    fn adopt_props(&self) {}
 
     /// Activate the instance after graph admission.
     fn activate(&self) -> Result<(), i32> {
@@ -793,6 +797,10 @@ pub const fn descriptor_with<I: PluginInstance>(
         } else {
             0
         },
+        sample_rejected: Some(sample_rejected::<I>),
+        get_measurement: None,
+        set_measurement: None,
+        adopt_props: Some(adopt_props::<I>),
     }
 }
 
@@ -1116,6 +1124,15 @@ unsafe extern "C" fn commit_props<I: PluginInstance>(data: *mut c_void, prepared
         // SAFETY: FGN supplies a token returned by prepare_props.
         unsafe {
             instance.properties().commit(prepared);
+        }
+    }));
+}
+
+unsafe extern "C" fn adopt_props<I: PluginInstance>(data: *mut c_void) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the graph lends the live instance on the serialized data loop.
+        if let Some(instance) = unsafe { instance::<I>(data) } {
+            instance.adopt_props();
         }
     }));
 }
@@ -1488,15 +1505,20 @@ unsafe extern "C" fn process<I: PluginInstance>(
         }
     });
     if result < 0 {
-        contained(|| {
-            // SAFETY: the process callback owns this live instance until return.
-            if let Some(instance) = unsafe { instance::<I>(data) } {
-                instance.process_rejected();
-            }
-            0
-        });
+        // SAFETY: the process callback owns this live instance until return.
+        unsafe { sample_rejected::<I>(data) };
     }
     result
+}
+
+unsafe extern "C" fn sample_rejected<I: PluginInstance>(data: *mut c_void) {
+    contained(|| {
+        // SAFETY: the host keeps the instance live and serializes this callback with processing.
+        if let Some(instance) = unsafe { instance::<I>(data) } {
+            instance.process_rejected();
+        }
+        0
+    });
 }
 
 unsafe fn typed_slice<T: NdarrayElement>(

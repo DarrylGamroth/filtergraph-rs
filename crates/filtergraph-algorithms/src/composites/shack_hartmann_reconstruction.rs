@@ -29,7 +29,7 @@ crate::filtergraph_algorithm! {
         }
         inputs {
             slopes: f32 [subaperture_count, 2] = "slopes",
-                schema = crate::schemas::SHACK_HARTMANN_SLOPES_V1;
+                schema = crate::schemas::SHACK_HARTMANN_SLOPES_V1, optional_sample_metadata = ["acquisition_identity", "exposure_duration_nanoseconds"];
         }
         outputs {
             reconstructed: f32 [actuator_count] = "reconstructed",

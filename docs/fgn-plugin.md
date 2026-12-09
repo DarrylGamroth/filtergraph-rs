@@ -124,6 +124,16 @@ Changes to the observation trigger native property publication while
 leaving the requested and active property generations unchanged. Session
 admission and authorization of Close belong to the client that manages the session.
 
+
+For a pyramid or Shack–Hartmann graph, set `measurement-source` on the
+controller node to the upstream sensor node name. Use a native host with
+measurement-source support. The sensor and residual must report the same
+acquisition identity. The pyramid source requires finite selected pupil pixels
+with a positive sum. Shack–Hartmann requires finite slopes and at least one
+valid active subaperture. A rejected SCC sample clears downstream priming where
+the host supports rejection notifications. It keeps the controller state and
+the priming of unrelated branches.
+
 ## Software identity
 
 `const char *filtergraph_software_version(void)` returns immutable,

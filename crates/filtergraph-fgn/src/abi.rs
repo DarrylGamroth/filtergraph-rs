@@ -379,6 +379,10 @@ pub type PrepareParameters =
 pub type AdoptParameters = unsafe extern "C" fn(*mut c_void);
 pub type Lifecycle = unsafe extern "C" fn(*mut c_void) -> i32;
 pub type Process = unsafe extern "C" fn(*mut c_void, *const Buffer, u32, *mut Buffer, u32) -> i32;
+pub type SampleRejected = unsafe extern "C" fn(*mut c_void);
+pub type GetMeasurement =
+    unsafe extern "C" fn(*mut c_void, *const Buffer, u32, *mut SpaMetaAcquisitionIdentity) -> bool;
+pub type SetMeasurement = unsafe extern "C" fn(*mut c_void, *const SpaMetaAcquisitionIdentity);
 
 #[repr(C)]
 pub struct Descriptor {
@@ -411,6 +415,11 @@ pub struct Descriptor {
     pub get_port_metadata: Option<GetPortMetadata>,
     /// Optional ABI-v8 process capabilities, absent in older descriptors.
     pub process_flags: u32,
+    /// Optional notification when an upstream rejection prevents processing.
+    pub sample_rejected: Option<SampleRejected>,
+    pub get_measurement: Option<GetMeasurement>,
+    pub set_measurement: Option<SetMeasurement>,
+    pub adopt_props: Option<AdoptParameters>,
 }
 
 // SAFETY: descriptors and callback tables have immutable static storage.

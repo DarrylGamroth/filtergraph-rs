@@ -629,7 +629,8 @@ crate::filtergraph_algorithm! {
         }
         inputs {
             residual_error: f32 [state_length] = "residual-error",
-                schema = crate::schemas::CONTROLLER_RESIDUAL_ERROR_V1;
+                schema = crate::schemas::CONTROLLER_RESIDUAL_ERROR_V1,
+                optional_sample_metadata = ["chopped_image_kind", "trigger_state", "acquisition_identity", "exposure_duration_nanoseconds"];
             constraint_feedback: f32 [state_length] = "constraint-feedback",
                 schema = crate::schemas::CONTROLLER_CONSTRAINT_FEEDBACK_V1;
         }
