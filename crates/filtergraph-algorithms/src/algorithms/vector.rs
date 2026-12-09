@@ -73,6 +73,10 @@ impl VectorLinearCombinationPlan {
     pub fn extent(&self) -> usize {
         self.extent
     }
+    /// Coefficients in left, right operand order.
+    pub fn scales(&self) -> (f32, f32) {
+        (self.left_scale, self.right_scale)
+    }
     /// Allocate fixed scratch during preparation.
     pub fn workspace(&self) -> VectorLinearCombinationWorkspace {
         VectorLinearCombinationWorkspace {

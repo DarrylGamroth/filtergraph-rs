@@ -232,7 +232,11 @@ impl Drop for DevicePyramidPupilReconstruction {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::write_parameter;
+    use crate::{
+        CudaVectorGraph,
+        driver::{parameter_buffer, write_parameter},
+    };
+    use filtergraph_algorithms::{VectorLinearCombinationPlan, VectorOffsetPlan};
 
     #[test]
     #[ignore = "requires a CUDA device and cuBLAS 13"]
@@ -301,5 +305,80 @@ mod tests {
         let output = outputs[0].cu_deviceptr();
         unsafe { chain.process(input, output, output + 16, output + 20) }.unwrap();
         assert_eq!(read_output(&outputs[0]), [0.0, 0.0, 0.0, 0.0, 0.125, 0.0]);
+    }
+
+    #[test]
+    #[ignore = "requires a CUDA device and cuBLAS 13"]
+    fn pyramid_reconstruction_feeds_vector_left_device_buffer() {
+        let pupil = PyramidPixelImagePlan::from_detector_pupils(
+            (2, 2),
+            (1, 1),
+            &[(0, 0), (0, 1), (1, 0), (1, 1)],
+            vec![true],
+        )
+        .unwrap();
+        let matrix = PreparedGemv::new(
+            3,
+            4,
+            [1.0, 0.0, 2.0, 0.0, 0.0, 1.0, 0.0, -1.0, -1.0, 0.0, 0.0, 1.0].into(),
+        )
+        .unwrap();
+        let mut reconstruction = DevicePyramidPupilReconstruction::new(0, &pupil, &matrix).unwrap();
+        let combination = VectorLinearCombinationPlan::new(3, 2.0, -0.5).unwrap();
+        let offset = VectorOffsetPlan::new(3)
+            .unwrap()
+            .with_offset(&[0.5, -1.0, 2.0])
+            .unwrap();
+        let mut vector =
+            CudaVectorGraph::linear_combination_with_offset(0, &combination, &offset).unwrap();
+        vector.upload_right(&[2.0, 4.0, 6.0]).unwrap();
+        let left = vector.left_device_address();
+
+        let staging = reconstruction
+            .prepared
+            .pipeline
+            .gpu
+            .stream
+            .context()
+            .new_stream()
+            .unwrap();
+        let pixels = DeviceBuffer::<f32>::zeroed(&staging, 4).unwrap();
+        let mean = DeviceBuffer::<f32>::zeroed(&staging, 1).unwrap();
+        // The initial gain is zero. The next accepted frames use the gain
+        // from means 2 and 4, even though a finite image overflows the sum.
+        let frames = [
+            ([2.0_f32; 4], Some([-0.5, -3.0, -1.0])),
+            ([2.0, 4.0, 6.0, 4.0], Some([13.5, -3.0, 1.0])),
+            ([f32::MAX; 4], None),
+            ([4.0, 12.0, 8.0, 0.0], Some([9.5, 3.0, -3.0])),
+        ];
+        let images = frames
+            .each_ref()
+            .map(|(image, _)| parameter_buffer(&staging, image).unwrap());
+
+        let mut published = None;
+        for ((_, expected), image) in frames.into_iter().zip(&images) {
+            // All allocations are disjoint and ready on the selected primary
+            // context. The producer completes before the vector reads `left`.
+            let result = unsafe {
+                reconstruction.process(
+                    image.cu_deviceptr(),
+                    pixels.cu_deviceptr(),
+                    mean.cu_deviceptr(),
+                    left,
+                )
+            };
+            if let Some(expected) = expected {
+                result.unwrap();
+                vector.process().unwrap();
+                published = Some(vector.output_device_address().unwrap());
+                let mut output = [0.0; 3];
+                vector.download_output(&mut output).unwrap();
+                assert_eq!(output, expected);
+            } else {
+                assert!(matches!(result, Err(Error::InvalidPupil)), "{result:?}");
+                assert_eq!(vector.output_device_address().ok(), published);
+            }
+        }
     }
 }
