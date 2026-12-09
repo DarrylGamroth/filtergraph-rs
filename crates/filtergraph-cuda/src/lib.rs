@@ -1,12 +1,13 @@
-//! GPU-resident pyramid wavefront sensor normalization and dense reconstruction.
-//! Enable the `cuda` feature to prepare and replay the complete-frame chain.
+//! Prepared CUDA graphs for complete-frame detector and pyramid pupil processing.
 #![cfg(feature = "cuda")]
 
 mod gpu;
+mod graph;
 mod pyramid;
 mod replay;
 
 pub use gpu::Error;
+pub use graph::{CudaGraph, CudaGraphBuilder, CudaPort};
 pub use replay::PyramidPupilReconstruction;
 #[cfg(feature = "device-buffers")]
 pub use replay::device::DevicePyramidPupilReconstruction;

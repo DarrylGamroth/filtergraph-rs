@@ -1,38 +1,14 @@
-use crate::{DeviceMatrix, Error, Gpu, pyramid::Pyramid};
-use cudarc::driver::{
-    CudaContext, CudaGraph, CudaSlice, DevicePtr, DevicePtrMut, DeviceRepr, PinnedHostSlice,
-    ValidAsZeroBits, result, sys,
+use crate::{
+    DeviceMatrix, Error, Gpu,
+    gpu::{lock_lifecycle, pinned},
+    pyramid::Pyramid,
 };
+use cudarc::driver::{CudaGraph, CudaSlice, DevicePtr, DevicePtrMut, PinnedHostSlice, result, sys};
 use filtergraph_algorithms::{PYRAMID_PUPIL_COUNT, PreparedGemv, PyramidPixelImagePlan};
-use std::{
-    mem::ManuallyDrop,
-    sync::{Arc, Mutex, MutexGuard},
-};
+use std::{mem::ManuallyDrop, sync::Arc};
 
 #[cfg(feature = "device-buffers")]
 pub mod device;
-
-// Owners share CUDA's primary context. cuBLAS destruction synchronizes the
-// device and can invalidate another owner's capture, even in thread-local mode.
-static CUDA_LIFECYCLE: Mutex<()> = Mutex::new(());
-
-fn lock_lifecycle() -> MutexGuard<'static, ()> {
-    CUDA_LIFECYCLE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn pinned<T: DeviceRepr + ValidAsZeroBits>(
-    ctx: &Arc<CudaContext>,
-    count: usize,
-) -> Result<PinnedHostSlice<T>, Error> {
-    // Zero-initialize the allocation before forming any host slice.
-    unsafe {
-        let mut buffer = ctx.alloc_pinned_with_flags::<T>(count, 0)?;
-        buffer.as_mut_ptr()?.write_bytes(0, count);
-        Ok(buffer)
-    }
-}
 
 struct Staging {
     image: PinnedHostSlice<f32>,
