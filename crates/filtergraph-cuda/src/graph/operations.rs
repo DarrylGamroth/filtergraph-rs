@@ -223,14 +223,15 @@ impl Operation {
         let Self::Extract { plan, origins, .. } = self else {
             return Err(Error::Invalid("CUDA operation has no region origins"));
         };
-        let coordinates = values.chunks_exact(2);
-        if !coordinates.remainder().is_empty() || coordinates.len() != plan.len() {
+        let (coordinates, tail) = values.as_chunks::<2>();
+        if !tail.is_empty() || coordinates.len() != plan.len() {
             return Err(Error::Invalid(
                 "CUDA region origins change the output extent",
             ));
         }
         let coordinates: Vec<_> = coordinates
-            .map(|pair| (pair[0] as usize, pair[1] as usize))
+            .iter()
+            .map(|&[row, column]| (row as usize, column as usize))
             .collect();
         let replacement = RegionExtractionPlan::with_layout(
             plan.image_size(),
