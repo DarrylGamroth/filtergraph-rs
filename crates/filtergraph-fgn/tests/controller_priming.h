@@ -49,7 +49,8 @@ static int set_controller_bool(struct spa_fgn_graph *graph, const char *name, bo
 struct priming_metadata {
 	struct spa_meta_acquisition_identity identity;
 	struct spa_meta_exposure_timing timing;
-	struct spa_meta records[3];
+	struct spa_meta_reference_timestamp reference;
+	struct spa_meta records[4];
 };
 
 static void priming_metadata_init(struct priming_metadata *sample, struct raw_test_buffer *buffer)
@@ -61,6 +62,7 @@ static void priming_metadata_init(struct priming_metadata *sample, struct raw_te
 			buffer->meta,
 			{ SPA_META_AcquisitionIdentity, sizeof(sample->identity), &sample->identity },
 			{ SPA_META_ExposureTiming, sizeof(sample->timing), &sample->timing },
+			{ SPA_META_ReferenceTimestamp, sizeof(sample->reference), &sample->reference },
 		},
 	};
 	buffer->buffer.metas = sample->records;
@@ -199,11 +201,11 @@ static void test_scc_rejection_withdraws_priming(const char *plugin)
 static void test_independent_controller_retention(const char *plugin)
 {
 	struct spa_fgn_graph *graph = NULL;
-	struct raw_test_buffer left, right, combined;
-	struct priming_metadata left_sample, right_sample, output_sample;
-	float residual = 1.0f, left_residual = 1.0f, command = 0.0f;
+	struct raw_test_buffer left, right, combined, observation;
+	struct priming_metadata left_sample, right_sample, output_sample, observation_sample;
+	float residual = 1.0f, left_residual = 1.0f, command = 0.0f, observed = 0.0f;
 	struct spa_buffer *inputs[] = { &left.buffer, &right.buffer };
-	struct spa_buffer *outputs[] = { &combined.buffer };
+	struct spa_buffer *outputs[] = { &combined.buffer, &observation.buffer };
 	char config[4096];
 	const char *format =
 		"{ independent-inputs=true nodes=["
@@ -217,7 +219,7 @@ static void test_independent_controller_retention(const char *plugin)
 		" config={extent=1 schema=test.command/1 left_scale=1.0 right_scale=1.0} } ]"
 		" links=[{output=\"left:output\" input=\"combined:left\" retain=true}"
 		" {output=\"right:output\" input=\"combined:right\" retain=true}]"
-		" inputs=[\"left:input\" \"right:input\"] outputs=[\"combined:output\"] }";
+		" inputs=[\"left:input\" \"right:input\"] outputs=[\"combined:output\" \"left:output\"] }";
 	int res = snprintf(config, sizeof(config), format, plugin, plugin, plugin);
 	assert(res > 0 && (size_t)res < sizeof(config));
 	res = spa_fgn_graph_new(config, &graph);
@@ -227,34 +229,75 @@ static void test_independent_controller_retention(const char *plugin)
 	init_raw_buffer(&left, &left_residual, sizeof(left_residual));
 	init_raw_buffer(&right, &residual, sizeof(residual));
 	init_raw_buffer(&combined, &command, sizeof(command));
+	init_raw_buffer(&observation, &observed, sizeof(observed));
 	priming_metadata_init(&left_sample, &left);
 	priming_metadata_init(&right_sample, &right);
 	priming_metadata_init(&output_sample, &combined);
+	priming_metadata_init(&observation_sample, &observation);
 	left_sample.identity.sequence = right_sample.identity.sequence = 1;
 	right_sample.identity.domain[0] = 2;
+	left_sample.reference = (struct spa_meta_reference_timestamp) {
+		.clock = SPA_META_CLOCK_MONOTONIC, .timestamp_nsec = 10, .duration_nsec = 2,
+	};
+	right_sample.reference = (struct spa_meta_reference_timestamp) {
+		.clock = SPA_META_CLOCK_MONOTONIC, .timestamp_nsec = 20, .duration_nsec = 2,
+	};
 	assert(spa_fgn_graph_activate(graph) == 0);
 	assert(spa_fgn_graph_prepare_process_thread(graph) == 0);
 	inputs[0] = NULL;
-	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) >= 0);
+	assert(spa_fgn_graph_process(graph, inputs, SPA_N_ELEMENTS(inputs), outputs, SPA_N_ELEMENTS(outputs)) >= 0);
 	assert(command == 0.5f);
+	assert(combined.header.seq == 1);
+	assert(combined.header.flags & SPA_META_HEADER_FLAG_MARKER);
+	assert(output_sample.identity.flags == SPA_META_RECORD_VALID);
+	assert(output_sample.identity.generation == 1);
+	assert(output_sample.identity.sequence == 1);
+	uint8_t domain[16];
+	memcpy(domain, output_sample.identity.domain, sizeof(domain));
+	assert(memcmp(domain, right_sample.identity.domain, sizeof(domain)) != 0);
+	assert(output_sample.timing.flags == 0);
+	assert(output_sample.reference.timestamp_nsec == 20);
 	assert(!controller_bool(graph, "left:closed.primed"));
 	assert(controller_bool(graph, "right:closed.primed"));
 	inputs[0] = &left.buffer;
 	inputs[1] = NULL;
-	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) >= 0);
+	assert(spa_fgn_graph_process(graph, inputs, SPA_N_ELEMENTS(inputs), outputs, SPA_N_ELEMENTS(outputs)) >= 0);
 	assert(command == 0.75f);
+	assert(combined.header.seq == 2);
+	assert(output_sample.identity.sequence == 2);
+	assert(output_sample.reference.timestamp_nsec == 10);
+	assert(observation.chunk.size == sizeof(observed));
+	assert(observation_sample.reference.clock == 0);
+	assert(memcmp(domain, output_sample.identity.domain, sizeof(domain)) == 0);
 	assert(controller_bool(graph, "left:closed.primed"));
 	assert(controller_bool(graph, "right:closed.primed"));
 	assert(set_controller_bool(graph, "right:closed", true) == 0);
 	left_sample.identity.sequence++;
-	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) >= 0);
+	assert(spa_fgn_graph_process(graph, inputs, SPA_N_ELEMENTS(inputs), outputs, SPA_N_ELEMENTS(outputs)) >= 0);
 	assert(controller_bool(graph, "right:closed"));
 	assert(!controller_bool(graph, "right:closed.primed"));
 	assert(!controller_bool(graph, "left:closed"));
 	assert(command == 0.75f);
+	assert(combined.header.seq == 3);
+	assert(output_sample.identity.sequence == 3);
 	inputs[0] = NULL;
-	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) >= 0);
+	assert(spa_fgn_graph_process(graph, inputs, SPA_N_ELEMENTS(inputs), outputs, SPA_N_ELEMENTS(outputs)) >= 0);
 	assert(combined.chunk.size == 0);
+	assert(spa_fgn_graph_deactivate(graph) == 0);
+	assert(spa_fgn_graph_reset(graph) == 0);
+	assert(set_controller_bool(graph, "right:closed", false) == 0);
+	assert(spa_fgn_graph_activate(graph) == 0);
+	assert(spa_fgn_graph_prepare_process_thread(graph) == 0);
+	inputs[0] = &left.buffer;
+	inputs[1] = &right.buffer;
+	left_sample.identity.sequence++;
+	right_sample.identity.sequence++;
+	right_sample.reference.timestamp_nsec = 30;
+	assert(spa_fgn_graph_process(graph, inputs, SPA_N_ELEMENTS(inputs), outputs, SPA_N_ELEMENTS(outputs)) >= 0);
+	assert(combined.header.seq == 1);
+	assert(output_sample.identity.generation == 2);
+	assert(output_sample.reference.timestamp_nsec == 30);
+	assert(memcmp(domain, output_sample.identity.domain, sizeof(domain)) == 0);
 	assert(spa_fgn_graph_deactivate(graph) == 0);
 	spa_fgn_graph_free(graph);
 }
