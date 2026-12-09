@@ -166,10 +166,46 @@ background) and records the first nonfinite input or output in logical
 column-major order. One transfer returns the candidate frame and its status.
 The caller's output is published only on success.
 
+## Combine and offset vectors on the GPU
+
+Use `CudaVectorGraph::linear_combination` or `CudaVectorGraph::offset` for
+the standalone declarations. When the combination feeds the offset, prepare
+`CudaVectorGraph::linear_combination_with_offset` to run both in one kernel.
+The kernel rounds the right product, evaluates the left product and sum with
+an FP32 fused multiply-add, then adds the adopted offset to the rounded sum.
+
+```rust
+use filtergraph_algorithms::{VectorLinearCombinationPlan, VectorOffsetPlan};
+use filtergraph_cuda::CudaVectorGraph;
+
+let sum = VectorLinearCombinationPlan::new(3, 2.0, -0.5)?;
+let bias = VectorOffsetPlan::new(3)?.with_offset(&[1.0, 0.0, -1.0])?;
+let mut graph = CudaVectorGraph::linear_combination_with_offset(0, &sum, &bias)?;
+graph.upload_left(&[1.0, 2.0, 3.0])?;
+graph.upload_right(&[2.0, 4.0, 6.0])?;
+graph.process()?;
+let mut output = [0.0; 3];
+graph.download_output(&mut output)?;
+assert_eq!(output, [2.0, 2.0, 2.0]);
+```
+
+Inputs remain resident until updated. A producer such as
+`DevicePyramidPupilReconstruction` can write its reconstructed vector
+directly to `left_device_address()`. After the producer succeeds, call
+`process()`. Each replay reads back four bytes of status and publishes its
+result by switching device output buffers. A rejected frame preserves both
+the last output and its associated offset, including after an offset
+replacement. `download_current_offset` reads the corresponding host snapshot.
+
+A downstream GPU consumer can read `output_device_address()` after a
+successful frame. Use the same device primary context, finish input writes
+before replay, and finish output reads before the next replay or destruction.
+The caller supplies the scientific schema and metadata association.
+
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Twelve have Rust CUDA execution paths with the scopes shown below.
+declarations. Fourteen have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
@@ -178,8 +214,9 @@ declarations. Twelve have Rust CUDA execution paths with the scopes shown below.
 | `CudaBlockCalibration` | `pixel-calibration-row-u16-f32`, `pixel-calibration-readout-u16-f32` | One calibrated block and its metadata per successful replay |
 | `CudaPixelCalibrationF32` | `pixel-calibration-f32` | Complete signed FP32 images with failure-atomic host publication |
 | `CudaDetectorFrameAssembler` and `CudaCalibratedFrameAssembler` | `detector-frame-assembler-f32` | Ordered readout blocks assembled into a complete detector frame |
+| `CudaVectorGraph` | `vector-linear-combination-f32`, `vector-offset-f32` | Resident operands, standalone or fused execution, and conditional publication |
 
-The other 76 declarations still require CUDA implementations. The released FGN
+The other 74 declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
 

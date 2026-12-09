@@ -10,6 +10,7 @@ mod graph;
 mod pyramid;
 mod replay;
 mod signed_calibration;
+mod vector;
 
 pub use frame_assembler::{CudaCalibratedFrameAssembler, CudaDetectorFrameAssembler};
 pub use graph::{CudaBlockCalibration, CudaGraph, CudaGraphBuilder, CudaPort};
@@ -17,6 +18,7 @@ pub use replay::PyramidPupilReconstruction;
 #[cfg(feature = "device-buffers")]
 pub use replay::device::DevicePyramidPupilReconstruction;
 pub use signed_calibration::CudaPixelCalibrationF32;
+pub use vector::CudaVectorGraph;
 
 use filtergraph_algorithms::{
     DeclarationParameterError, DeclarationPreparationError, DeclarationProcessError,
@@ -62,6 +64,8 @@ pub enum Error {
     ),
     #[error(transparent)]
     DetectorFrameAssembler(#[from] DetectorFrameAssemblerProcessError),
+    #[error(transparent)]
+    Vector(#[from] filtergraph_algorithms::VectorLinearCombinationError),
     #[error("missing CUDA library: {0}")]
     MissingLibrary(&'static str),
     #[error("incompatible CUDA driver or CUDA 13 library")]
