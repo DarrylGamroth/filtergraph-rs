@@ -1,0 +1,378 @@
+#![cfg(feature = "cuda")]
+
+use filtergraph_algorithms::{
+    AlgorithmInput, AlgorithmPlan, NdarrayCopyF32, NdarrayCopyF32Configuration,
+    PixelCalibrationU16F32, PixelCalibrationU16F32Configuration, PixelSelectionF32,
+    PixelSelectionF32Configuration, PixelSelectionPlan, PixelValidityF32,
+    PixelValidityF32Configuration, RegionExtractionF32, RegionExtractionF32Configuration,
+    RegionExtractionPlan, RegionPixelsMut, schemas::CALIBRATED_PIXELS_V1,
+};
+use filtergraph_cuda::CudaGraphBuilder;
+
+fn assert_pixel_bits(actual: &[f32], expected: &[f32]) {
+    assert_eq!(actual.len(), expected.len());
+    for (index, (&gpu, &cpu)) in actual.iter().zip(expected).enumerate() {
+        assert_eq!(
+            gpu.to_bits(),
+            cpu.to_bits(),
+            "pixel {index}: GPU {gpu}, CPU {cpu}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn complete_detector_graph_matches_cpu_declarations_across_replay_and_updates() {
+    let mut builder = CudaGraphBuilder::new(0).unwrap();
+    const IMAGE_SIZE: (usize, usize) = (17, 19);
+    const EXTENT: usize = IMAGE_SIZE.0 * IMAGE_SIZE.1;
+    const MASK: [usize; 4] = [0, 21, 256, EXTENT - 1];
+    const REPLACEMENT_MASK: [usize; 4] = [1, 50, 87, 300];
+    let mask = |selected: &[usize]| {
+        (0..EXTENT)
+            .map(|index| selected.contains(&index))
+            .collect::<Vec<_>>()
+    };
+    let mut calibration = PixelCalibrationU16F32::prepare(PixelCalibrationU16F32Configuration {
+        image_size: IMAGE_SIZE,
+        initial_flat: Some((0..EXTENT).map(|i| (i % 9) as f32 * 0.125 + 0.25).collect()),
+        initial_background: Some((0..EXTENT).map(|i| (i % 11) as f32 + 0.5).collect()),
+    })
+    .unwrap();
+    let mut validity = PixelValidityF32::prepare(PixelValidityF32Configuration {
+        extent: EXTENT,
+        input_schema: CALIBRATED_PIXELS_V1.into(),
+    })
+    .unwrap();
+    let mut selection = PixelSelectionF32::prepare(PixelSelectionF32Configuration {
+        image_size: IMAGE_SIZE,
+        mask: mask(&MASK),
+        input_schema: CALIBRATED_PIXELS_V1.into(),
+        output_schema: "org.example.selected-pixels/1".into(),
+    })
+    .unwrap();
+    let mut regions = RegionExtractionF32::prepare(RegionExtractionF32Configuration {
+        image_size: IMAGE_SIZE,
+        region_size: (2, 3),
+        origins: vec![[15, 16], [0, 0]],
+    })
+    .unwrap();
+
+    let raw = builder.input_u16(EXTENT).unwrap();
+    let calibrated = builder
+        .pixel_calibration_u16_f32(&raw, calibration.plan())
+        .unwrap();
+    let valid = builder.pixel_validity_f32(&calibrated).unwrap();
+    let selected = builder
+        .pixel_selection_f32(&calibrated, selection.plan())
+        .unwrap();
+    let extracted = builder
+        .region_extraction_f32(&calibrated, regions.plan())
+        .unwrap();
+    let mut graph = builder.build().unwrap();
+
+    let mut cpu_calibrated = [0.0; EXTENT];
+    let mut cpu_valid = [false; EXTENT];
+    let mut cpu_selected = [0.0; 4];
+    let mut cpu_extracted = [0.0; 12];
+    let mut gpu_image = [0.0; EXTENT];
+    let mut gpu_valid = [false; EXTENT];
+    let mut gpu_selected = [0.0; 4];
+    let mut gpu_extracted = [0.0; 12];
+
+    for frame in 0..8 {
+        match frame {
+            1 => {
+                let mut flat = [-0.75; EXTENT];
+                flat[0] = f32::MAX;
+                graph.replace_flat(&calibrated, &flat).unwrap();
+                calibration
+                    .replace_parameter(2, AlgorithmInput::from(&flat[..]))
+                    .unwrap()
+                    .unwrap();
+            }
+            2 => {
+                let mut background = [32.25; EXTENT];
+                background[0] = 1.0;
+                graph.replace_background(&calibrated, &background).unwrap();
+                calibration
+                    .replace_parameter(3, AlgorithmInput::from(&background[..]))
+                    .unwrap()
+                    .unwrap();
+            }
+            3 => {
+                let mask = mask(&REPLACEMENT_MASK);
+                graph.replace_mask(&selected, &mask).unwrap();
+                selection
+                    .replace_parameter(2, AlgorithmInput::from(&mask[..]))
+                    .unwrap()
+                    .unwrap();
+            }
+            4 => {
+                let origins = [7_u32, 9, 1, 2];
+                graph.replace_origins(&extracted, &origins).unwrap();
+                regions
+                    .replace_parameter(2, AlgorithmInput::from(&origins[..]))
+                    .unwrap()
+                    .unwrap();
+            }
+            5 => {
+                // The bad last coordinate must not replace the first valid origin.
+                assert!(graph.replace_origins(&extracted, &[0, 0, 16, 18]).is_err());
+                assert!(graph.replace_origins(&extracted, &[0, 0, 1]).is_err());
+                assert!(graph.replace_mask(&selected, &mask(&[0])).is_err());
+                assert!(
+                    graph
+                        .replace_mask(&selected, &mask(&MASK)[..EXTENT - 1])
+                        .is_err()
+                );
+                let mut invalid_plane = [2.0; EXTENT];
+                invalid_plane[EXTENT - 1] = f32::NAN;
+                assert!(graph.replace_flat(&calibrated, &invalid_plane).is_err());
+                assert!(
+                    graph
+                        .replace_background(&calibrated, &invalid_plane)
+                        .is_err()
+                );
+                assert!(
+                    graph
+                        .replace_background(&calibrated, &[0.0; EXTENT - 1])
+                        .is_err()
+                );
+                assert!(graph.replace_flat(&selected, &[1.0; EXTENT]).is_err());
+            }
+            7 => {
+                let flat = [1.25; EXTENT];
+                graph.replace_flat(&calibrated, &flat).unwrap();
+                calibration
+                    .replace_parameter(2, AlgorithmInput::from(&flat[..]))
+                    .unwrap()
+                    .unwrap();
+            }
+            _ => {}
+        }
+
+        let mut raw_pixels = core::array::from_fn::<_, EXTENT, _>(|i| {
+            ((i * (frame + 11) + 13 * frame) % 65_536) as u16
+        });
+        raw_pixels[0] = if frame == 6 { 0 } else { u16::MAX };
+        graph.upload(&raw, &raw_pixels).unwrap();
+        if frame == 5 {
+            assert!(graph.upload(&raw, &[0; EXTENT - 1]).is_err());
+            assert!(graph.upload(&calibrated, &[0.0; EXTENT]).is_err());
+            let mut short = [11.0; 3];
+            assert!(graph.download(&selected, &mut short).is_err());
+            assert_eq!(short, [11.0; 3]);
+        }
+
+        graph.process().unwrap();
+        PixelCalibrationU16F32::process(&mut calibration, &raw_pixels, &mut cpu_calibrated)
+            .unwrap();
+        PixelValidityF32::process(&mut validity, &cpu_calibrated, &mut cpu_valid).unwrap();
+        PixelSelectionF32::process(&mut selection, &cpu_calibrated, &mut cpu_selected).unwrap();
+        RegionExtractionF32::process(&mut regions, &cpu_calibrated, &mut cpu_extracted).unwrap();
+
+        graph.download(&calibrated, &mut gpu_image).unwrap();
+        assert_pixel_bits(&gpu_image, &cpu_calibrated);
+        graph.download(&valid, &mut gpu_valid).unwrap();
+        assert_eq!(gpu_valid, cpu_valid, "frame {frame}");
+        graph.download(&selected, &mut gpu_selected).unwrap();
+        assert_pixel_bits(&gpu_selected, &cpu_selected);
+        graph.download(&extracted, &mut gpu_extracted).unwrap();
+        assert_pixel_bits(&gpu_extracted, &cpu_extracted);
+        if (1..=5).contains(&frame) {
+            assert_eq!(gpu_image[0], f32::INFINITY);
+            assert!(!gpu_valid[0]);
+        } else if frame == 6 {
+            assert_eq!(gpu_image[0], -f32::MAX);
+            assert!(gpu_valid[0]);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn padded_detector_preserves_float_bits_and_logical_geometry() {
+    const IMAGE_SIZE: (usize, usize) = (2, 4);
+    const STRIDE: usize = 7;
+    const FIRST_PIXEL: usize = 2;
+    const EXTENT: usize = 19;
+    let masks = [
+        [true, false, true, false, true, false, false, true],
+        [false, true, false, true, false, true, true, false],
+    ];
+    let selection = |mask: &[bool]| {
+        PixelSelectionPlan::with_layout(IMAGE_SIZE, mask.to_vec(), STRIDE, FIRST_PIXEL).unwrap()
+    };
+    let regions = |origins: &[(usize, usize)]| {
+        RegionExtractionPlan::with_layout(IMAGE_SIZE, origins, (2, 2), STRIDE, FIRST_PIXEL).unwrap()
+    };
+    let initial_regions = [(0, 2), (0, 0)];
+    let replacement_regions = [(0, 1), (0, 2)];
+    let mut builder = CudaGraphBuilder::new(0).unwrap();
+    let mut foreign_builder = CudaGraphBuilder::new(0).unwrap();
+    let foreign = foreign_builder.input_f32(EXTENT).unwrap();
+    assert!(builder.input_f32(0).is_err());
+    assert!(builder.input_u16(usize::MAX).is_err());
+    let image = builder.input_f32(EXTENT).unwrap();
+    let short = builder.input_f32(12).unwrap();
+    assert!(builder.pixel_validity_f32(&foreign).is_err());
+    assert!(
+        builder
+            .pixel_selection_f32(&short, &selection(&masks[0]))
+            .is_err()
+    );
+    assert!(
+        builder
+            .region_extraction_f32(&short, &regions(&initial_regions))
+            .is_err()
+    );
+
+    let valid = builder.pixel_validity_f32(&image).unwrap();
+    let selected = builder
+        .pixel_selection_f32(&image, &selection(&masks[0]))
+        .unwrap();
+    let extracted = builder
+        .region_extraction_f32(&image, &regions(&initial_regions))
+        .unwrap();
+    let mut graph = builder.build().unwrap();
+    assert!(graph.upload(&foreign, &[0.0; EXTENT]).is_err());
+    assert!(graph.upload(&image, &[0.0; EXTENT + 1]).is_err());
+
+    let mut input = [f32::from_bits(0x7fc0_f00d); EXTENT];
+    input[2..6].copy_from_slice(&[
+        f32::from_bits(0x7fc0_beef),
+        -0.0,
+        f32::INFINITY,
+        f32::from_bits(1),
+    ]);
+    input[9..13].copy_from_slice(&[
+        f32::from_bits(0xff80_0071),
+        f32::NEG_INFINITY,
+        f32::from_bits(0x8000_0001),
+        0.0,
+    ]);
+    graph.upload(&image, &input).unwrap();
+    for (pass, (mask, origins)) in masks
+        .iter()
+        .zip([initial_regions, replacement_regions])
+        .enumerate()
+    {
+        if pass != 0 {
+            graph.replace_mask(&selected, mask).unwrap();
+            graph.replace_origins(&extracted, &[0, 1, 0, 2]).unwrap();
+        }
+        graph.process().unwrap();
+        let mut actual_validity = [false; EXTENT];
+        let mut actual_selected = [0.0; 4];
+        let mut actual_regions = [0.0; 8];
+        graph.download(&valid, &mut actual_validity).unwrap();
+        assert_eq!(actual_validity, input.map(f32::is_finite));
+
+        let mut expected_selected = [0.0; 4];
+        let selection = selection(mask);
+        selection
+            .process(&mut expected_selected, &mut selection.workspace(), &input)
+            .unwrap();
+        graph.download(&selected, &mut actual_selected).unwrap();
+        assert_pixel_bits(&actual_selected, &expected_selected);
+
+        let mut expected_regions = [0.0; 8];
+        let regions = regions(&origins);
+        regions
+            .process(
+                RegionPixelsMut::new(&mut expected_regions, 4, 2).unwrap(),
+                &mut regions.workspace(),
+                &input,
+            )
+            .unwrap();
+        graph.download(&extracted, &mut actual_regions).unwrap();
+        assert_pixel_bits(&actual_regions, &expected_regions);
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn explicit_ndarray_copy_preserves_bits_in_independent_storage() {
+    let pixels = [
+        f32::from_bits(0x7fc0_beef),
+        -0.0,
+        f32::from_bits(1),
+        f32::NEG_INFINITY,
+    ];
+    let next = [
+        0.0,
+        f32::INFINITY,
+        f32::from_bits(0x8000_0001),
+        f32::from_bits(0xff80_0071),
+    ];
+    let mut cpu = NdarrayCopyF32::prepare(NdarrayCopyF32Configuration {
+        extent: pixels.len(),
+        schema: CALIBRATED_PIXELS_V1.into(),
+    })
+    .unwrap();
+    let mut builder = CudaGraphBuilder::new(0).unwrap();
+    let input = builder.input_f32(pixels.len()).unwrap();
+    let copied = builder.ndarray_copy_f32(&input).unwrap();
+    let mut graph = builder.build().unwrap();
+    graph.upload(&input, &pixels).unwrap();
+
+    for (frame, following) in [(&pixels, &next), (&next, &pixels)] {
+        let mut expected = [0.0; 4];
+        NdarrayCopyF32::process(&mut cpu, frame, &mut expected).unwrap();
+        graph.process().unwrap();
+        // A new input must leave the previous copy intact until the next replay.
+        graph.upload(&input, following).unwrap();
+        let mut actual = [0.0; 4];
+        graph.download(&copied, &mut actual).unwrap();
+        assert_pixel_bits(&actual, &expected);
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn raw_pupil_flux_is_exact_across_overlaps_and_replays() {
+    use filtergraph_algorithms::{NoWorkspace, PyramidPupilFluxPlan};
+
+    let image = (263, 281);
+    let extent = image.0 * image.1;
+    let mut builder = CudaGraphBuilder::new(0).unwrap();
+    let raw = builder.input_u16(extent).unwrap();
+    let short = builder.input_u16(extent - 1).unwrap();
+    let large =
+        PyramidPupilFluxPlan::new(image, (257, 271), vec![[6, 10], [1, 0], [6, 10], [0, 3]])
+            .unwrap();
+    let single =
+        PyramidPupilFluxPlan::new(image, (1, 1), vec![[0, 0], [262, 280], [3, 6], [42, 5]])
+            .unwrap();
+    assert!(builder.pyramid_pupil_flux_u16_f64(&short, &large).is_err());
+    let large_flux = builder.pyramid_pupil_flux_u16_f64(&raw, &large).unwrap();
+    let single_flux = builder.pyramid_pupil_flux_u16_f64(&raw, &single).unwrap();
+    let mut graph = builder.build().unwrap();
+
+    let mut image = vec![u16::MAX; extent];
+    for frame in 0..4 {
+        if frame == 2 {
+            for (i, value) in image.iter_mut().enumerate() {
+                *value = (i * 71 + i / 13) as u16;
+            }
+        } else if frame == 3 {
+            image.fill(0);
+        }
+        graph.upload(&raw, &image).unwrap();
+        graph.process().unwrap();
+        for (plan, port) in [(&large, &large_flux), (&single, &single_flux)] {
+            let mut expected = [0.0; 4];
+            let mut actual = [f64::NAN; 4];
+            plan.process(&mut expected, &mut NoWorkspace, &image)
+                .unwrap();
+            graph.download(port, &mut actual).unwrap();
+            assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+        }
+        if frame < 2 {
+            let mut actual = [0.0; 4];
+            graph.download(&large_flux, &mut actual).unwrap();
+            assert_eq!(actual, [4_564_316_145.0; 4]);
+        }
+    }
+}

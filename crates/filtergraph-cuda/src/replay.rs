@@ -1,54 +1,33 @@
-use crate::{DeviceMatrix, Error, Gpu, pyramid::Pyramid};
-use cudarc::driver::{
-    CudaContext, CudaGraph, CudaSlice, DevicePtr, DevicePtrMut, DeviceRepr, PinnedHostSlice,
-    ValidAsZeroBits, result, sys,
+use crate::{
+    DeviceMatrix, Error, Gpu,
+    driver::{
+        DeviceBuffer, Graph, PinnedHostBuffer, capture, memcpy_dtoh_async, memcpy_htod_async,
+        pinned,
+    },
+    gpu::lock_lifecycle,
+    pyramid::Pyramid,
 };
 use filtergraph_algorithms::{PYRAMID_PUPIL_COUNT, PreparedGemv, PyramidPixelImagePlan};
-use std::{
-    mem::ManuallyDrop,
-    sync::{Arc, Mutex, MutexGuard},
-};
+use std::{mem::ManuallyDrop, sync::Arc};
 
 #[cfg(feature = "device-buffers")]
 pub mod device;
 
-// Owners share CUDA's primary context. cuBLAS destruction synchronizes the
-// device and can invalidate another owner's capture, even in thread-local mode.
-static CUDA_LIFECYCLE: Mutex<()> = Mutex::new(());
-
-fn lock_lifecycle() -> MutexGuard<'static, ()> {
-    CUDA_LIFECYCLE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn pinned<T: DeviceRepr + ValidAsZeroBits>(
-    ctx: &Arc<CudaContext>,
-    count: usize,
-) -> Result<PinnedHostSlice<T>, Error> {
-    // Zero-initialize the allocation before forming any host slice.
-    unsafe {
-        let mut buffer = ctx.alloc_pinned_with_flags::<T>(count, 0)?;
-        buffer.as_mut_ptr()?.write_bytes(0, count);
-        Ok(buffer)
-    }
-}
-
 struct Staging {
-    image: PinnedHostSlice<f32>,
-    pixels: PinnedHostSlice<f32>,
-    mean: PinnedHostSlice<f32>,
-    reconstructed: PinnedHostSlice<f32>,
-    status: PinnedHostSlice<i32>,
+    image: PinnedHostBuffer<f32>,
+    pixels: PinnedHostBuffer<f32>,
+    mean: PinnedHostBuffer<f32>,
+    reconstructed: PinnedHostBuffer<f32>,
+    status: PinnedHostBuffer<i32>,
 }
 
 struct Pipeline {
     gpu: Gpu,
     pyramid: Pyramid,
     reconstructor: DeviceMatrix,
-    image: CudaSlice<f32>,
-    reconstructed: CudaSlice<f32>,
-    status: CudaSlice<i32>,
+    image: DeviceBuffer<f32>,
+    reconstructed: DeviceBuffer<f32>,
+    status: DeviceBuffer<i32>,
 }
 
 impl Pipeline {
@@ -76,9 +55,9 @@ impl Pipeline {
         }
         let gpu = Gpu::new(device)?;
         let mut pipeline = Self {
-            image: gpu.stream.alloc_zeros(image_len)?,
-            status: gpu.stream.alloc_zeros(1)?,
-            reconstructed: gpu.stream.alloc_zeros(reconstructor.rows())?,
+            image: DeviceBuffer::zeroed(&gpu.stream, image_len)?,
+            status: DeviceBuffer::zeroed(&gpu.stream, 1)?,
+            reconstructed: DeviceBuffer::zeroed(&gpu.stream, reconstructor.rows())?,
             pyramid: Pyramid::new(&gpu, pupil)?,
             reconstructor: DeviceMatrix::new(&gpu, reconstructor)?,
             gpu,
@@ -95,43 +74,52 @@ impl Pipeline {
             .multiply(&self.gpu, &self.pyramid.pixels, &mut self.reconstructed)
     }
 
-    fn capture(&mut self, staging: &mut Staging) -> Result<CudaGraph, Error> {
-        // Pinning and host access synchronization are complete before capture.
-        let image = staging.image.as_slice()?;
-        let pixels = staging.pixels.as_mut_slice()?;
-        let mean = staging.mean.as_mut_slice()?;
-        let reconstructed = staging.reconstructed.as_mut_slice()?;
-        let status = staging.status.as_mut_slice()?;
+    fn capture(&mut self, staging: &mut Staging) -> Result<Graph, Error> {
         let stream = Arc::clone(&self.gpu.stream);
-        stream.begin_capture(sys::CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_THREAD_LOCAL)?;
-        let captured = (|| -> Result<(), Error> {
-            let raw = stream.cu_stream();
+        capture(&stream, || {
             // All pointers reference private, fixed-size storage that outlives the graph.
             // Replay synchronizes the stream before permitting host access.
             unsafe {
-                result::memcpy_htod_async(self.image.device_ptr_mut(&stream).0, image, raw)?;
-                self.enqueue()?;
-                result::memcpy_dtoh_async(pixels, self.pyramid.pixels.device_ptr(&stream).0, raw)?;
-                result::memcpy_dtoh_async(mean, self.pyramid.mean.device_ptr(&stream).0, raw)?;
-                result::memcpy_dtoh_async(
-                    reconstructed,
-                    self.reconstructed.device_ptr(&stream).0,
-                    raw,
+                memcpy_htod_async(
+                    self.image.cu_deviceptr(),
+                    staging.image.as_ptr(),
+                    staging.image.len(),
+                    &stream,
                 )?;
-                result::memcpy_dtoh_async(status, self.status.device_ptr(&stream).0, raw)?;
+                self.enqueue()?;
+                memcpy_dtoh_async(
+                    staging.pixels.as_mut_ptr(),
+                    self.pyramid.pixels.cu_deviceptr(),
+                    staging.pixels.len(),
+                    &stream,
+                )?;
+                memcpy_dtoh_async(
+                    staging.mean.as_mut_ptr(),
+                    self.pyramid.mean.cu_deviceptr(),
+                    staging.mean.len(),
+                    &stream,
+                )?;
+                memcpy_dtoh_async(
+                    staging.reconstructed.as_mut_ptr(),
+                    self.reconstructed.cu_deviceptr(),
+                    staging.reconstructed.len(),
+                    &stream,
+                )?;
+                memcpy_dtoh_async(
+                    staging.status.as_mut_ptr(),
+                    self.status.cu_deviceptr(),
+                    staging.status.len(),
+                    &stream,
+                )?;
             }
             Ok(())
-        })();
-        // CUDA requires end_capture even when one of the captured operations failed.
-        let graph = stream.end_capture(sys::CUgraphInstantiate_flags(0));
-        captured?;
-        graph?.ok_or(Error::Invalid("empty CUDA graph"))
+        })
     }
 }
 
 struct Prepared {
     // Drop the executable before its module, BLAS handle, and referenced allocations.
-    graph: CudaGraph,
+    graph: Graph,
     pipeline: Pipeline,
     staging: Staging,
 }
@@ -161,18 +149,18 @@ impl Prepared {
         }
         self.staging
             .image
-            .as_mut_slice()?
+            .as_mut_slice()
             .copy_from_slice(&image[..image_extent]);
         self.launch()?;
-        if self.staging.status.as_slice()?[0] != 0 {
+        if self.staging.status.as_slice()[0] != 0 {
             return Err(Error::InvalidPupil);
         }
-        let output = self.staging.reconstructed.as_slice()?;
+        let output = self.staging.reconstructed.as_slice();
         if output.iter().any(|v| !v.is_finite()) {
             return Err(Error::NonFiniteReconstruction);
         }
-        let selected = self.staging.pixels.as_slice()?;
-        let intensity = self.staging.mean.as_slice()?[0];
+        let selected = self.staging.pixels.as_slice();
+        let intensity = self.staging.mean.as_slice()[0];
         pixels.copy_from_slice(selected);
         *mean = intensity;
         reconstructed.copy_from_slice(output);
@@ -190,7 +178,7 @@ pub struct PyramidPupilReconstruction {
 }
 
 impl PyramidPupilReconstruction {
-    /// Compile kernels and prepare a CUDA Graph on the given device ordinal.
+    /// Load kernels and prepare a CUDA Graph on the given device ordinal.
     /// The reconstructor has one column per selected pixel across all four pupils.
     /// Other CUDA libraries sharing the primary context must coordinate device-wide
     /// synchronization with graph preparation.
@@ -253,7 +241,7 @@ impl PyramidPupilReconstruction {
         }
         self.faulted = true;
         let pipeline = &mut self.prepared.pipeline;
-        pipeline.pyramid.reset(&pipeline.gpu)?;
+        pipeline.pyramid.reset()?;
         pipeline.gpu.stream.synchronize()?;
         self.faulted = false;
         Ok(())

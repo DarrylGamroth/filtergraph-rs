@@ -1,7 +1,8 @@
-use cudarc::driver::{CudaFunction, CudaSlice, DeviceRepr, LaunchConfig, PushKernelArg};
-
-use crate::{Error, Gpu};
-
+use crate::{
+    Error, Gpu,
+    driver::{DeviceBuffer, Function, kernel_arg, parameter_buffer},
+};
+use cuda_core::launch_kernel_on_stream;
 use filtergraph_algorithms::{PYRAMID_PUPIL_COUNT, PyramidPixelImagePlan};
 
 const THREADS: u32 = 256;
@@ -26,14 +27,14 @@ fn pupil_indices(plan: &PyramidPixelImagePlan<f32>) -> (Vec<u32>, Vec<u32>) {
 }
 
 pub(crate) struct Pyramid {
-    normalize: CudaFunction,
+    normalize: Function,
     image_len: usize,
     mean_scale: f32,
-    full: CudaSlice<u32>,
-    selected: CudaSlice<u32>,
-    previous_gain: CudaSlice<f32>,
-    pub(crate) pixels: CudaSlice<f32>,
-    pub(crate) mean: CudaSlice<f32>,
+    full: DeviceBuffer<u32>,
+    selected: DeviceBuffer<u32>,
+    previous_gain: DeviceBuffer<f32>,
+    pub(crate) pixels: DeviceBuffer<f32>,
+    pub(crate) mean: DeviceBuffer<f32>,
 }
 
 impl Pyramid {
@@ -44,11 +45,11 @@ impl Pyramid {
             normalize: gpu.module.load_function("normalize_pyramid_pupils")?,
             image_len,
             mean_scale: plan.normalization().mean_pupil_intensity_scale(),
-            full: gpu.stream.clone_htod(&full)?,
-            selected: gpu.stream.clone_htod(&selected)?,
-            previous_gain: gpu.stream.alloc_zeros(1)?,
-            pixels: gpu.stream.alloc_zeros(selected.len())?,
-            mean: gpu.stream.alloc_zeros(1)?,
+            full: parameter_buffer(&gpu.stream, &full)?,
+            selected: parameter_buffer(&gpu.stream, &selected)?,
+            previous_gain: DeviceBuffer::zeroed(&gpu.stream, 1)?,
+            pixels: DeviceBuffer::zeroed(&gpu.stream, selected.len())?,
+            mean: DeviceBuffer::zeroed(&gpu.stream, 1)?,
         };
         gpu.stream.synchronize()?;
         Ok(pyramid)
@@ -57,8 +58,8 @@ impl Pyramid {
     pub(crate) fn enqueue(
         &mut self,
         gpu: &Gpu,
-        image: &CudaSlice<f32>,
-        status: &mut CudaSlice<i32>,
+        image: &DeviceBuffer<f32>,
+        status: &mut DeviceBuffer<i32>,
     ) -> Result<(), Error> {
         if image.len() != self.image_len || status.len() != 1 {
             return Err(Error::Invalid(
@@ -72,49 +73,50 @@ impl Pyramid {
     pub(crate) fn enqueue_device(
         &mut self,
         gpu: &Gpu,
-        ports: &CudaSlice<u64>,
-        status: &mut CudaSlice<i32>,
+        ports: &DeviceBuffer<u64>,
+        status: &mut DeviceBuffer<i32>,
     ) -> Result<(), Error> {
         self.enqueue_image(gpu, ports, 1, status)
     }
 
-    fn enqueue_image<T: DeviceRepr>(
+    fn enqueue_image<T: Copy>(
         &mut self,
         gpu: &Gpu,
-        image: &CudaSlice<T>,
+        image: &DeviceBuffer<T>,
         indirect: i32,
-        status: &mut CudaSlice<i32>,
+        status: &mut DeviceBuffer<i32>,
     ) -> Result<(), Error> {
         let full_len = self.full.len() as u32;
         let selected_len = self.selected.len() as u32;
         // The indices are within the validated image extent. Each output matches the
         // kernel's indexing, and the buffers belong to the same retained stream.
         unsafe {
-            gpu.stream
-                .launch_builder(&self.normalize)
-                .arg(image)
-                .arg(&indirect)
-                .arg(&self.full)
-                .arg(&full_len)
-                .arg(&self.selected)
-                .arg(&selected_len)
-                .arg(&self.mean_scale)
-                .arg(&mut self.previous_gain)
-                .arg(&mut self.pixels)
-                .arg(&mut self.mean)
-                .arg(status)
-                .launch(LaunchConfig {
-                    grid_dim: (1, 1, 1),
-                    block_dim: (THREADS, 1, 1),
-                    shared_mem_bytes: 0,
-                })?;
+            launch_kernel_on_stream(
+                &self.normalize,
+                (1, 1, 1),
+                (THREADS, 1, 1),
+                0,
+                &gpu.stream,
+                &mut [
+                    kernel_arg(&image.cu_deviceptr()),
+                    kernel_arg(&indirect),
+                    kernel_arg(&self.full.cu_deviceptr()),
+                    kernel_arg(&full_len),
+                    kernel_arg(&self.selected.cu_deviceptr()),
+                    kernel_arg(&selected_len),
+                    kernel_arg(&self.mean_scale),
+                    kernel_arg(&self.previous_gain.cu_deviceptr()),
+                    kernel_arg(&self.pixels.cu_deviceptr()),
+                    kernel_arg(&self.mean.cu_deviceptr()),
+                    kernel_arg(&status.cu_deviceptr()),
+                ],
+            )?;
         }
         Ok(())
     }
 
-    pub(crate) fn reset(&mut self, gpu: &Gpu) -> Result<(), Error> {
-        gpu.stream.memset_zeros(&mut self.previous_gain)?;
-        Ok(())
+    pub(crate) fn reset(&mut self) -> Result<(), Error> {
+        self.previous_gain.zero_async()
     }
 }
 

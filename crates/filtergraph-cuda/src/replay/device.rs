@@ -1,43 +1,49 @@
-use cudarc::driver::{CudaFunction, LaunchConfig, PushKernelArg};
-use filtergraph_algorithms::{PreparedGemv, PyramidPixelImagePlan};
-
-use super::{
-    CudaGraph, CudaSlice, DevicePtr, DevicePtrMut, Error, ManuallyDrop, PinnedHostSlice, Pipeline,
-    lock_lifecycle, pinned, result, sys,
+use super::Pipeline;
+use crate::{
+    Error,
+    driver::{
+        DeviceBuffer, Function, Graph, PinnedHostBuffer, capture, kernel_arg, memcpy_dtoh_async,
+        memcpy_htod_async, pinned,
+    },
+    gpu::lock_lifecycle,
 };
+use cuda_core::launch_kernel_on_stream;
+use filtergraph_algorithms::{PreparedGemv, PyramidPixelImagePlan};
+use std::mem::ManuallyDrop;
 
 const PORT_COUNT: usize = 4;
 const THREADS: u32 = 256;
 
 struct PreparedDevice {
-    graph: CudaGraph,
+    graph: Graph,
     pipeline: Pipeline,
-    _device_ports: CudaSlice<u64>,
-    host_ports: PinnedHostSlice<u64>,
-    host_status: PinnedHostSlice<i32>,
+    _device_ports: DeviceBuffer<u64>,
+    host_ports: PinnedHostBuffer<u64>,
+    host_status: PinnedHostBuffer<i32>,
 }
 
-fn capture(
+fn capture_device(
     pipeline: &mut Pipeline,
-    publish: &CudaFunction,
-    device_ports: &mut CudaSlice<u64>,
-    host_ports: &PinnedHostSlice<u64>,
-    host_status: &mut PinnedHostSlice<i32>,
-) -> Result<CudaGraph, Error> {
+    publish: &Function,
+    device_ports: &DeviceBuffer<u64>,
+    host_ports: &PinnedHostBuffer<u64>,
+    host_status: &mut PinnedHostBuffer<i32>,
+) -> Result<Graph, Error> {
     let stream = &pipeline.gpu.stream;
-    let addresses = host_ports.as_slice()?;
-    let status = host_status.as_mut_slice()?;
     let pixels_len = pipeline.pyramid.pixels.len() as u32;
     let reconstructed_len = pipeline.reconstructed.len() as u32;
 
-    stream.begin_capture(sys::CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_THREAD_LOCAL)?;
-    let captured = (|| -> Result<(), Error> {
-        let raw = stream.cu_stream();
+    capture(stream, || {
         // The graph borrows only retained allocations. Each replay installs its
         // four external device addresses through the fixed pinned descriptor.
         unsafe {
-            result::memcpy_htod_async(device_ports.device_ptr_mut(stream).0, addresses, raw)?
-        };
+            memcpy_htod_async(
+                device_ports.cu_deviceptr(),
+                host_ports.as_ptr(),
+                host_ports.len(),
+                stream,
+            )?;
+        }
         pipeline
             .pyramid
             .enqueue_device(&pipeline.gpu, device_ports, &mut pipeline.status)?;
@@ -49,27 +55,31 @@ fn capture(
         // The publication kernel validates every reconstructed element first.
         // It only writes the external FP32 outputs when both stages succeeded.
         unsafe {
-            stream
-                .launch_builder(publish)
-                .arg(&*device_ports)
-                .arg(&pipeline.pyramid.pixels)
-                .arg(&pixels_len)
-                .arg(&pipeline.pyramid.mean)
-                .arg(&pipeline.reconstructed)
-                .arg(&reconstructed_len)
-                .arg(&mut pipeline.status)
-                .launch(LaunchConfig {
-                    grid_dim: (1, 1, 1),
-                    block_dim: (THREADS, 1, 1),
-                    shared_mem_bytes: 0,
-                })?;
-            result::memcpy_dtoh_async(status, pipeline.status.device_ptr(stream).0, raw)?;
+            launch_kernel_on_stream(
+                publish,
+                (1, 1, 1),
+                (THREADS, 1, 1),
+                0,
+                stream,
+                &mut [
+                    kernel_arg(&device_ports.cu_deviceptr()),
+                    kernel_arg(&pipeline.pyramid.pixels.cu_deviceptr()),
+                    kernel_arg(&pixels_len),
+                    kernel_arg(&pipeline.pyramid.mean.cu_deviceptr()),
+                    kernel_arg(&pipeline.reconstructed.cu_deviceptr()),
+                    kernel_arg(&reconstructed_len),
+                    kernel_arg(&pipeline.status.cu_deviceptr()),
+                ],
+            )?;
+            memcpy_dtoh_async(
+                host_status.as_mut_ptr(),
+                pipeline.status.cu_deviceptr(),
+                host_status.len(),
+                stream,
+            )?;
         }
         Ok(())
-    })();
-    let graph = stream.end_capture(sys::CUgraphInstantiate_flags(0));
-    captured?;
-    graph?.ok_or(Error::Invalid("empty CUDA graph"))
+    })
 }
 
 /// Fixed CUDA Graph for pyramid pupil normalization and reconstruction over device buffers.
@@ -96,29 +106,28 @@ impl DevicePyramidPupilReconstruction {
         let ctx = pipeline.gpu.stream.context();
         let mut host_ports = pinned(ctx, PORT_COUNT)?;
         let mut host_status = pinned(ctx, 1)?;
-        let mut device_ports = pipeline.gpu.stream.alloc_zeros(PORT_COUNT)?;
+        let device_ports = DeviceBuffer::zeroed(&pipeline.gpu.stream, PORT_COUNT)?;
         let publish = pipeline
             .gpu
             .module
             .load_function("publish_pyramid_outputs")?;
-        let graph = capture(
+        let graph = capture_device(
             &mut pipeline,
             &publish,
-            &mut device_ports,
+            &device_ports,
             &host_ports,
             &mut host_status,
         )?;
-        let stream = &pipeline.gpu.stream;
         let scratch_addresses = [
-            pipeline.image.device_ptr(stream).0,
-            pipeline.pyramid.pixels.device_ptr(stream).0,
-            pipeline.pyramid.mean.device_ptr(stream).0,
-            pipeline.reconstructed.device_ptr(stream).0,
+            pipeline.image.cu_deviceptr(),
+            pipeline.pyramid.pixels.cu_deviceptr(),
+            pipeline.pyramid.mean.cu_deviceptr(),
+            pipeline.reconstructed.cu_deviceptr(),
         ];
         // Warm replay using the internal buffers. The output writes alias the
         // corresponding scratch reads exactly, with one writer per element.
         host_ports
-            .as_mut_slice()?
+            .as_mut_slice()
             .copy_from_slice(&scratch_addresses);
         drop(lifecycle);
         let mut chain = Self {
@@ -180,10 +189,10 @@ impl DevicePyramidPupilReconstruction {
         let result = (|| {
             self.prepared
                 .host_ports
-                .as_mut_slice()?
+                .as_mut_slice()
                 .copy_from_slice(&addresses);
             self.launch()?;
-            match self.prepared.host_status.as_slice()?[0] {
+            match self.prepared.host_status.as_slice()[0] {
                 0 => Ok(()),
                 1 => Err(Error::InvalidPupil),
                 2 => Err(Error::NonFiniteReconstruction),
@@ -203,7 +212,7 @@ impl DevicePyramidPupilReconstruction {
         }
         self.faulted = true;
         let pipeline = &mut self.prepared.pipeline;
-        pipeline.pyramid.reset(&pipeline.gpu)?;
+        pipeline.pyramid.reset()?;
         pipeline.gpu.stream.synchronize()?;
         self.faulted = false;
         Ok(())
@@ -223,9 +232,10 @@ impl Drop for DevicePyramidPupilReconstruction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::driver::write_parameter;
 
     #[test]
-    #[ignore = "requires a CUDA device, cuBLAS and NVRTC"]
+    #[ignore = "requires a CUDA device and cuBLAS 13"]
     fn rotating_device_buffers_preserve_history_and_suppress_rejected_outputs() {
         let pupil = PyramidPixelImagePlan::from_detector_pupils(
             (2, 2),
@@ -238,14 +248,29 @@ mod tests {
         let mut chain = DevicePyramidPupilReconstruction::new(0, &pupil, &matrix).unwrap();
         let ctx = chain.prepared.pipeline.gpu.stream.context();
         let staging = ctx.new_stream().unwrap();
-        let mut images = [
-            staging.alloc_zeros(4).unwrap(),
-            staging.alloc_zeros(4).unwrap(),
+        let images = [
+            DeviceBuffer::zeroed(&staging, 4).unwrap(),
+            DeviceBuffer::zeroed(&staging, 4).unwrap(),
         ];
-        let mut outputs = [
-            staging.alloc_zeros::<f32>(6).unwrap(),
-            staging.alloc_zeros::<f32>(6).unwrap(),
+        let outputs = [
+            DeviceBuffer::<f32>::zeroed(&staging, 6).unwrap(),
+            DeviceBuffer::<f32>::zeroed(&staging, 6).unwrap(),
         ];
+        let mut readback = pinned(staging.context(), 6).unwrap();
+        let mut read_output = |buffer: &DeviceBuffer<f32>| -> [f32; 6] {
+            // Pinned storage remains live and is read only after D2H completion.
+            unsafe {
+                memcpy_dtoh_async(
+                    readback.as_mut_ptr(),
+                    buffer.cu_deviceptr(),
+                    readback.len(),
+                    &staging,
+                )
+                .unwrap();
+            }
+            staging.synchronize().unwrap();
+            readback.as_slice().try_into().unwrap()
+        };
         let frames = [
             ([1.0; 4], 0, [0.0, 0.0, 0.0, 0.0, 1.0, 0.0]),
             ([2.0; 4], 2, [0.0; 6]),
@@ -256,10 +281,9 @@ mod tests {
 
         for (index, (image, status, expected)) in frames.into_iter().enumerate() {
             let slot = index % 2;
-            staging.memcpy_htod(&image, &mut images[slot]).unwrap();
-            staging.synchronize().unwrap();
-            let (input, _) = images[slot].device_ptr(&staging);
-            let (output, _) = outputs[slot].device_ptr_mut(&staging);
+            write_parameter(&images[slot], &image).unwrap();
+            let input = images[slot].cu_deviceptr();
+            let output = outputs[slot].cu_deviceptr();
             // Retained CUDA allocations are large enough for the four input
             // pixels and the six output values, and staging has completed.
             let result = unsafe { chain.process(input, output, output + 16, output + 20) };
@@ -269,16 +293,13 @@ mod tests {
                 2 => assert!(matches!(result, Err(Error::NonFiniteReconstruction))),
                 _ => unreachable!(),
             }
-            assert_eq!(staging.clone_dtoh(&outputs[slot]).unwrap(), expected);
+            assert_eq!(read_output(&outputs[slot]), expected);
         }
 
         chain.reset().unwrap();
-        let (input, _) = images[0].device_ptr(&staging);
-        let (output, _) = outputs[0].device_ptr_mut(&staging);
+        let input = images[0].cu_deviceptr();
+        let output = outputs[0].cu_deviceptr();
         unsafe { chain.process(input, output, output + 16, output + 20) }.unwrap();
-        assert_eq!(
-            staging.clone_dtoh(&outputs[0]).unwrap(),
-            [0.0, 0.0, 0.0, 0.0, 0.125, 0.0]
-        );
+        assert_eq!(read_output(&outputs[0]), [0.0, 0.0, 0.0, 0.0, 0.125, 0.0]);
     }
 }

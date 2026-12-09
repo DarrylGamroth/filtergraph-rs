@@ -70,7 +70,18 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gfortran gettext meson ninja-build pkg-config
+          sudo apt-get install -y --no-install-recommends gfortran gettext libclang-dev meson ninja-build pkg-config
+
+      # cuda-bindings generates the driver and cuRAND interfaces from NVIDIA headers.
+      - name: Install CUDA headers for the all-features build
+        run: |
+          python3 -m pip install --only-binary=:all: --no-deps --require-hashes \
+            --target "$RUNNER_TEMP/cuda-headers" -r /dev/stdin <<'REQUIREMENTS'
+          nvidia-cuda-runtime==13.5.76 --hash=sha256:9b23c3a1cfd00e47ab730c5f74c5ae75521feb803bf4e65b7870e8b6bbff5f13
+          nvidia-cuda-crt==13.5.79 --hash=sha256:3f0bb34086652b99925eba59087b095fd10d5f9569c25bcb73e666ba4ebebb94
+          nvidia-curand==10.4.5.76 --hash=sha256:7a1dc0a6779b2a2f16822b420f36b2c6b1e67efb9f498af913cd21a8acfda16b
+          REQUIREMENTS
+          echo "CUDA_TOOLKIT_PATH=$RUNNER_TEMP/cuda-headers/nvidia/cu13" >> "$GITHUB_ENV"
 
       - name: Install Rust
         run: |
