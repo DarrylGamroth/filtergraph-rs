@@ -27,6 +27,32 @@ pub unsafe fn calibrate_detector_pixels(
     calibrated: u64,
     len: u64,
 ) {
+    unsafe { calibrate_pixels(raw, flat, background, calibrated, len, 0) };
+}
+
+#[kernel]
+pub unsafe fn calibrate_detector_block(
+    raw: u64,
+    flat: u64,
+    background: u64,
+    calibrated: u64,
+    len: u64,
+    offset: u64,
+) {
+    // The capture stream uploads one validated element offset before the kernel.
+    let offset = unsafe { (offset as *const u64).read() } as usize;
+    unsafe { calibrate_pixels(raw, flat, background, calibrated, len, offset) };
+}
+
+#[inline(always)]
+unsafe fn calibrate_pixels(
+    raw: u64,
+    flat: u64,
+    background: u64,
+    calibrated: u64,
+    len: u64,
+    offset: usize,
+) {
     let raw = raw as *const u16;
     let flat = flat as *const f32;
     let background = background as *const f32;
@@ -35,10 +61,13 @@ pub unsafe fn calibrate_detector_pixels(
     let stride = grid_stride();
     while i < len {
         let index = i as usize;
-        // All four buffers cover len pixels.
+        let detector = offset + index;
+        // The host bounds the calibration window and the two block buffers.
         unsafe {
-            let value = f32::from(raw.add(index).read()) - background.add(index).read();
-            calibrated.add(index).write(flat.add(index).read() * value);
+            let value = f32::from(raw.add(index).read()) - background.add(detector).read();
+            calibrated
+                .add(index)
+                .write(flat.add(detector).read() * value);
         }
         i += stride;
     }

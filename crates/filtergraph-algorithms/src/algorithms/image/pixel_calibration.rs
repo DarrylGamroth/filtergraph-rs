@@ -9,6 +9,7 @@ use num_traits::{AsPrimitive, Float};
 
 use crate::{
     AlgorithmPlan, InputProgress, OutputProgress, ProcessError, ProgressResult, ProgressWorkspace,
+    SampleMetadata,
 };
 
 /// Invalid prepared pixel-calibration configuration.
@@ -572,6 +573,37 @@ impl PixelCalibrationRowWorkspace {
         }
     }
 
+    /// Validate a sample's row offset and terminal flag and return its calibration range.
+    pub fn calibration_window(
+        &self,
+        sample: SampleMetadata,
+    ) -> Result<Range<usize>, PixelCalibrationRowU16F32ProcessError> {
+        let first_row = usize::try_from(sample.offset())
+            .map_err(|_| PixelCalibrationRowU16F32ProcessError::OffsetOverflow)?;
+        if first_row % self.row_block_rows != 0 {
+            return Err(PixelCalibrationRowU16F32ProcessError::MisalignedOffset {
+                first_row,
+                block_rows: self.row_block_rows,
+            });
+        }
+        let end_row = first_row
+            .checked_add(self.row_block_rows)
+            .ok_or(PixelCalibrationRowU16F32ProcessError::RowRange)?;
+        if end_row > self.image_rows {
+            return Err(PixelCalibrationRowU16F32ProcessError::RowRange);
+        }
+        if sample.is_terminal() != (end_row == self.image_rows) {
+            return Err(PixelCalibrationRowU16F32ProcessError::Terminal);
+        }
+        let start = first_row
+            .checked_mul(self.image_columns)
+            .ok_or(PixelCalibrationRowU16F32ProcessError::RowRange)?;
+        let end = end_row
+            .checked_mul(self.image_columns)
+            .ok_or(PixelCalibrationRowU16F32ProcessError::RowRange)?;
+        Ok(start..end)
+    }
+
     /// Mark the next complete calibrated block discontinuous.
     pub fn mark_discontinuity(&mut self) {
         self.pending_discontinuity = true;
@@ -634,8 +666,7 @@ crate::filtergraph_algorithm! {
             {
                 return Err(PixelCalibrationRowU16F32PreparationError::RowBlockRows);
             }
-            let pixel_count = configuration.image_size.0
-                .checked_mul(configuration.image_size.1)
+            let pixel_count = super::f32_detector_elements(configuration.image_size)
                 .ok_or(PixelCalibrationRowU16F32PreparationError::ImageExtentOverflow)?;
             let initial_flat = configuration
                 .initial_flat
@@ -672,30 +703,7 @@ crate::filtergraph_algorithm! {
         process |plan, workspace| {
             let sample = raw_sample
                 .ok_or(PixelCalibrationRowU16F32ProcessError::MissingSampleMetadata)?;
-            let first_row = usize::try_from(sample.offset())
-                .map_err(|_| PixelCalibrationRowU16F32ProcessError::OffsetOverflow)?;
-            if first_row % workspace.row_block_rows != 0 {
-                return Err(PixelCalibrationRowU16F32ProcessError::MisalignedOffset {
-                    first_row,
-                    block_rows: workspace.row_block_rows,
-                });
-            }
-            let end_row = first_row
-                .checked_add(workspace.row_block_rows)
-                .ok_or(PixelCalibrationRowU16F32ProcessError::RowRange)?;
-            if end_row > workspace.image_rows {
-                return Err(PixelCalibrationRowU16F32ProcessError::RowRange);
-            }
-            if sample.is_terminal() != (end_row == workspace.image_rows) {
-                return Err(PixelCalibrationRowU16F32ProcessError::Terminal);
-            }
-            let start = first_row
-                .checked_mul(workspace.image_columns)
-                .ok_or(PixelCalibrationRowU16F32ProcessError::RowRange)?;
-            let end = end_row
-                .checked_mul(workspace.image_columns)
-                .ok_or(PixelCalibrationRowU16F32ProcessError::RowRange)?;
-            plan.process_window(calibrated, raw, start..end)?;
+            plan.process_window(calibrated, raw, workspace.calibration_window(sample)?)?;
             let pending_discontinuity = workspace.take_discontinuity();
             let discontinuity = sample.is_discontinuous() || pending_discontinuity;
             Ok(crate::AlgorithmProcessResult::complete_with_metadata(

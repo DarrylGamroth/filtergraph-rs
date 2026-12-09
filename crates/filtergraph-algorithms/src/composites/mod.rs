@@ -26,7 +26,7 @@ pub use deformable_mirror_command::{
 };
 pub use detector_readout::{
     DetectorFrameAssemblerError, DetectorFrameAssemblerF32, DetectorFrameAssemblerF32Configuration,
-    DetectorFrameAssemblerPlan, DetectorFrameAssemblerProcessError,
+    DetectorFrameAssemblerPlan, DetectorFrameAssemblerProcessError, DetectorFrameAssemblerState,
     DetectorFrameAssemblerWorkspace, DetectorReadoutBlockInfo, DetectorReadoutDataError,
     DetectorReadoutDropReason, DetectorReadoutError, DetectorReadoutPlan,
     DetectorReadoutProfileError, DetectorReadoutRegion, DetectorReadoutResult,

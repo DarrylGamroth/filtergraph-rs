@@ -1,6 +1,6 @@
 //! Pixel calibration over acquisition-ordered detector readout blocks.
 
-use core::{fmt, marker::PhantomData};
+use core::{fmt, marker::PhantomData, ops::Range};
 
 use num_traits::{AsPrimitive, Float};
 
@@ -191,6 +191,8 @@ crate::filtergraph_algorithm! {
         }
         parameter_error = DetectorReadoutCalibrationError;
         prepare |configuration| {
+            crate::algorithms::f32_detector_elements(configuration.detector_size)
+                .ok_or(crate::DetectorReadoutProfileError::Mapping(crate::DetectorReadoutError::ExtentOverflow))?;
             let readout = DetectorReadoutPlan::from_i32_coordinate_steps(
                 configuration.detector_size,
                 configuration.region_lines,
@@ -319,6 +321,25 @@ where
         })
     }
 
+    /// Validate the acquisition ordinal and terminal flag and return its calibration range.
+    pub fn calibration_window(
+        &self,
+        ordinal: usize,
+        terminal: bool,
+    ) -> Result<Range<usize>, DetectorReadoutCalibrationProcessError> {
+        if ordinal >= self.readout.blocks() {
+            return Err(DetectorReadoutCalibrationProcessError::OrdinalRange {
+                ordinal,
+                blocks: self.readout.blocks(),
+            });
+        }
+        if terminal != (ordinal + 1 == self.readout.blocks()) {
+            return Err(DetectorReadoutCalibrationProcessError::Terminal);
+        }
+        let start = ordinal * self.readout.block_elements();
+        Ok(start..start + self.readout.block_elements())
+    }
+
     /// Calibrates one immutable `[region, line, sample]` block.
     pub fn process_block(
         &self,
@@ -330,19 +351,12 @@ where
         T: 'static,
         R: Copy + AsPrimitive<T> + 'static,
     {
-        if info.ordinal >= self.readout.blocks() {
-            return Err(DetectorReadoutCalibrationProcessError::OrdinalRange {
-                ordinal: info.ordinal,
-                blocks: self.readout.blocks(),
-            });
-        }
-        if info.terminal != (info.ordinal + 1 == self.readout.blocks()) {
-            return Err(DetectorReadoutCalibrationProcessError::Terminal);
-        }
-        let start = info.ordinal * self.readout.block_elements();
-        let end = start + self.readout.block_elements();
         self.calibration
-            .process_window(output, raw, start..end)
+            .process_window(
+                output,
+                raw,
+                self.calibration_window(info.ordinal, info.terminal)?,
+            )
             .map_err(Into::into)
     }
 }

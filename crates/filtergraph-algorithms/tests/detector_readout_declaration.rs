@@ -1,10 +1,12 @@
 //! Generated ndarray declaration tests for multi-region detector readout.
 
+use std::num::NonZeroU64;
+
 use filtergraph_algorithms::{
     AlgorithmDeclaration, AlgorithmInput, AlgorithmProcessResult, DetectorFrameAssemblerF32,
     DetectorFrameAssemblerF32Configuration, PixelCalibrationReadoutU16F32,
     PixelCalibrationReadoutU16F32Configuration, PortPublication, PyramidReadoutReconstructorF32,
-    PyramidReadoutReconstructorF32Configuration, SampleMetadata,
+    PyramidReadoutReconstructorF32Configuration, SampleAcquisitionIdentity, SampleMetadata,
     ShackHartmannReadoutReconstructorF32, ShackHartmannReadoutReconstructorF32Configuration,
 };
 
@@ -119,6 +121,94 @@ fn calibration_and_assembly_declarations_preserve_rank_three_identity() {
         )
         .unwrap(),
         AlgorithmProcessResult::complete_with_metadata(metadata.with_discontinuity(true))
+    );
+}
+
+#[test]
+fn frame_assembly_uses_physical_acquisition_and_publishes_terminal_header() {
+    let mut assembler =
+        DetectorFrameAssemblerF32::prepare(DetectorFrameAssemblerF32Configuration {
+            region_lines: 2,
+            block_lines: 1,
+            region_samples: 4,
+            detector_origins: origins(),
+            detector_line_steps: line_steps(),
+            detector_sample_steps: sample_steps(),
+            detector_size: (4, 4),
+        })
+        .unwrap();
+    let physical = SampleAcquisitionIdentity::new([7; 16], 2, 117).unwrap();
+    let other = SampleAcquisitionIdentity::new([7; 16], 2, 118).unwrap();
+    let duration = NonZeroU64::new(7_000);
+    let first = sample(40, 0)
+        .with_acquisition_identity(Some(physical))
+        .with_exposure_duration_nanoseconds(duration)
+        .with_timestamp_nanoseconds(Some(8));
+    let terminal = first
+        .with_offset(1)
+        .with_terminal(true)
+        .with_timestamp_nanoseconds(Some(13));
+    let mut frame = [-1.0; 16];
+    let first_block = [2.0; 8];
+    let terminal_block = [5.0; 8];
+    for (start, end) in [
+        (first, terminal.with_acquisition_identity(Some(other))),
+        (
+            first,
+            terminal.with_exposure_duration_nanoseconds(NonZeroU64::new(7_001)),
+        ),
+        (first, terminal.with_acquisition_identity(None)),
+        (first.with_acquisition_identity(None), terminal),
+        (
+            first.with_acquisition_identity(None),
+            terminal
+                .with_acquisition_identity(None)
+                .with_exposure_duration_nanoseconds(None),
+        ),
+    ] {
+        for (metadata, input) in [(start, &first_block), (end, &terminal_block)] {
+            let result = DetectorFrameAssemblerF32::process_with_metadata(
+                &mut assembler,
+                &[Some(metadata)],
+                input,
+                &mut frame,
+            )
+            .unwrap();
+            assert_eq!(result, AlgorithmProcessResult::Deferred);
+            assert_eq!(frame, [-1.0; 16]);
+        }
+    }
+
+    DetectorFrameAssemblerF32::process_with_metadata(
+        &mut assembler,
+        &[Some(first)],
+        &first_block,
+        &mut frame,
+    )
+    .unwrap();
+    let terminal = SampleMetadata::new(41, terminal.offset())
+        .with_terminal(true)
+        .with_acquisition_identity(terminal.acquisition_identity())
+        .with_exposure_duration_nanoseconds(duration)
+        .with_timestamp_nanoseconds(terminal.timestamp_nanoseconds());
+    let result = DetectorFrameAssemblerF32::process_with_metadata(
+        &mut assembler,
+        &[Some(terminal)],
+        &terminal_block,
+        &mut frame,
+    )
+    .unwrap();
+    assert_eq!(
+        result,
+        AlgorithmProcessResult::complete_with_metadata(
+            terminal.with_offset(0).with_discontinuity(true)
+        )
+    );
+    assert_eq!(
+        frame,
+        [
+            2.0, 2.0, 2.0, 2.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 2.0, 2.0, 2.0, 2.0
+        ]
     );
 }
 
