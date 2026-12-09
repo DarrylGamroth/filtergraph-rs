@@ -475,32 +475,7 @@ impl<T: MatrixElement + NumCast + 'static> PdmCommandPlan<T> {
         workspace
             .constraint_scratch
             .copy_from_slice(&workspace.next_current);
-        if let Some(limit) = &self.inter_actuator_stroke_limit {
-            limit
-                .process(
-                    &mut workspace.projection_scratch,
-                    &mut NoWorkspace,
-                    &workspace.constraint_scratch,
-                )
-                .map_err(|_| PdmCommandError::NonFiniteOutput)?;
-            mem::swap(
-                &mut workspace.constraint_scratch,
-                &mut workspace.projection_scratch,
-            );
-        }
-        if let Some(limit) = &self.command_power_limit {
-            limit
-                .process(
-                    &mut workspace.projection_scratch,
-                    &mut NoWorkspace,
-                    &workspace.constraint_scratch,
-                )
-                .map_err(|_| PdmCommandError::NonFiniteOutput)?;
-            mem::swap(
-                &mut workspace.constraint_scratch,
-                &mut workspace.projection_scratch,
-            );
-        }
+        self.apply_stroke_and_power_limits(workspace)?;
         mem::swap(
             &mut workspace.next_current,
             &mut workspace.constraint_scratch,
@@ -517,32 +492,7 @@ impl<T: MatrixElement + NumCast + 'static> PdmCommandPlan<T> {
             }
             workspace.constraint_scratch[index] = demanded;
         }
-        if let Some(limit) = &self.inter_actuator_stroke_limit {
-            limit
-                .process(
-                    &mut workspace.projection_scratch,
-                    &mut NoWorkspace,
-                    &workspace.constraint_scratch,
-                )
-                .map_err(|_| PdmCommandError::NonFiniteOutput)?;
-            mem::swap(
-                &mut workspace.constraint_scratch,
-                &mut workspace.projection_scratch,
-            );
-        }
-        if let Some(limit) = &self.command_power_limit {
-            limit
-                .process(
-                    &mut workspace.projection_scratch,
-                    &mut NoWorkspace,
-                    &workspace.constraint_scratch,
-                )
-                .map_err(|_| PdmCommandError::NonFiniteOutput)?;
-            mem::swap(
-                &mut workspace.constraint_scratch,
-                &mut workspace.projection_scratch,
-            );
-        }
+        self.apply_stroke_and_power_limits(workspace)?;
         for ((feedback, requested), demanded) in workspace
             .projection_scratch
             .iter_mut()
@@ -560,6 +510,41 @@ impl<T: MatrixElement + NumCast + 'static> PdmCommandPlan<T> {
         output
             .constraint_feedback
             .copy_from_slice(&workspace.projection_scratch);
+        Ok(())
+    }
+
+    // Keep both projection passes inline on the device-rate path.
+    #[inline(always)]
+    fn apply_stroke_and_power_limits(
+        &self,
+        workspace: &mut PdmCommandWorkspace<T>,
+    ) -> Result<(), PdmCommandError> {
+        if let Some(limit) = &self.inter_actuator_stroke_limit {
+            limit
+                .process(
+                    &mut workspace.projection_scratch,
+                    &mut NoWorkspace,
+                    &workspace.constraint_scratch,
+                )
+                .map_err(|_| PdmCommandError::NonFiniteOutput)?;
+            mem::swap(
+                &mut workspace.constraint_scratch,
+                &mut workspace.projection_scratch,
+            );
+        }
+        if let Some(limit) = &self.command_power_limit {
+            limit
+                .process(
+                    &mut workspace.projection_scratch,
+                    &mut NoWorkspace,
+                    &workspace.constraint_scratch,
+                )
+                .map_err(|_| PdmCommandError::NonFiniteOutput)?;
+            mem::swap(
+                &mut workspace.constraint_scratch,
+                &mut workspace.projection_scratch,
+            );
+        }
         Ok(())
     }
 }

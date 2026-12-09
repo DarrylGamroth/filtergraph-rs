@@ -64,6 +64,44 @@ fn selected_limits_condition_state_output_and_feedback() {
 }
 
 #[test]
+fn roundoff_distinguishes_committed_current_from_demanded_command() {
+    let plan = PdmCommandPlan::new(Arc::from([-10.0_f32; 2]), Arc::from([10.0; 2]), None)
+        .unwrap()
+        .with_inter_actuator_stroke_limit(
+            InterActuatorStrokeLimitPlan::new(
+                2,
+                Arc::from([InterActuatorStrokeLimit::new(0, 1, 0.85)]),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+        .with_command_power_limit(PdmCommandPowerLimitPlan::new(2, 0.064).unwrap())
+        .unwrap();
+    let mut workspace = plan.workspace(&[0.0; 2]).unwrap();
+    let mut demanded = [0.0; 2];
+    let mut feedback = [0.0; 2];
+
+    plan.process(
+        PdmCommandOutput {
+            demanded: &mut demanded,
+            constraint_feedback: &mut feedback,
+        },
+        &mut workspace,
+        PdmCommandInput {
+            requested: &[-6.4, -5.504],
+        },
+    )
+    .unwrap();
+
+    // The first projection rounds just beyond the power bound. The second
+    // projection changes demand without advancing the committed slew state.
+    let current: [f32; 2] = workspace.current().try_into().unwrap();
+    assert_eq!(current.map(f32::to_bits), [0xbe44_6928, 0xbe28_e9cb]);
+    assert_eq!(demanded.map(f32::to_bits), [0xbe44_6926, 0xbe28_e9ca]);
+    assert_eq!(feedback.map(f32::to_bits), [0xc0c6_a984, 0xc0aa_d977]);
+}
+
+#[test]
 fn stroke_optimization_precedes_range_and_slew() {
     let plan = PdmCommandPlan::new(
         Arc::from([-0.5_f32; 2]),
