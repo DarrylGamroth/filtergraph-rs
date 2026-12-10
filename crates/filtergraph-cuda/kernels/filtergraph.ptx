@@ -6473,528 +6473,6 @@ $L__BB39_8:                             // %bb37
 	trap; exit;
                                         // -- End function
 }
-	// .globl	stage_scc_command_f32   // -- Begin function stage_scc_command_f32
-.visible .entry stage_scc_command_f32(
-	.param .u64 .ptr .align 4 stage_scc_command_f32_param_0,
-	.param .u64 stage_scc_command_f32_param_1,
-	.param .u64 .ptr .align 4 stage_scc_command_f32_param_2,
-	.param .u64 stage_scc_command_f32_param_3,
-	.param .u64 .ptr .align 4 stage_scc_command_f32_param_4,
-	.param .u64 stage_scc_command_f32_param_5,
-	.param .u64 .ptr .align 4 stage_scc_command_f32_param_6,
-	.param .u64 stage_scc_command_f32_param_7,
-	.param .u64 .ptr .align 4 stage_scc_command_f32_param_8,
-	.param .u64 stage_scc_command_f32_param_9,
-	.param .u64 .ptr .align 4 stage_scc_command_f32_param_10,
-	.param .u64 stage_scc_command_f32_param_11,
-	.param .u64 .ptr .align 4 stage_scc_command_f32_param_12,
-	.param .u64 stage_scc_command_f32_param_13,
-	.param .u64 .ptr .align 4 stage_scc_command_f32_param_14,
-	.param .u64 stage_scc_command_f32_param_15,
-	.param .u64 .ptr .align 4 stage_scc_command_f32_param_16,
-	.param .u64 stage_scc_command_f32_param_17,
-	.param .u64 .ptr .align 4 stage_scc_command_f32_param_18,
-	.param .u64 stage_scc_command_f32_param_19,
-	.param .u64 .ptr .align 1 stage_scc_command_f32_param_20,
-	.param .u64 stage_scc_command_f32_param_21,
-	.param .u64 .ptr .align 1 stage_scc_command_f32_param_22,
-	.param .u64 stage_scc_command_f32_param_23,
-	.param .u64 .ptr .align 1 stage_scc_command_f32_param_24,
-	.param .u64 stage_scc_command_f32_param_25,
-	.param .u64 .ptr .align 4 stage_scc_command_f32_param_26,
-	.param .u64 stage_scc_command_f32_param_27
-)
-.reqntid 256, 1, 1                      // @stage_scc_command_f32
-{
-	.reg .pred 	%p<35>;
-	.reg .b32 	%r<45>;
-	.reg .b64 	%rd<85>;
-
-// %bb.0:                               // %entry
-	ld.param.b64 	%rd53, [stage_scc_command_f32_param_26];
-	ld.param.b64 	%rd38, [stage_scc_command_f32_param_0];
-	cvta.to.global.u64 	%rd1, %rd53;
-	ld.param.b64 	%rd39, [stage_scc_command_f32_param_20];
-	cvta.to.global.u64 	%rd2, %rd39;
-	ld.param.b64 	%rd40, [stage_scc_command_f32_param_2];
-	ld.param.b64 	%rd41, [stage_scc_command_f32_param_22];
-	cvta.to.global.u64 	%rd3, %rd41;
-	ld.param.b64 	%rd42, [stage_scc_command_f32_param_24];
-	cvta.to.global.u64 	%rd4, %rd42;
-	ld.param.b64 	%rd43, [stage_scc_command_f32_param_4];
-	ld.param.b64 	%rd44, [stage_scc_command_f32_param_14];
-	cvta.to.global.u64 	%rd5, %rd44;
-	cvta.to.global.u64 	%rd6, %rd38;
-	ld.param.b64 	%rd45, [stage_scc_command_f32_param_6];
-	ld.param.b64 	%rd46, [stage_scc_command_f32_param_18];
-	cvta.to.global.u64 	%rd7, %rd46;
-	ld.param.b64 	%rd47, [stage_scc_command_f32_param_10];
-	cvta.to.global.u64 	%rd8, %rd47;
-	ld.param.b64 	%rd48, [stage_scc_command_f32_param_8];
-	cvta.to.global.u64 	%rd9, %rd48;
-	ld.param.b64 	%rd49, [stage_scc_command_f32_param_16];
-	cvta.to.global.u64 	%rd10, %rd49;
-	ld.param.b64 	%rd50, [stage_scc_command_f32_param_12];
-	cvta.to.global.u64 	%rd11, %rd50;
-	cvta.to.global.u64 	%rd12, %rd40;
-	cvta.to.global.u64 	%rd13, %rd43;
-	cvta.to.global.u64 	%rd14, %rd45;
-	ld.param.b64 	%rd52, [stage_scc_command_f32_param_27];
-	setp.eq.b64 	%p1, %rd52, 0;
-	@%p1 bra 	$L__BB40_36;
-	bra.uni 	$L__BB40_1;
-$L__BB40_1:                             // %bb4
-	// begin inline asm
-	ld.relaxed.gpu.b32 %r7, [%rd53];
-	// end inline asm
-	setp.eq.b32 	%p2, %r7, 1;
-	@%p2 bra 	$L__BB40_34;
-	bra.uni 	$L__BB40_2;
-$L__BB40_2:                             // %bb10
-	ld.param.b64 	%rd35, [stage_scc_command_f32_param_21];
-	mov.u32 	%r8, %ctaid.x;
-	mov.u32 	%r9, %ntid.x;
-	mov.u32 	%r10, %tid.x;
-	mul.wide.u32 	%rd54, %r8, %r9;
-	cvt.u64.u32 	%rd55, %r10;
-	add.s64 	%rd15, %rd54, %rd55;
-	setp.ge.u64 	%p3, %rd15, %rd35;
-	mov.b64 	%rd57, 0;
-	cvta.to.global.u64 	%rd58, %rd57;
-	setp.eq.b64 	%p4, %rd2, %rd58;
-	or.pred 	%p5, %p3, %p4;
-	@%p5 bra 	$L__BB40_34;
-	bra.uni 	$L__BB40_3;
-$L__BB40_3:                             // %bb12
-	ld.param.b64 	%rd36, [stage_scc_command_f32_param_23];
-	setp.ge.u64 	%p6, %rd15, %rd36;
-	cvta.to.global.u64 	%rd59, %rd57;
-	setp.eq.b64 	%p7, %rd3, %rd59;
-	or.pred 	%p8, %p6, %p7;
-	@%p8 bra 	$L__BB40_34;
-	bra.uni 	$L__BB40_4;
-$L__BB40_4:                             // %bb15
-	ld.param.b64 	%rd37, [stage_scc_command_f32_param_25];
-	setp.ge.u64 	%p9, %rd15, %rd37;
-	mov.b64 	%rd60, 0;
-	cvta.to.global.u64 	%rd61, %rd60;
-	setp.eq.b64 	%p10, %rd4, %rd61;
-	or.pred 	%p11, %p9, %p10;
-	@%p11 bra 	$L__BB40_34;
-	bra.uni 	$L__BB40_5;
-$L__BB40_5:                             // %bb18
-	ld.param.b64 	%rd33, [stage_scc_command_f32_param_15];
-	setp.ge.u64 	%p12, %rd15, %rd33;
-	@%p12 bra 	$L__BB40_37;
-	bra.uni 	$L__BB40_6;
-$L__BB40_6:                             // %bb21
-	ld.param.b64 	%rd26, [stage_scc_command_f32_param_1];
-	shl.b64 	%rd56, %rd15, 2;
-	add.s64 	%rd17, %rd3, %rd56;
-	add.s64 	%rd62, %rd5, %rd56;
-	ld.global.nc.b32 	%r1, [%rd62];
-	st.global.b32 	[%rd17], %r1;
-	setp.eq.b64 	%p13, %rd26, 0;
-	@%p13 bra 	$L__BB40_38;
-	bra.uni 	$L__BB40_7;
-$L__BB40_7:                             // %bb23
-	ld.param.b64 	%rd34, [stage_scc_command_f32_param_19];
-	add.s64 	%rd16, %rd2, %rd56;
-	add.s64 	%rd18, %rd4, %rd56;
-	ld.global.nc.b32 	%r2, [%rd6];
-	setp.ne.b32 	%p14, %r2, 0;
-	@%p14 bra 	$L__BB40_10;
-	bra.uni 	$L__BB40_8;
-$L__BB40_8:                             // %bb26
-	st.global.b32 	[%rd16], %r1;
-	setp.ge.u64 	%p34, %rd15, %rd34;
-	@%p34 bra 	$L__BB40_39;
-	bra.uni 	$L__BB40_9;
-$L__BB40_9:                             // %bb28
-	add.s64 	%rd80, %rd7, %rd56;
-	ld.global.nc.b32 	%r42, [%rd80];
-	st.global.b32 	[%rd18], %r42;
-	bra.uni 	$L__BB40_34;
-$L__BB40_10:                            // %bb29
-	ld.param.b64 	%rd31, [stage_scc_command_f32_param_11];
-	ld.param.b64 	%rd30, [stage_scc_command_f32_param_9];
-	ld.param.b64 	%rd51, [stage_scc_command_f32_param_17];
-	setp.eq.b32 	%p15, %r2, 1;
-	selp.b64 	%rd63, %rd31, %rd30, %p15;
-	mul.lo.s64 	%rd20, %rd35, %rd15;
-	max.u64 	%rd64, %rd63, %rd20;
-	sub.s64 	%rd21, %rd64, %rd20;
-	add.s64 	%rd65, %rd35, -1;
-	min.u64 	%rd66, %rd21, %rd65;
-	min.u64 	%rd67, %rd66, %rd51;
-	setp.le.u64 	%p16, %rd33, %rd67;
-	@%p16 bra 	$L__BB40_40;
-	bra.uni 	$L__BB40_11;
-$L__BB40_11:                            // %bb112.lr.ph.split
-	min.u64 	%rd22, %rd67, %rd33;
-	setp.eq.b64 	%p17, %rd51, %rd22;
-	@%p17 bra 	$L__BB40_41;
-	bra.uni 	$L__BB40_12;
-$L__BB40_12:                            // %bb112.lr.ph.split.split
-	setp.eq.b64 	%p18, %rd21, %rd22;
-	@%p18 bra 	$L__BB40_42;
-	bra.uni 	$L__BB40_13;
-$L__BB40_13:                            // %bb112.lr.ph.split.split.split
-	selp.b64 	%rd19, %rd8, %rd9, %p15;
-	shl.b64 	%rd68, %rd20, 2;
-	setp.eq.b64 	%p19, %rd35, 1;
-	mov.b32 	%r44, 0f00000000;
-	mov.b64 	%rd84, 0;
-	@%p19 bra 	$L__BB40_16;
-	bra.uni 	$L__BB40_14;
-$L__BB40_14:                            // %bb112.lr.ph.split.split.split.new
-	and.b64 	%rd24, %rd35, 1;
-	and.b64 	%rd25, %rd35, -2;
-	add.s64 	%rd83, %rd5, 4;
-	add.s64 	%rd69, %rd68, %rd19;
-	add.s64 	%rd82, %rd69, 4;
-	add.s64 	%rd81, %rd10, 4;
-	mov.b64 	%rd84, 0;
-	mov.b32 	%r44, 0f00000000;
-	bra.uni 	$L__BB40_35;
-$L__BB40_15:                            // %bb37.unr-lcssa
-	setp.eq.b64 	%p21, %rd24, 0;
-	@%p21 bra 	$L__BB40_17;
-	bra.uni 	$L__BB40_16;
-$L__BB40_16:                            // %bb112.epil.preheader
-	add.s64 	%rd23, %rd19, %rd68;
-	shl.b64 	%rd70, %rd84, 2;
-	add.s64 	%rd71, %rd5, %rd70;
-	ld.global.nc.b32 	%r20, [%rd71];
-	add.s64 	%rd72, %rd10, %rd70;
-	ld.global.nc.b32 	%r21, [%rd72];
-	sub.rn.f32 	%r22, %r20, %r21;
-	add.s64 	%rd73, %rd23, %rd70;
-	ld.global.nc.b32 	%r23, [%rd73];
-	fma.rn.f32 	%r44, %r23, %r22, %r44;
-$L__BB40_17:                            // %bb37
-	ld.param.b64 	%rd32, [stage_scc_command_f32_param_13];
-	@!%p15 bra 	$L__BB40_19;
-	bra.uni 	$L__BB40_18;
-$L__BB40_18:                            // %bb44
-	setp.lt.u64 	%p23, %rd15, %rd32;
-	@%p23 bra 	$L__BB40_20;
-	bra.uni 	$L__BB40_43;
-$L__BB40_19:                            // %bb46
-	setp.lt.u64 	%p22, %rd15, %rd32;
-	@%p22 bra 	$L__BB40_21;
-	bra.uni 	$L__BB40_44;
-$L__BB40_20:                            // %bb48
-	add.s64 	%rd75, %rd11, %rd56;
-	ld.global.nc.b32 	%r25, [%rd75];
-	sub.rn.f32 	%r43, %r25, %r44;
-	bra.uni 	$L__BB40_22;
-$L__BB40_21:                            // %bb49
-	add.s64 	%rd74, %rd11, %rd56;
-	ld.global.nc.b32 	%r24, [%rd74];
-	add.rn.f32 	%r43, %r44, %r24;
-$L__BB40_22:                            // %bb50
-	ld.param.b64 	%rd27, [stage_scc_command_f32_param_3];
-	setp.eq.b64 	%p24, %rd27, 0;
-	@%p24 bra 	$L__BB40_45;
-	bra.uni 	$L__BB40_23;
-$L__BB40_23:                            // %bb52
-	ld.global.nc.b32 	%r3, [%rd12];
-	setp.eq.b64 	%p25, %rd27, 1;
-	@%p25 bra 	$L__BB40_46;
-	bra.uni 	$L__BB40_24;
-$L__BB40_24:                            // %bb54
-	setp.ge.u64 	%p26, %rd15, %rd34;
-	@%p26 bra 	$L__BB40_47;
-	bra.uni 	$L__BB40_25;
-$L__BB40_25:                            // %bb56
-	ld.global.nc.b32 	%r26, [%rd12+4];
-	add.s64 	%rd76, %rd7, %rd56;
-	ld.global.nc.b32 	%r27, [%rd76];
-	mul.rn.f32 	%r28, %r26, %r27;
-	fma.rn.f32 	%r4, %r3, %r43, %r28;
-	shl.b32 	%r29, %r43, 1;
-	shl.b32 	%r30, %r4, 1;
-	max.u32 	%r31, %r29, %r30;
-	setp.gt.u32 	%p27, %r31, -16777217;
-	@%p27 bra 	$L__BB40_27;
-	bra.uni 	$L__BB40_26;
-$L__BB40_26:                            // %bb61
-	ld.param.b64 	%rd28, [stage_scc_command_f32_param_5];
-	setp.lt.u64 	%p28, %rd15, %rd28;
-	@%p28 bra 	$L__BB40_28;
-	bra.uni 	$L__BB40_48;
-$L__BB40_27:                            // %bb63
-	atom.relaxed.gpu.global.min.u32 	%r41, [%rd1], 2;
-	bra.uni 	$L__BB40_34;
-$L__BB40_28:                            // %bb68
-	ld.param.b64 	%rd29, [stage_scc_command_f32_param_7];
-	add.s64 	%rd77, %rd13, %rd56;
-	ld.global.nc.b32 	%r32, [%rd77];
-	setp.ge.u64 	%p29, %rd15, %rd29;
-	@%p29 bra 	$L__BB40_49;
-	bra.uni 	$L__BB40_29;
-$L__BB40_29:                            // %bb70
-	add.rn.f32 	%r5, %r4, %r32;
-	cvt.u32.u64 	%r33, %rd15;
-	shl.b32 	%r34, %r33, 1;
-	add.s32 	%r6, %r34, 3;
-	shl.b32 	%r35, %r5, 1;
-	setp.gt.u32 	%p30, %r35, -16777217;
-	@%p30 bra 	$L__BB40_31;
-	bra.uni 	$L__BB40_30;
-$L__BB40_30:                            // %bb71
-	shl.b64 	%rd78, %rd15, 3;
-	add.s64 	%rd79, %rd14, %rd78;
-	ld.global.nc.b32 	%r36, [%rd79+4];
-	ld.global.nc.b32 	%r37, [%rd79];
-	setp.geu.f32 	%p31, %r5, %r37;
-	setp.leu.f32 	%p32, %r5, %r36;
-	and.pred 	%p33, %p31, %p32;
-	@%p33 bra 	$L__BB40_32;
-	bra.uni 	$L__BB40_33;
-$L__BB40_31:                            // %bb72
-	atom.relaxed.gpu.global.min.u32 	%r40, [%rd1], %r6;
-	bra.uni 	$L__BB40_34;
-$L__BB40_32:                            // %bb78
-	st.global.b32 	[%rd16], %r5;
-	st.global.b32 	[%rd18], %r4;
-	bra.uni 	$L__BB40_34;
-$L__BB40_33:                            // %bb79
-	add.s32 	%r38, %r6, 1;
-	atom.relaxed.gpu.global.min.u32 	%r39, [%rd1], %r38;
-$L__BB40_34:                            // %bb91
-	ret;
-$L__BB40_35:                            // %bb112
-                                        // =>This Inner Loop Header: Depth=1
-	ld.global.nc.b32 	%r11, [%rd83+-4];
-	ld.global.nc.b32 	%r12, [%rd81+-4];
-	sub.rn.f32 	%r13, %r11, %r12;
-	ld.global.nc.b32 	%r14, [%rd82+-4];
-	fma.rn.f32 	%r15, %r14, %r13, %r44;
-	ld.global.nc.b32 	%r16, [%rd83];
-	ld.global.nc.b32 	%r17, [%rd81];
-	sub.rn.f32 	%r18, %r16, %r17;
-	ld.global.nc.b32 	%r19, [%rd82];
-	fma.rn.f32 	%r44, %r19, %r18, %r15;
-	add.s64 	%rd84, %rd84, 2;
-	add.s64 	%rd83, %rd83, 8;
-	add.s64 	%rd82, %rd82, 8;
-	add.s64 	%rd81, %rd81, 8;
-	setp.eq.b64 	%p20, %rd25, %rd84;
-	@%p20 bra 	$L__BB40_15;
-	bra.uni 	$L__BB40_35;
-$L__BB40_36:                            // %bb116
-	trap; exit;
-$L__BB40_37:                            // %bb117
-	trap; exit;
-$L__BB40_38:                            // %bb118
-	trap; exit;
-$L__BB40_39:                            // %bb120
-	trap; exit;
-$L__BB40_40:                            // %bb121
-	trap; exit;
-$L__BB40_41:                            // %bb122
-	trap; exit;
-$L__BB40_42:                            // %bb123
-	trap; exit;
-$L__BB40_43:                            // %bb124
-	trap; exit;
-$L__BB40_44:                            // %bb125
-	trap; exit;
-$L__BB40_45:                            // %bb126
-	trap; exit;
-$L__BB40_46:                            // %bb127
-	trap; exit;
-$L__BB40_47:                            // %bb128
-	trap; exit;
-$L__BB40_48:                            // %bb129
-	trap; exit;
-$L__BB40_49:                            // %bb130
-	trap; exit;
-                                        // -- End function
-}
-	// .globl	stage_scc_exposure_f32  // -- Begin function stage_scc_exposure_f32
-.visible .entry stage_scc_exposure_f32(
-	.param .u64 .ptr .align 4 stage_scc_exposure_f32_param_0,
-	.param .u64 stage_scc_exposure_f32_param_1,
-	.param .u64 .ptr .align 4 stage_scc_exposure_f32_param_2,
-	.param .u64 stage_scc_exposure_f32_param_3,
-	.param .u64 .ptr .align 4 stage_scc_exposure_f32_param_4,
-	.param .u64 stage_scc_exposure_f32_param_5,
-	.param .u64 .ptr .align 4 stage_scc_exposure_f32_param_6,
-	.param .u64 stage_scc_exposure_f32_param_7,
-	.param .u64 .ptr .align 4 stage_scc_exposure_f32_param_8,
-	.param .u64 stage_scc_exposure_f32_param_9,
-	.param .u64 .ptr .align 1 stage_scc_exposure_f32_param_10,
-	.param .u64 stage_scc_exposure_f32_param_11,
-	.param .u64 .ptr .align 1 stage_scc_exposure_f32_param_12,
-	.param .u64 stage_scc_exposure_f32_param_13,
-	.param .u64 .ptr .align 4 stage_scc_exposure_f32_param_14,
-	.param .u64 stage_scc_exposure_f32_param_15
-)
-.reqntid 256, 1, 1                      // @stage_scc_exposure_f32
-{
-	.reg .pred 	%p<22>;
-	.reg .b32 	%r<22>;
-	.reg .b64 	%rd<42>;
-
-// %bb.0:                               // %entry
-	ld.param.b64 	%rd20, [stage_scc_exposure_f32_param_0];
-	ld.param.b64 	%rd21, [stage_scc_exposure_f32_param_4];
-	cvta.to.global.u64 	%rd1, %rd21;
-	ld.param.b64 	%rd22, [stage_scc_exposure_f32_param_10];
-	cvta.to.global.u64 	%rd2, %rd22;
-	ld.param.b64 	%rd23, [stage_scc_exposure_f32_param_2];
-	cvta.to.global.u64 	%rd3, %rd20;
-	cvta.to.global.u64 	%rd4, %rd23;
-	ld.param.b64 	%rd24, [stage_scc_exposure_f32_param_14];
-	cvta.to.global.u64 	%rd5, %rd24;
-	ld.param.b64 	%rd25, [stage_scc_exposure_f32_param_5];
-	ld.param.b64 	%rd26, [stage_scc_exposure_f32_param_12];
-	cvta.to.global.u64 	%rd6, %rd26;
-	ld.param.b64 	%rd27, [stage_scc_exposure_f32_param_6];
-	cvta.to.global.u64 	%rd7, %rd27;
-	ld.param.b64 	%rd28, [stage_scc_exposure_f32_param_8];
-	cvta.to.global.u64 	%rd8, %rd28;
-	setp.eq.b64 	%p1, %rd25, 0;
-	@%p1 bra 	$L__BB41_20;
-	bra.uni 	$L__BB41_1;
-$L__BB41_1:                             // %bb5
-	ld.param.b64 	%rd19, [stage_scc_exposure_f32_param_15];
-	ld.global.nc.b32 	%r1, [%rd1];
-	setp.eq.b64 	%p2, %rd19, 0;
-	@%p2 bra 	$L__BB41_21;
-	bra.uni 	$L__BB41_2;
-$L__BB41_2:                             // %bb7
-	ld.param.b64 	%rd17, [stage_scc_exposure_f32_param_11];
-	ld.param.b64 	%rd14, [stage_scc_exposure_f32_param_3];
-	ld.param.b64 	%rd13, [stage_scc_exposure_f32_param_1];
-	mov.u32 	%r3, %ctaid.x;
-	mov.u32 	%r4, %ntid.x;
-	mov.u32 	%r5, %tid.x;
-	mul.wide.u32 	%rd29, %r3, %r4;
-	cvt.u64.u32 	%rd30, %r5;
-	add.s64 	%rd9, %rd29, %rd30;
-	setp.ge.u64 	%p3, %rd9, %rd17;
-	shl.b64 	%rd31, %rd9, 2;
-	mov.b64 	%rd32, 0;
-	cvta.to.global.u64 	%rd33, %rd32;
-	setp.eq.b64 	%p4, %rd2, %rd33;
-	or.pred 	%p5, %p3, %p4;
-	@%p5 bra 	$L__BB41_9;
-	bra.uni 	$L__BB41_3;
-$L__BB41_3:                             // %bb9
-	setp.ge.u64 	%p6, %rd9, %rd13;
-	@%p6 bra 	$L__BB41_22;
-	bra.uni 	$L__BB41_4;
-$L__BB41_4:                             // %bb11
-	add.s64 	%rd10, %rd2, %rd31;
-	add.s64 	%rd34, %rd3, %rd31;
-	ld.global.nc.b32 	%r2, [%rd34];
-	st.global.b32 	[%rd10], %r2;
-	shl.b32 	%r6, %r2, 1;
-	setp.gt.u32 	%p7, %r6, -16777217;
-	@%p7 bra 	$L__BB41_8;
-	bra.uni 	$L__BB41_5;
-$L__BB41_5:                             // %bb12
-	setp.eq.b32 	%p8, %r1, 0;
-	@%p8 bra 	$L__BB41_9;
-	bra.uni 	$L__BB41_6;
-$L__BB41_6:                             // %bb13
-	setp.ge.u64 	%p9, %rd9, %rd14;
-	@%p9 bra 	$L__BB41_23;
-	bra.uni 	$L__BB41_7;
-$L__BB41_7:                             // %bb15
-	add.s64 	%rd35, %rd4, %rd31;
-	ld.global.nc.b32 	%r7, [%rd35];
-	setp.eq.b32 	%p10, %r1, 1;
-	sub.rn.f32 	%r8, %r2, %r7;
-	sub.rn.f32 	%r9, %r7, %r2;
-	selp.f32 	%r10, %r8, %r9, %p10;
-	shl.b32 	%r11, %r10, 1;
-	setp.lt.u32 	%p11, %r11, -16777216;
-	@%p11 bra 	$L__BB41_9;
-	bra.uni 	$L__BB41_8;
-$L__BB41_8:                             // %bb18
-	atom.relaxed.gpu.global.min.u32 	%r12, [%rd5], 1;
-$L__BB41_9:                             // %bb25
-	ld.param.b64 	%rd18, [stage_scc_exposure_f32_param_13];
-	setp.ge.u64 	%p12, %rd9, %rd18;
-	cvta.to.global.u64 	%rd36, %rd32;
-	setp.eq.b64 	%p13, %rd6, %rd36;
-	or.pred 	%p14, %p12, %p13;
-	@%p14 bra 	$L__BB41_18;
-	bra.uni 	$L__BB41_10;
-$L__BB41_10:                            // %bb27
-	setp.eq.b32 	%p15, %r1, 0;
-	mov.b32 	%r21, 0f00000000;
-	@%p15 bra 	$L__BB41_15;
-	bra.uni 	$L__BB41_11;
-$L__BB41_11:                            // %bb28
-	ld.param.b64 	%rd15, [stage_scc_exposure_f32_param_7];
-	setp.ge.u64 	%p16, %rd9, %rd15;
-	@%p16 bra 	$L__BB41_24;
-	bra.uni 	$L__BB41_12;
-$L__BB41_12:                            // %bb30
-	add.s64 	%rd37, %rd7, %rd31;
-	ld.global.nc.b32 	%rd12, [%rd37];
-	setp.le.u64 	%p17, %rd13, %rd12;
-	@%p17 bra 	$L__BB41_25;
-	bra.uni 	$L__BB41_13;
-$L__BB41_13:                            // %bb32
-	setp.le.u64 	%p18, %rd14, %rd12;
-	@%p18 bra 	$L__BB41_26;
-	bra.uni 	$L__BB41_14;
-$L__BB41_14:                            // %bb34
-	ld.param.b64 	%rd16, [stage_scc_exposure_f32_param_9];
-	setp.lt.u64 	%p19, %rd9, %rd16;
-	@%p19 bra 	$L__BB41_19;
-	bra.uni 	$L__BB41_27;
-$L__BB41_15:                            // %bb37
-	add.s64 	%rd11, %rd6, %rd31;
-	shl.b32 	%r19, %r21, 1;
-	setp.lt.u32 	%p21, %r19, -16777216;
-	@%p21 bra 	$L__BB41_17;
-	bra.uni 	$L__BB41_16;
-$L__BB41_16:                            // %bb39
-	atom.relaxed.gpu.global.min.u32 	%r20, [%rd5], 1;
-$L__BB41_17:                            // %bb44
-	st.global.b32 	[%rd11], %r21;
-$L__BB41_18:                            // %bb46
-	ret;
-$L__BB41_19:                            // %bb65
-	setp.eq.b32 	%p20, %r1, 1;
-	shl.b64 	%rd38, %rd12, 2;
-	add.s64 	%rd39, %rd3, %rd38;
-	ld.global.nc.b32 	%r13, [%rd39];
-	add.s64 	%rd40, %rd4, %rd38;
-	ld.global.nc.b32 	%r14, [%rd40];
-	sub.rn.f32 	%r15, %r13, %r14;
-	sub.rn.f32 	%r16, %r14, %r13;
-	selp.f32 	%r17, %r15, %r16, %p20;
-	add.s64 	%rd41, %rd8, %rd31;
-	ld.global.nc.b32 	%r18, [%rd41];
-	sub.rn.f32 	%r21, %r17, %r18;
-	bra.uni 	$L__BB41_15;
-$L__BB41_20:                            // %bb70
-	trap; exit;
-$L__BB41_21:                            // %bb71
-	trap; exit;
-$L__BB41_22:                            // %bb72
-	trap; exit;
-$L__BB41_23:                            // %bb73
-	trap; exit;
-$L__BB41_24:                            // %bb74
-	trap; exit;
-$L__BB41_25:                            // %bb75
-	trap; exit;
-$L__BB41_26:                            // %bb76
-	trap; exit;
-$L__BB41_27:                            // %bb77
-	trap; exit;
-                                        // -- End function
-}
 	// .globl	centroid_f32            // -- Begin function centroid_f32
 .visible .entry centroid_f32(
 	.param .u64 .ptr .align 4 centroid_f32_param_0,
@@ -7057,27 +6535,27 @@ $L__BB41_27:                            // %bb77
 	cvta.to.global.u64 	%rd56, %rd55;
 	setp.eq.b64 	%p2, %rd43, %rd56;
 	or.pred 	%p3, %p1, %p2;
-	@%p3 bra 	$L__BB42_27;
-	bra.uni 	$L__BB42_1;
-$L__BB42_1:                             // %bb4
+	@%p3 bra 	$L__BB40_27;
+	bra.uni 	$L__BB40_1;
+$L__BB40_1:                             // %bb4
 	ld.param.b64 	%rd34, [centroid_f32_param_3];
 	setp.ge.u64 	%p4, %rd9, %rd34;
-	@%p4 bra 	$L__BB42_28;
-	bra.uni 	$L__BB42_2;
-$L__BB42_2:                             // %bb7
+	@%p4 bra 	$L__BB40_28;
+	bra.uni 	$L__BB40_2;
+$L__BB40_2:                             // %bb7
 	ld.param.b64 	%rd36, [centroid_f32_param_7];
 	shl.b64 	%rd57, %rd9, 2;
 	add.s64 	%rd58, %rd1, %rd57;
 	ld.global.nc.b32 	%rd22, [%rd58];
 	setp.ge.u64 	%p5, %rd9, %rd36;
-	@%p5 bra 	$L__BB42_29;
-	bra.uni 	$L__BB42_3;
-$L__BB42_3:                             // %bb9
+	@%p5 bra 	$L__BB40_29;
+	bra.uni 	$L__BB40_3;
+$L__BB40_3:                             // %bb9
 	ld.param.b64 	%rd38, [centroid_f32_param_11];
 	setp.ge.u64 	%p6, %rd9, %rd38;
-	@%p6 bra 	$L__BB42_30;
-	bra.uni 	$L__BB42_4;
-$L__BB42_4:                             // %bb11
+	@%p6 bra 	$L__BB40_30;
+	bra.uni 	$L__BB40_4;
+$L__BB40_4:                             // %bb11
 	ld.param.b32 	%r7, [centroid_f32_param_18];
 	shl.b64 	%rd59, %rd9, 4;
 	add.s64 	%rd60, %rd2, %rd59;
@@ -7092,9 +6570,9 @@ $L__BB42_4:                             // %bb11
 	mov.b32 	%r26, %r30;
 	mov.b32 	%r27, %r30;
 	mov.b32 	%r28, %r30;
-	@%p7 bra 	$L__BB42_21;
-	bra.uni 	$L__BB42_5;
-$L__BB42_5:                             // %bb14.i.lr.ph
+	@%p7 bra 	$L__BB40_21;
+	bra.uni 	$L__BB40_5;
+$L__BB40_5:                             // %bb14.i.lr.ph
 	ld.param.b32 	%r9, [centroid_f32_param_20];
 	ld.param.b32 	%r8, [centroid_f32_param_19];
 	ld.param.b64 	%rd37, [centroid_f32_param_9];
@@ -7119,9 +6597,9 @@ $L__BB42_5:                             // %bb14.i.lr.ph
 	mov.b64 	%rd24, %rd20;
 	mov.b32 	%r27, %r28;
 	mov.b32 	%r26, %r28;
-	bra.uni 	$L__BB42_16;
-$L__BB42_6:                             // %bb1.i.loopexit
-                                        //   in Loop: Header=BB42_16 Depth=1
+	bra.uni 	$L__BB40_16;
+$L__BB40_6:                             // %bb1.i.loopexit
+                                        //   in Loop: Header=BB40_16 Depth=1
 	add.s64 	%rd24, %rd24, 1;
 	add.s64 	%rd23, %rd23, %rd15;
 	add.s64 	%rd22, %rd22, %rd14;
@@ -7129,55 +6607,55 @@ $L__BB42_6:                             // %bb1.i.loopexit
 	add.s64 	%rd20, %rd20, %rd12;
 	add.s64 	%rd19, %rd19, %rd17;
 	setp.eq.b64 	%p17, %rd24, %rd13;
-	@%p17 bra 	$L__BB42_21;
-	bra.uni 	$L__BB42_16;
-$L__BB42_7:                             // %bb7.i
-                                        //   in Loop: Header=BB42_18 Depth=2
+	@%p17 bra 	$L__BB40_21;
+	bra.uni 	$L__BB40_16;
+$L__BB40_7:                             // %bb7.i
+                                        //   in Loop: Header=BB40_18 Depth=2
 	ld.global.nc.b32 	%r29, [%rd30];
 	abs.f32 	%r13, %r29;
 	setp.ne.f32 	%p10, %r13, 0f7F800000;
 	setp.ltu.f32 	%p11, %r29, %r3;
 	and.pred 	%p12, %p10, %p11;
-	@%p12 bra 	$L__BB42_15;
-	bra.uni 	$L__BB42_8;
-$L__BB42_8:                             // %bb10.i
-                                        //   in Loop: Header=BB42_18 Depth=2
+	@%p12 bra 	$L__BB40_15;
+	bra.uni 	$L__BB40_8;
+$L__BB40_8:                             // %bb10.i
+                                        //   in Loop: Header=BB40_18 Depth=2
 	setp.ge.u64 	%p13, %rd27, %rd35;
-	@%p13 bra 	$L__BB42_20;
-	bra.uni 	$L__BB42_9;
-$L__BB42_9:                             // %bb11.i
-                                        //   in Loop: Header=BB42_18 Depth=2
+	@%p13 bra 	$L__BB40_20;
+	bra.uni 	$L__BB40_9;
+$L__BB40_9:                             // %bb11.i
+                                        //   in Loop: Header=BB40_18 Depth=2
 	ld.global.nc.b32 	%r5, [%rd28+-4];
 	ld.global.nc.b32 	%r6, [%rd28];
-	@%p14 bra 	$L__BB42_11;
-	bra.uni 	$L__BB42_10;
-$L__BB42_10:                            // %bb1.i51
-                                        //   in Loop: Header=BB42_18 Depth=2
+	@%p14 bra 	$L__BB40_11;
+	bra.uni 	$L__BB40_10;
+$L__BB40_10:                            // %bb1.i51
+                                        //   in Loop: Header=BB40_18 Depth=2
 	mul.rn.f32 	%r15, %r29, %r5;
 	add.rn.f32 	%r28, %r28, %r15;
 	mul.rn.f32 	%r16, %r29, %r6;
 	add.rn.f32 	%r27, %r27, %r16;
-	bra.uni 	$L__BB42_14;
-$L__BB42_11:                            // %bb6.i
-                                        //   in Loop: Header=BB42_18 Depth=2
+	bra.uni 	$L__BB40_14;
+$L__BB40_11:                            // %bb6.i
+                                        //   in Loop: Header=BB40_18 Depth=2
 	add.s64 	%rd18, %rd11, %rd27;
 	setp.ge.u64 	%p15, %rd18, %rd37;
-	@%p15 bra 	$L__BB42_13;
-	bra.uni 	$L__BB42_12;
-$L__BB42_12:                            // %bb8.i
-                                        //   in Loop: Header=BB42_18 Depth=2
+	@%p15 bra 	$L__BB40_13;
+	bra.uni 	$L__BB40_12;
+$L__BB40_12:                            // %bb8.i
+                                        //   in Loop: Header=BB40_18 Depth=2
 	ld.global.nc.b32 	%r14, [%rd26];
 	mul.rn.f32 	%r29, %r14, %r29;
 	fma.rn.f32 	%r28, %r29, %r5, %r28;
 	fma.rn.f32 	%r27, %r29, %r6, %r27;
-	bra.uni 	$L__BB42_14;
-$L__BB42_13:                            // %bb14.i43
+	bra.uni 	$L__BB40_14;
+$L__BB40_13:                            // %bb14.i43
 	trap; exit;
-$L__BB42_14:                            // %filtergraph_kernels__centroid__Moments__accumulate.exit
-                                        //   in Loop: Header=BB42_18 Depth=2
+$L__BB40_14:                            // %filtergraph_kernels__centroid__Moments__accumulate.exit
+                                        //   in Loop: Header=BB40_18 Depth=2
 	add.rn.f32 	%r26, %r26, %r29;
-$L__BB42_15:                            // %bb13.i
-                                        //   in Loop: Header=BB42_18 Depth=2
+$L__BB40_15:                            // %bb13.i
+                                        //   in Loop: Header=BB40_18 Depth=2
 	add.s64 	%rd30, %rd30, 4;
 	add.s64 	%rd29, %rd29, 1;
 	add.s64 	%rd28, %rd28, 8;
@@ -7185,32 +6663,32 @@ $L__BB42_15:                            // %bb13.i
 	add.s64 	%rd26, %rd26, 4;
 	add.s64 	%rd25, %rd25, -1;
 	setp.eq.b64 	%p16, %rd25, 0;
-	@%p16 bra 	$L__BB42_6;
-	bra.uni 	$L__BB42_18;
-$L__BB42_16:                            // %bb14.i
+	@%p16 bra 	$L__BB40_6;
+	bra.uni 	$L__BB40_18;
+$L__BB40_16:                            // %bb14.i
                                         // =>This Loop Header: Depth=1
-                                        //     Child Loop BB42_18 Depth 2
-	@%p8 bra 	$L__BB42_6;
-	bra.uni 	$L__BB42_17;
-$L__BB42_17:                            // %bb16.i.lr.ph
-                                        //   in Loop: Header=BB42_16 Depth=1
+                                        //     Child Loop BB40_18 Depth 2
+	@%p8 bra 	$L__BB40_6;
+	bra.uni 	$L__BB40_17;
+$L__BB40_17:                            // %bb16.i.lr.ph
+                                        //   in Loop: Header=BB40_16 Depth=1
 	mov.b64 	%rd25, %rd12;
 	mov.b64 	%rd26, %rd19;
 	mov.b64 	%rd27, %rd20;
 	mov.b64 	%rd28, %rd21;
 	mov.b64 	%rd29, %rd22;
 	mov.b64 	%rd30, %rd23;
-$L__BB42_18:                            // %bb16.i
-                                        //   Parent Loop BB42_16 Depth=1
+$L__BB40_18:                            // %bb16.i
+                                        //   Parent Loop BB40_16 Depth=1
                                         // =>  This Inner Loop Header: Depth=2
 	setp.lt.u64 	%p9, %rd29, %rd33;
-	@%p9 bra 	$L__BB42_7;
-	bra.uni 	$L__BB42_19;
-$L__BB42_19:                            // %bb19.i
+	@%p9 bra 	$L__BB40_7;
+	bra.uni 	$L__BB40_19;
+$L__BB40_19:                            // %bb19.i
 	trap; exit;
-$L__BB42_20:                            // %bb20.i
+$L__BB40_20:                            // %bb20.i
 	trap; exit;
-$L__BB42_21:                            // %filtergraph_kernels__centroid__measure_region.exit
+$L__BB40_21:                            // %filtergraph_kernels__centroid__measure_region.exit
 	ld.param.b64 	%rd39, [centroid_f32_param_15];
 	shl.b64 	%rd54, %rd9, 3;
 	add.s64 	%rd10, %rd43, %rd54;
@@ -7233,9 +6711,9 @@ $L__BB42_21:                            // %filtergraph_kernels__centroid__measu
 	or.pred 	%p31, %p29, %p30;
 	mov.pred 	%p42, 0;
 	mov.b32 	%r31, %r30;
-	@%p31 bra 	$L__BB42_23;
-	bra.uni 	$L__BB42_22;
-$L__BB42_22:                            // %bb3.i
+	@%p31 bra 	$L__BB40_23;
+	bra.uni 	$L__BB40_22;
+$L__BB40_22:                            // %bb3.i
 	and.b16 	%rs3, %rs1, 255;
 	setp.ne.b16 	%p32, %rs3, 0;
 	div.rn.f32 	%r20, %r28, %r26;
@@ -7250,7 +6728,7 @@ $L__BB42_22:                            // %bb3.i
 	and.pred 	%p35, %p42, %p32;
 	selp.f32 	%r30, %r21, 0f00000000, %p35;
 	selp.f32 	%r31, %r23, 0f00000000, %p35;
-$L__BB42_23:                            // %filtergraph_kernels__centroid__Moments__offset.exit
+$L__BB40_23:                            // %filtergraph_kernels__centroid__Moments__offset.exit
 	ld.param.b64 	%rd40, [centroid_f32_param_17];
 	st.global.b32 	[%rd10], %r30;
 	st.global.b32 	[%rd10+4], %r31;
@@ -7259,29 +6737,29 @@ $L__BB42_23:                            // %filtergraph_kernels__centroid__Momen
 	cvta.to.global.u64 	%rd65, %rd64;
 	setp.eq.b64 	%p37, %rd7, %rd65;
 	or.pred 	%p38, %p36, %p37;
-	@%p38 bra 	$L__BB42_25;
-	bra.uni 	$L__BB42_24;
-$L__BB42_24:                            // %bb14
+	@%p38 bra 	$L__BB40_25;
+	bra.uni 	$L__BB40_24;
+$L__BB40_24:                            // %bb14
 	add.s64 	%rd31, %rd7, %rd57;
 	st.global.b32 	[%rd31], %r26;
-$L__BB42_25:                            // %bb16
+$L__BB40_25:                            // %bb16
 	setp.ge.u64 	%p39, %rd9, %rd40;
 	cvta.to.global.u64 	%rd66, %rd64;
 	setp.eq.b64 	%p40, %rd8, %rd66;
 	or.pred 	%p41, %p39, %p40;
-	@%p41 bra 	$L__BB42_27;
-	bra.uni 	$L__BB42_26;
-$L__BB42_26:                            // %bb18
+	@%p41 bra 	$L__BB40_27;
+	bra.uni 	$L__BB40_26;
+$L__BB40_26:                            // %bb18
 	selp.b16 	%rs2, 1, 0, %p42;
 	add.s64 	%rd32, %rd8, %rd9;
 	st.global.b8 	[%rd32], %rs2;
-$L__BB42_27:                            // %bb21
+$L__BB40_27:                            // %bb21
 	ret;
-$L__BB42_28:                            // %bb41
+$L__BB40_28:                            // %bb41
 	trap; exit;
-$L__BB42_29:                            // %bb42
+$L__BB40_29:                            // %bb42
 	trap; exit;
-$L__BB42_30:                            // %bb43
+$L__BB40_30:                            // %bb43
 	trap; exit;
                                         // -- End function
 }
@@ -7347,35 +6825,35 @@ $L__BB42_30:                            // %bb43
 	cvta.to.global.u64 	%rd55, %rd54;
 	setp.eq.b64 	%p2, %rd42, %rd55;
 	or.pred 	%p3, %p1, %p2;
-	@%p3 bra 	$L__BB43_29;
-	bra.uni 	$L__BB43_1;
-$L__BB43_1:                             // %bb4
+	@%p3 bra 	$L__BB41_29;
+	bra.uni 	$L__BB41_1;
+$L__BB41_1:                             // %bb4
 	ld.param.b64 	%rd33, [shack_hartmann_measurement_block_f32_param_3];
 	setp.ge.u64 	%p4, %rd9, %rd33;
-	@%p4 bra 	$L__BB43_30;
-	bra.uni 	$L__BB43_2;
-$L__BB43_2:                             // %bb7
+	@%p4 bra 	$L__BB41_30;
+	bra.uni 	$L__BB41_2;
+$L__BB41_2:                             // %bb7
 	ld.param.b64 	%rd34, [shack_hartmann_measurement_block_f32_param_5];
 	shl.b64 	%rd56, %rd9, 2;
 	add.s64 	%rd57, %rd1, %rd56;
 	ld.global.nc.b32 	%rd11, [%rd57];
 	setp.le.u64 	%p5, %rd34, %rd11;
-	@%p5 bra 	$L__BB43_31;
-	bra.uni 	$L__BB43_3;
-$L__BB43_3:                             // %bb9
+	@%p5 bra 	$L__BB41_31;
+	bra.uni 	$L__BB41_3;
+$L__BB41_3:                             // %bb9
 	ld.param.b64 	%rd37, [shack_hartmann_measurement_block_f32_param_11];
 	shl.b64 	%rd58, %rd11, 2;
 	add.s64 	%rd59, %rd2, %rd58;
 	ld.global.nc.b32 	%rd23, [%rd59];
 	setp.le.u64 	%p6, %rd37, %rd11;
-	@%p6 bra 	$L__BB43_32;
-	bra.uni 	$L__BB43_4;
-$L__BB43_4:                             // %bb11
+	@%p6 bra 	$L__BB41_32;
+	bra.uni 	$L__BB41_4;
+$L__BB41_4:                             // %bb11
 	ld.param.b64 	%rd39, [shack_hartmann_measurement_block_f32_param_15];
 	setp.le.u64 	%p7, %rd39, %rd11;
-	@%p7 bra 	$L__BB43_33;
-	bra.uni 	$L__BB43_5;
-$L__BB43_5:                             // %bb13
+	@%p7 bra 	$L__BB41_33;
+	bra.uni 	$L__BB41_5;
+$L__BB41_5:                             // %bb13
 	ld.param.b32 	%r7, [shack_hartmann_measurement_block_f32_param_18];
 	shl.b64 	%rd60, %rd11, 4;
 	add.s64 	%rd61, %rd3, %rd60;
@@ -7390,9 +6868,9 @@ $L__BB43_5:                             // %bb13
 	mov.b32 	%r26, %r30;
 	mov.b32 	%r27, %r30;
 	mov.b32 	%r28, %r30;
-	@%p8 bra 	$L__BB43_26;
-	bra.uni 	$L__BB43_6;
-$L__BB43_6:                             // %bb14.i.lr.ph
+	@%p8 bra 	$L__BB41_26;
+	bra.uni 	$L__BB41_6;
+$L__BB41_6:                             // %bb14.i.lr.ph
 	ld.param.b32 	%r9, [shack_hartmann_measurement_block_f32_param_20];
 	ld.param.b32 	%r8, [shack_hartmann_measurement_block_f32_param_19];
 	ld.param.b64 	%rd38, [shack_hartmann_measurement_block_f32_param_13];
@@ -7419,9 +6897,9 @@ $L__BB43_6:                             // %bb14.i.lr.ph
 	mov.b64 	%rd25, %rd21;
 	mov.b32 	%r27, %r28;
 	mov.b32 	%r26, %r28;
-	bra.uni 	$L__BB43_20;
-$L__BB43_7:                             // %bb1.i.loopexit
-                                        //   in Loop: Header=BB43_20 Depth=1
+	bra.uni 	$L__BB41_20;
+$L__BB41_7:                             // %bb1.i.loopexit
+                                        //   in Loop: Header=BB41_20 Depth=1
 	add.s64 	%rd25, %rd25, 1;
 	add.s64 	%rd24, %rd24, %rd16;
 	add.s64 	%rd23, %rd23, %rd15;
@@ -7429,23 +6907,23 @@ $L__BB43_7:                             // %bb1.i.loopexit
 	add.s64 	%rd21, %rd21, %rd13;
 	add.s64 	%rd20, %rd20, %rd18;
 	setp.eq.b64 	%p20, %rd25, %rd14;
-	@%p20 bra 	$L__BB43_26;
-	bra.uni 	$L__BB43_20;
-$L__BB43_8:                             // %bb4.i
-                                        //   in Loop: Header=BB43_22 Depth=2
+	@%p20 bra 	$L__BB41_26;
+	bra.uni 	$L__BB41_20;
+$L__BB41_8:                             // %bb4.i
+                                        //   in Loop: Header=BB41_22 Depth=2
 	setp.ge.u64 	%p11, %rd30, %rd35;
-	@%p11 bra 	$L__BB43_23;
-	bra.uni 	$L__BB43_9;
-$L__BB43_9:                             // %bb5.i
-                                        //   in Loop: Header=BB43_22 Depth=2
+	@%p11 bra 	$L__BB41_23;
+	bra.uni 	$L__BB41_9;
+$L__BB41_9:                             // %bb5.i
+                                        //   in Loop: Header=BB41_22 Depth=2
 	ld.global.nc.b32 	%rd67, [%rd31];
-$L__BB43_10:                            // %bb6.i
-                                        //   in Loop: Header=BB43_22 Depth=2
+$L__BB41_10:                            // %bb6.i
+                                        //   in Loop: Header=BB41_22 Depth=2
 	setp.ge.u64 	%p12, %rd67, %rd32;
-	@%p12 bra 	$L__BB43_24;
-	bra.uni 	$L__BB43_11;
-$L__BB43_11:                            // %bb7.i
-                                        //   in Loop: Header=BB43_22 Depth=2
+	@%p12 bra 	$L__BB41_24;
+	bra.uni 	$L__BB41_11;
+$L__BB41_11:                            // %bb7.i
+                                        //   in Loop: Header=BB41_22 Depth=2
 	shl.b64 	%rd65, %rd67, 2;
 	add.s64 	%rd66, %rd6, %rd65;
 	ld.global.nc.b32 	%r29, [%rd66];
@@ -7453,46 +6931,46 @@ $L__BB43_11:                            // %bb7.i
 	setp.ne.f32 	%p13, %r13, 0f7F800000;
 	setp.ltu.f32 	%p14, %r29, %r3;
 	and.pred 	%p15, %p13, %p14;
-	@%p15 bra 	$L__BB43_19;
-	bra.uni 	$L__BB43_12;
-$L__BB43_12:                            // %bb10.i
-                                        //   in Loop: Header=BB43_22 Depth=2
+	@%p15 bra 	$L__BB41_19;
+	bra.uni 	$L__BB41_12;
+$L__BB41_12:                            // %bb10.i
+                                        //   in Loop: Header=BB41_22 Depth=2
 	setp.ge.u64 	%p16, %rd28, %rd36;
-	@%p16 bra 	$L__BB43_25;
-	bra.uni 	$L__BB43_13;
-$L__BB43_13:                            // %bb11.i
-                                        //   in Loop: Header=BB43_22 Depth=2
+	@%p16 bra 	$L__BB41_25;
+	bra.uni 	$L__BB41_13;
+$L__BB41_13:                            // %bb11.i
+                                        //   in Loop: Header=BB41_22 Depth=2
 	ld.global.nc.b32 	%r5, [%rd29+-4];
 	ld.global.nc.b32 	%r6, [%rd29];
-	@%p17 bra 	$L__BB43_15;
-	bra.uni 	$L__BB43_14;
-$L__BB43_14:                            // %bb1.i30
-                                        //   in Loop: Header=BB43_22 Depth=2
+	@%p17 bra 	$L__BB41_15;
+	bra.uni 	$L__BB41_14;
+$L__BB41_14:                            // %bb1.i30
+                                        //   in Loop: Header=BB41_22 Depth=2
 	mul.rn.f32 	%r15, %r29, %r5;
 	add.rn.f32 	%r28, %r28, %r15;
 	mul.rn.f32 	%r16, %r29, %r6;
 	add.rn.f32 	%r27, %r27, %r16;
-	bra.uni 	$L__BB43_18;
-$L__BB43_15:                            // %bb6.i20
-                                        //   in Loop: Header=BB43_22 Depth=2
+	bra.uni 	$L__BB41_18;
+$L__BB41_15:                            // %bb6.i20
+                                        //   in Loop: Header=BB41_22 Depth=2
 	add.s64 	%rd19, %rd12, %rd28;
 	setp.ge.u64 	%p18, %rd19, %rd38;
-	@%p18 bra 	$L__BB43_17;
-	bra.uni 	$L__BB43_16;
-$L__BB43_16:                            // %bb8.i
-                                        //   in Loop: Header=BB43_22 Depth=2
+	@%p18 bra 	$L__BB41_17;
+	bra.uni 	$L__BB41_16;
+$L__BB41_16:                            // %bb8.i
+                                        //   in Loop: Header=BB41_22 Depth=2
 	ld.global.nc.b32 	%r14, [%rd27];
 	mul.rn.f32 	%r29, %r14, %r29;
 	fma.rn.f32 	%r28, %r29, %r5, %r28;
 	fma.rn.f32 	%r27, %r29, %r6, %r27;
-	bra.uni 	$L__BB43_18;
-$L__BB43_17:                            // %bb14.i22
+	bra.uni 	$L__BB41_18;
+$L__BB41_17:                            // %bb14.i22
 	trap; exit;
-$L__BB43_18:                            // %filtergraph_kernels__centroid__Moments__accumulate.exit
-                                        //   in Loop: Header=BB43_22 Depth=2
+$L__BB41_18:                            // %filtergraph_kernels__centroid__Moments__accumulate.exit
+                                        //   in Loop: Header=BB41_22 Depth=2
 	add.rn.f32 	%r26, %r26, %r29;
-$L__BB43_19:                            // %bb13.i
-                                        //   in Loop: Header=BB43_22 Depth=2
+$L__BB41_19:                            // %bb13.i
+                                        //   in Loop: Header=BB41_22 Depth=2
 	add.s64 	%rd31, %rd31, 4;
 	add.s64 	%rd30, %rd30, 1;
 	add.s64 	%rd29, %rd29, 8;
@@ -7500,34 +6978,34 @@ $L__BB43_19:                            // %bb13.i
 	add.s64 	%rd27, %rd27, 4;
 	add.s64 	%rd26, %rd26, -1;
 	setp.eq.b64 	%p19, %rd26, 0;
-	@%p19 bra 	$L__BB43_7;
-	bra.uni 	$L__BB43_22;
-$L__BB43_20:                            // %bb14.i
+	@%p19 bra 	$L__BB41_7;
+	bra.uni 	$L__BB41_22;
+$L__BB41_20:                            // %bb14.i
                                         // =>This Loop Header: Depth=1
-                                        //     Child Loop BB43_22 Depth 2
-	@%p9 bra 	$L__BB43_7;
-	bra.uni 	$L__BB43_21;
-$L__BB43_21:                            // %bb16.i.lr.ph
-                                        //   in Loop: Header=BB43_20 Depth=1
+                                        //     Child Loop BB41_22 Depth 2
+	@%p9 bra 	$L__BB41_7;
+	bra.uni 	$L__BB41_21;
+$L__BB41_21:                            // %bb16.i.lr.ph
+                                        //   in Loop: Header=BB41_20 Depth=1
 	mov.b64 	%rd26, %rd13;
 	mov.b64 	%rd27, %rd20;
 	mov.b64 	%rd28, %rd21;
 	mov.b64 	%rd29, %rd22;
 	mov.b64 	%rd30, %rd23;
 	mov.b64 	%rd31, %rd24;
-$L__BB43_22:                            // %bb16.i
-                                        //   Parent Loop BB43_20 Depth=1
+$L__BB41_22:                            // %bb16.i
+                                        //   Parent Loop BB41_20 Depth=1
                                         // =>  This Inner Loop Header: Depth=2
 	mov.b64 	%rd67, %rd30;
-	@%p10 bra 	$L__BB43_10;
-	bra.uni 	$L__BB43_8;
-$L__BB43_23:                            // %bb18.i
+	@%p10 bra 	$L__BB41_10;
+	bra.uni 	$L__BB41_8;
+$L__BB41_23:                            // %bb18.i
 	trap; exit;
-$L__BB43_24:                            // %bb19.i
+$L__BB41_24:                            // %bb19.i
 	trap; exit;
-$L__BB43_25:                            // %bb20.i
+$L__BB41_25:                            // %bb20.i
 	trap; exit;
-$L__BB43_26:                            // %filtergraph_kernels__centroid__measure_region.exit
+$L__BB41_26:                            // %filtergraph_kernels__centroid__measure_region.exit
 	shl.b64 	%rd53, %rd9, 3;
 	add.s64 	%rd10, %rd42, %rd53;
 	setp.lt.s32 	%p21, %r26, 0;
@@ -7548,9 +7026,9 @@ $L__BB43_26:                            // %filtergraph_kernels__centroid__measu
 	setp.ltu.f32 	%p33, %r26, %r4;
 	or.pred 	%p34, %p32, %p33;
 	mov.b32 	%r31, %r30;
-	@%p34 bra 	$L__BB43_28;
-	bra.uni 	$L__BB43_27;
-$L__BB43_27:                            // %bb3.i
+	@%p34 bra 	$L__BB41_28;
+	bra.uni 	$L__BB41_27;
+$L__BB41_27:                            // %bb3.i
 	and.b16 	%rs2, %rs1, 255;
 	setp.ne.b16 	%p35, %rs2, 0;
 	div.rn.f32 	%r20, %r28, %r26;
@@ -7565,18 +7043,18 @@ $L__BB43_27:                            // %bb3.i
 	and.pred 	%p39, %p38, %p35;
 	selp.f32 	%r30, %r21, 0f00000000, %p39;
 	selp.f32 	%r31, %r23, 0f00000000, %p39;
-$L__BB43_28:                            // %filtergraph_kernels__centroid__Moments__offset.exit
+$L__BB41_28:                            // %filtergraph_kernels__centroid__Moments__offset.exit
 	st.global.b32 	[%rd10], %r30;
 	st.global.b32 	[%rd10+4], %r31;
-$L__BB43_29:                            // %bb15
+$L__BB41_29:                            // %bb15
 	ret;
-$L__BB43_30:                            // %bb23
+$L__BB41_30:                            // %bb23
 	trap; exit;
-$L__BB43_31:                            // %bb24
+$L__BB41_31:                            // %bb24
 	trap; exit;
-$L__BB43_32:                            // %bb25
+$L__BB41_32:                            // %bb25
 	trap; exit;
-$L__BB43_33:                            // %bb26
+$L__BB41_33:                            // %bb26
 	trap; exit;
                                         // -- End function
 }
@@ -7625,9 +7103,9 @@ $L__BB43_33:                            // %bb26
 	cvta.to.global.u64 	%rd7, %rd25;
 	ld.param.b64 	%rd26, [curvature_paired_channel_f32_param_11];
 	setp.eq.b64 	%p1, %rd26, 0;
-	@%p1 bra 	$L__BB44_25;
-	bra.uni 	$L__BB44_1;
-$L__BB44_1:                             // %bb3
+	@%p1 bra 	$L__BB42_25;
+	bra.uni 	$L__BB42_1;
+$L__BB42_1:                             // %bb3
 	ld.param.b64 	%rd13, [curvature_paired_channel_f32_param_1];
 	mov.u32 	%r12, %ctaid.x;
 	mov.u32 	%r13, %ntid.x;
@@ -7637,33 +7115,33 @@ $L__BB44_1:                             // %bb3
 	add.s64 	%rd8, %rd27, %rd28;
 	setp.lt.u64 	%p2, %rd8, %rd13;
 	shl.b64 	%rd40, %rd8, 2;
-	@%p2 bra 	$L__BB44_3;
-	bra.uni 	$L__BB44_4;
-$L__BB44_2:                             // %bb1.i
+	@%p2 bra 	$L__BB42_3;
+	bra.uni 	$L__BB42_4;
+$L__BB42_2:                             // %bb1.i
 	atom.relaxed.gpu.global.min.u32 	%r49, [%rd1], 1;
-	bra.uni 	$L__BB44_25;
-$L__BB44_3:                             // %bb14.i
+	bra.uni 	$L__BB42_25;
+$L__BB42_3:                             // %bb14.i
 	add.s64 	%rd29, %rd2, %rd40;
 	ld.global.nc.b32 	%r15, [%rd29];
 	shl.b32 	%r16, %r15, 1;
 	setp.gt.u32 	%p3, %r16, -16777217;
-	@%p3 bra 	$L__BB44_2;
-	bra.uni 	$L__BB44_4;
-$L__BB44_4:                             // %bb8
+	@%p3 bra 	$L__BB42_2;
+	bra.uni 	$L__BB42_4;
+$L__BB42_4:                             // %bb8
 	ld.param.b64 	%rd17, [curvature_paired_channel_f32_param_9];
 	setp.ge.u64 	%p4, %rd8, %rd17;
 	mov.b64 	%rd30, 0;
 	cvta.to.global.u64 	%rd31, %rd30;
 	setp.eq.b64 	%p5, %rd3, %rd31;
 	or.pred 	%p6, %p4, %p5;
-	@%p6 bra 	$L__BB44_25;
-	bra.uni 	$L__BB44_5;
-$L__BB44_5:                             // %bb9
+	@%p6 bra 	$L__BB42_25;
+	bra.uni 	$L__BB42_5;
+$L__BB42_5:                             // %bb9
 	ld.param.b32 	%r8, [curvature_paired_channel_f32_param_14];
 	setp.eq.b32 	%p7, %r8, 0;
-	@%p7 bra 	$L__BB44_26;
-	bra.uni 	$L__BB44_6;
-$L__BB44_6:                             // %bb12
+	@%p7 bra 	$L__BB42_26;
+	bra.uni 	$L__BB42_6;
+$L__BB42_6:                             // %bb12
 	ld.param.b32 	%r9, [curvature_paired_channel_f32_param_15];
 	ld.param.b64 	%rd14, [curvature_paired_channel_f32_param_3];
 	cvt.u32.u64 	%r17, %rd8;
@@ -7673,33 +7151,33 @@ $L__BB44_6:                             // %bb12
 	mad.lo.s32 	%r21, %r20, %r9, %r18;
 	cvt.u64.u32 	%rd10, %r21;
 	setp.le.u64 	%p8, %rd14, %rd10;
-	@%p8 bra 	$L__BB44_27;
-	bra.uni 	$L__BB44_7;
-$L__BB44_7:                             // %bb16
+	@%p8 bra 	$L__BB42_27;
+	bra.uni 	$L__BB42_7;
+$L__BB42_7:                             // %bb16
 	add.s64 	%rd9, %rd3, %rd40;
 	add.s64 	%rd32, %rd4, %rd10;
 	ld.global.nc.b8 	%rs1, [%rd32];
 	setp.ne.b16 	%p9, %rs1, 0;
-	@%p9 bra 	$L__BB44_9;
-	bra.uni 	$L__BB44_8;
-$L__BB44_8:                             // %bb17
+	@%p9 bra 	$L__BB42_9;
+	bra.uni 	$L__BB42_8;
+$L__BB42_8:                             // %bb17
 	st.global.b32 	[%rd9], 0;
-	bra.uni 	$L__BB44_25;
-$L__BB44_9:                             // %bb18
+	bra.uni 	$L__BB42_25;
+$L__BB42_9:                             // %bb18
 	ld.param.b64 	%rd18, [curvature_paired_channel_f32_param_13];
 	setp.ge.u64 	%p10, %rd8, %rd18;
-	@%p10 bra 	$L__BB44_28;
-	bra.uni 	$L__BB44_10;
-$L__BB44_10:                            // %bb20
+	@%p10 bra 	$L__BB42_28;
+	bra.uni 	$L__BB42_10;
+$L__BB42_10:                            // %bb20
 	ld.param.b32 	%r10, [curvature_paired_channel_f32_param_16];
 	add.s64 	%rd33, %rd5, %rd40;
 	ld.global.nc.b32 	%r1, [%rd33];
 	add.s32 	%r22, %r1, %r10;
 	cvt.u64.u32 	%rd11, %r22;
 	setp.le.u64 	%p11, %rd13, %rd11;
-	@%p11 bra 	$L__BB44_29;
-	bra.uni 	$L__BB44_11;
-$L__BB44_11:                            // %bb22
+	@%p11 bra 	$L__BB42_29;
+	bra.uni 	$L__BB42_11;
+$L__BB42_11:                            // %bb22
 	ld.param.b32 	%r11, [curvature_paired_channel_f32_param_17];
 	shl.b64 	%rd34, %rd11, 2;
 	add.s64 	%rd35, %rd2, %rd34;
@@ -7707,14 +7185,14 @@ $L__BB44_11:                            // %bb22
 	add.s32 	%r23, %r1, %r11;
 	cvt.u64.u32 	%rd12, %r23;
 	setp.le.u64 	%p12, %rd13, %rd12;
-	@%p12 bra 	$L__BB44_30;
-	bra.uni 	$L__BB44_12;
-$L__BB44_12:                            // %bb24
+	@%p12 bra 	$L__BB42_30;
+	bra.uni 	$L__BB42_12;
+$L__BB42_12:                            // %bb24
 	ld.param.b64 	%rd15, [curvature_paired_channel_f32_param_5];
 	setp.le.u64 	%p13, %rd15, %rd10;
-	@%p13 bra 	$L__BB44_31;
-	bra.uni 	$L__BB44_13;
-$L__BB44_13:                            // %bb26
+	@%p13 bra 	$L__BB42_31;
+	bra.uni 	$L__BB42_13;
+$L__BB42_13:                            // %bb26
 	ld.param.b64 	%rd16, [curvature_paired_channel_f32_param_7];
 	shl.b64 	%rd36, %rd12, 2;
 	add.s64 	%rd37, %rd2, %rd36;
@@ -7723,14 +7201,14 @@ $L__BB44_13:                            // %bb26
 	add.s64 	%rd39, %rd6, %rd38;
 	ld.global.nc.b32 	%r4, [%rd39];
 	setp.eq.b64 	%p14, %rd16, 0;
-	@%p14 bra 	$L__BB44_23;
-	bra.uni 	$L__BB44_14;
-$L__BB44_14:                            // %bb2.i4
+	@%p14 bra 	$L__BB42_23;
+	bra.uni 	$L__BB42_14;
+$L__BB42_14:                            // %bb2.i4
 	ld.global.nc.b32 	%r24, [%rd7];
 	setp.eq.b64 	%p15, %rd16, 1;
-	@%p15 bra 	$L__BB44_24;
-	bra.uni 	$L__BB44_15;
-$L__BB44_15:                            // %bb5.i
+	@%p15 bra 	$L__BB42_24;
+	bra.uni 	$L__BB42_15;
+$L__BB42_15:                            // %bb5.i
 	mul.rn.f32 	%r5, %r24, %r2;
 	ld.global.nc.b32 	%r25, [%rd7+4];
 	mul.rn.f32 	%r26, %r25, %r3;
@@ -7739,29 +7217,29 @@ $L__BB44_15:                            // %bb5.i
 	max.u32 	%r29, %r27, %r28;
 	setp.gt.u32 	%p16, %r29, -16777217;
 	mov.b32 	%r50, 0f7FC00000;
-	@%p16 bra 	$L__BB44_20;
-	bra.uni 	$L__BB44_16;
-$L__BB44_16:                            // %bb2.i9
+	@%p16 bra 	$L__BB42_20;
+	bra.uni 	$L__BB42_16;
+$L__BB42_16:                            // %bb2.i9
 	add.rn.f32 	%r6, %r5, %r26;
 	setp.le.f32 	%p17, %r6, 0f34000000;
 	mov.b32 	%r50, 0f00000000;
-	@%p17 bra 	$L__BB44_20;
-	bra.uni 	$L__BB44_17;
-$L__BB44_17:                            // %bb6.i
+	@%p17 bra 	$L__BB42_20;
+	bra.uni 	$L__BB42_17;
+$L__BB42_17:                            // %bb6.i
 	sub.rn.f32 	%r7, %r5, %r26;
 	shl.b32 	%r30, %r6, 1;
 	shl.b32 	%r31, %r7, 1;
 	max.u32 	%r32, %r30, %r31;
 	setp.gt.u32 	%p18, %r32, -16777217;
-	@%p18 bra 	$L__BB44_19;
-	bra.uni 	$L__BB44_18;
-$L__BB44_18:                            // %bb8.i16
+	@%p18 bra 	$L__BB42_19;
+	bra.uni 	$L__BB42_18;
+$L__BB42_18:                            // %bb8.i16
 	mov.b32 	%r33, 0f34000000;
 	add.rn.f32 	%r34, %r6, %r33;
 	div.rn.f32 	%r35, %r7, %r34;
 	sub.rn.f32 	%r50, %r35, %r4;
-	bra.uni 	$L__BB44_20;
-$L__BB44_19:                            // %bb11.i20
+	bra.uni 	$L__BB42_20;
+$L__BB42_19:                            // %bb11.i20
 	abs.f32 	%r36, %r5;
 	abs.f32 	%r37, %r26;
 	max.f32 	%r38, %r36, %r37;
@@ -7774,34 +7252,34 @@ $L__BB44_19:                            // %bb11.i20
 	sub.rn.f32 	%r45, %r39, %r40;
 	div.rn.f32 	%r46, %r45, %r44;
 	sub.rn.f32 	%r50, %r46, %r4;
-$L__BB44_20:                            // %filtergraph_kernels__curvature__paired_value.exit
+$L__BB42_20:                            // %filtergraph_kernels__curvature__paired_value.exit
 	shl.b32 	%r47, %r50, 1;
 	setp.gt.u32 	%p19, %r47, -16777217;
-	@%p19 bra 	$L__BB44_22;
-	bra.uni 	$L__BB44_21;
-$L__BB44_21:                            // %bb8.i
+	@%p19 bra 	$L__BB42_22;
+	bra.uni 	$L__BB42_21;
+$L__BB42_21:                            // %bb8.i
 	st.global.b32 	[%rd9], %r50;
-	bra.uni 	$L__BB44_25;
-$L__BB44_22:                            // %bb9.i
+	bra.uni 	$L__BB42_25;
+$L__BB42_22:                            // %bb9.i
 	atom.relaxed.gpu.global.min.u32 	%r48, [%rd1], 2;
-	bra.uni 	$L__BB44_25;
-$L__BB44_23:                            // %bb16.i
+	bra.uni 	$L__BB42_25;
+$L__BB42_23:                            // %bb16.i
 	trap; exit;
-$L__BB44_24:                            // %bb17.i
+$L__BB42_24:                            // %bb17.i
 	trap; exit;
-$L__BB44_25:                            // %bb29
+$L__BB42_25:                            // %bb29
 	ret;
-$L__BB44_26:                            // %bb41
+$L__BB42_26:                            // %bb41
 	trap; exit;
-$L__BB44_27:                            // %bb43
+$L__BB42_27:                            // %bb43
 	trap; exit;
-$L__BB44_28:                            // %bb44
+$L__BB42_28:                            // %bb44
 	trap; exit;
-$L__BB44_29:                            // %bb45
+$L__BB42_29:                            // %bb45
 	trap; exit;
-$L__BB44_30:                            // %bb46
+$L__BB42_30:                            // %bb46
 	trap; exit;
-$L__BB44_31:                            // %bb47
+$L__BB42_31:                            // %bb47
 	trap; exit;
                                         // -- End function
 }
@@ -7851,9 +7329,9 @@ $L__BB44_31:                            // %bb47
 	setp.eq.b64 	%p1, %rd24, 0;
 	mov.b64 	%rd25, 0;
 	cvta.to.global.u64 	%rd26, %rd25;
-	@%p1 bra 	$L__BB45_29;
-	bra.uni 	$L__BB45_1;
-$L__BB45_1:                             // %bb3
+	@%p1 bra 	$L__BB43_29;
+	bra.uni 	$L__BB43_1;
+$L__BB43_1:                             // %bb3
 	ld.param.b64 	%rd13, [curvature_paired_image_f32_param_1];
 	mov.u32 	%r21, %ctaid.x;
 	mov.u32 	%r22, %ntid.x;
@@ -7863,33 +7341,33 @@ $L__BB45_1:                             // %bb3
 	add.s64 	%rd8, %rd27, %rd28;
 	setp.lt.u64 	%p2, %rd8, %rd13;
 	shl.b64 	%rd39, %rd8, 2;
-	@%p2 bra 	$L__BB45_3;
-	bra.uni 	$L__BB45_4;
-$L__BB45_2:                             // %bb1.i
+	@%p2 bra 	$L__BB43_3;
+	bra.uni 	$L__BB43_4;
+$L__BB43_2:                             // %bb1.i
 	atom.relaxed.gpu.global.min.u32 	%r60, [%rd1], 1;
-	bra.uni 	$L__BB45_29;
-$L__BB45_3:                             // %bb14.i
+	bra.uni 	$L__BB43_29;
+$L__BB43_3:                             // %bb14.i
 	add.s64 	%rd29, %rd2, %rd39;
 	ld.global.nc.b32 	%r24, [%rd29];
 	shl.b32 	%r25, %r24, 1;
 	setp.gt.u32 	%p3, %r25, -16777217;
-	@%p3 bra 	$L__BB45_2;
-	bra.uni 	$L__BB45_4;
-$L__BB45_4:                             // %bb8
+	@%p3 bra 	$L__BB43_2;
+	bra.uni 	$L__BB43_4;
+$L__BB43_4:                             // %bb8
 	ld.param.b64 	%rd17, [curvature_paired_image_f32_param_9];
 	setp.ge.u64 	%p4, %rd8, %rd17;
 	mov.b64 	%rd30, 0;
 	cvta.to.global.u64 	%rd31, %rd30;
 	setp.eq.b64 	%p5, %rd3, %rd31;
 	or.pred 	%p6, %p4, %p5;
-	@%p6 bra 	$L__BB45_29;
-	bra.uni 	$L__BB45_5;
-$L__BB45_5:                             // %bb9
+	@%p6 bra 	$L__BB43_29;
+	bra.uni 	$L__BB43_5;
+$L__BB43_5:                             // %bb9
 	ld.param.b32 	%r14, [curvature_paired_image_f32_param_12];
 	setp.eq.b32 	%p7, %r14, 0;
-	@%p7 bra 	$L__BB45_31;
-	bra.uni 	$L__BB45_6;
-$L__BB45_6:                             // %bb12
+	@%p7 bra 	$L__BB43_31;
+	bra.uni 	$L__BB43_6;
+$L__BB43_6:                             // %bb12
 	ld.param.b32 	%r15, [curvature_paired_image_f32_param_13];
 	ld.param.b64 	%rd14, [curvature_paired_image_f32_param_3];
 	cvt.u32.u64 	%r26, %rd8;
@@ -7899,23 +7377,23 @@ $L__BB45_6:                             // %bb12
 	mad.lo.s32 	%r28, %r2, %r15, %r1;
 	cvt.u64.u32 	%rd10, %r28;
 	setp.le.u64 	%p8, %rd14, %rd10;
-	@%p8 bra 	$L__BB45_32;
-	bra.uni 	$L__BB45_7;
-$L__BB45_7:                             // %bb16
+	@%p8 bra 	$L__BB43_32;
+	bra.uni 	$L__BB43_7;
+$L__BB43_7:                             // %bb16
 	add.s64 	%rd9, %rd3, %rd39;
 	add.s64 	%rd32, %rd4, %rd10;
 	ld.global.nc.b8 	%rs1, [%rd32];
 	setp.eq.b16 	%p9, %rs1, 0;
-	@%p9 bra 	$L__BB45_10;
-	bra.uni 	$L__BB45_8;
-$L__BB45_8:                             // %bb19.preheader
+	@%p9 bra 	$L__BB43_10;
+	bra.uni 	$L__BB43_8;
+$L__BB43_8:                             // %bb19.preheader
 	ld.param.b32 	%r19, [curvature_paired_image_f32_param_17];
 	setp.eq.b32 	%p10, %r19, 0;
 	mov.b32 	%r66, 0f00000000;
 	mov.b32 	%r65, %r66;
-	@%p10 bra 	$L__BB45_14;
-	bra.uni 	$L__BB45_9;
-$L__BB45_9:                             // %bb24.preheader.lr.ph
+	@%p10 bra 	$L__BB43_14;
+	bra.uni 	$L__BB43_9;
+$L__BB43_9:                             // %bb24.preheader.lr.ph
 	ld.param.b32 	%r20, [curvature_paired_image_f32_param_18];
 	ld.param.b32 	%r18, [curvature_paired_image_f32_param_16];
 	ld.param.b32 	%r17, [curvature_paired_image_f32_param_15];
@@ -7927,48 +7405,48 @@ $L__BB45_9:                             // %bb24.preheader.lr.ph
 	mov.b32 	%r61, 1;
 	setp.eq.b32 	%p11, %r18, 0;
 	mov.b32 	%r66, %r65;
-	bra.uni 	$L__BB45_12;
-$L__BB45_10:                            // %bb17
+	bra.uni 	$L__BB43_12;
+$L__BB43_10:                            // %bb17
 	st.global.b32 	[%rd9], 0;
-	bra.uni 	$L__BB45_29;
-$L__BB45_11:                            // %bb19.loopexit
-                                        //   in Loop: Header=BB45_12 Depth=1
+	bra.uni 	$L__BB43_29;
+$L__BB43_11:                            // %bb19.loopexit
+                                        //   in Loop: Header=BB43_12 Depth=1
 	setp.ge.u32 	%p15, %r5, %r19;
 	setp.lt.u32 	%p16, %r5, %r19;
 	selp.b32 	%r34, 1, 0, %p16;
 	add.s32 	%r61, %r5, %r34;
-	@%p15 bra 	$L__BB45_14;
-	bra.uni 	$L__BB45_12;
-$L__BB45_12:                            // %bb24.preheader
+	@%p15 bra 	$L__BB43_14;
+	bra.uni 	$L__BB43_12;
+$L__BB43_12:                            // %bb24.preheader
                                         // =>This Loop Header: Depth=1
-                                        //     Child Loop BB45_30 Depth 2
+                                        //     Child Loop BB43_30 Depth 2
 	mov.b32 	%r6, %r5;
 	mov.b32 	%r5, %r61;
-	@%p11 bra 	$L__BB45_11;
-	bra.uni 	$L__BB45_13;
-$L__BB45_13:                            // %bb54.lr.ph
-                                        //   in Loop: Header=BB45_12 Depth=1
+	@%p11 bra 	$L__BB43_11;
+	bra.uni 	$L__BB43_13;
+$L__BB43_13:                            // %bb54.lr.ph
+                                        //   in Loop: Header=BB43_12 Depth=1
 	add.s32 	%r7, %r6, %r4;
 	mov.b32 	%r64, 0;
 	mov.b32 	%r63, 1;
-	bra.uni 	$L__BB45_30;
-$L__BB45_14:                            // %bb22
+	bra.uni 	$L__BB43_30;
+$L__BB43_14:                            // %bb22
 	ld.param.b64 	%rd15, [curvature_paired_image_f32_param_5];
 	setp.gt.u64 	%p17, %rd15, %rd10;
-	@%p17 bra 	$L__BB45_17;
-	bra.uni 	$L__BB45_33;
-$L__BB45_15:                            // %bb28
-                                        //   in Loop: Header=BB45_30 Depth=2
+	@%p17 bra 	$L__BB43_17;
+	bra.uni 	$L__BB43_33;
+$L__BB43_15:                            // %bb28
+                                        //   in Loop: Header=BB43_30 Depth=2
 	shl.b64 	%rd33, %rd12, 2;
 	add.s64 	%rd34, %rd2, %rd33;
 	ld.global.nc.b32 	%r31, [%rd34];
 	add.s32 	%r32, %r13, %r17;
 	cvt.u64.u32 	%rd11, %r32;
 	setp.le.u64 	%p13, %rd13, %rd11;
-	@%p13 bra 	$L__BB45_35;
-	bra.uni 	$L__BB45_16;
-$L__BB45_16:                            // %bb31
-                                        //   in Loop: Header=BB45_30 Depth=2
+	@%p13 bra 	$L__BB43_35;
+	bra.uni 	$L__BB43_16;
+$L__BB43_16:                            // %bb31
+                                        //   in Loop: Header=BB43_30 Depth=2
 	add.rn.f32 	%r66, %r66, %r31;
 	shl.b64 	%rd35, %rd11, 2;
 	add.s64 	%rd36, %rd2, %rd35;
@@ -7977,22 +7455,22 @@ $L__BB45_16:                            // %bb31
 	add.s32 	%r63, %r12, 1;
 	setp.lt.u32 	%p14, %r12, %r18;
 	mov.b32 	%r64, %r12;
-	@%p14 bra 	$L__BB45_30;
-	bra.uni 	$L__BB45_11;
-$L__BB45_17:                            // %bb33
+	@%p14 bra 	$L__BB43_30;
+	bra.uni 	$L__BB43_11;
+$L__BB43_17:                            // %bb33
 	ld.param.b64 	%rd16, [curvature_paired_image_f32_param_7];
 	shl.b64 	%rd37, %rd10, 2;
 	add.s64 	%rd38, %rd5, %rd37;
 	ld.global.nc.b32 	%r8, [%rd38];
 	setp.eq.b64 	%p18, %rd16, 0;
-	@%p18 bra 	$L__BB45_27;
-	bra.uni 	$L__BB45_18;
-$L__BB45_18:                            // %bb2.i5
+	@%p18 bra 	$L__BB43_27;
+	bra.uni 	$L__BB43_18;
+$L__BB43_18:                            // %bb2.i5
 	ld.global.nc.b32 	%r35, [%rd6];
 	setp.eq.b64 	%p19, %rd16, 1;
-	@%p19 bra 	$L__BB45_28;
-	bra.uni 	$L__BB45_19;
-$L__BB45_19:                            // %bb5.i
+	@%p19 bra 	$L__BB43_28;
+	bra.uni 	$L__BB43_19;
+$L__BB43_19:                            // %bb5.i
 	mul.rn.f32 	%r9, %r35, %r66;
 	ld.global.nc.b32 	%r36, [%rd6+4];
 	mul.rn.f32 	%r37, %r36, %r65;
@@ -8001,29 +7479,29 @@ $L__BB45_19:                            // %bb5.i
 	max.u32 	%r40, %r38, %r39;
 	setp.gt.u32 	%p20, %r40, -16777217;
 	mov.b32 	%r62, 0f7FC00000;
-	@%p20 bra 	$L__BB45_24;
-	bra.uni 	$L__BB45_20;
-$L__BB45_20:                            // %bb2.i10
+	@%p20 bra 	$L__BB43_24;
+	bra.uni 	$L__BB43_20;
+$L__BB43_20:                            // %bb2.i10
 	add.rn.f32 	%r10, %r9, %r37;
 	setp.le.f32 	%p21, %r10, 0f34000000;
 	mov.b32 	%r62, 0f00000000;
-	@%p21 bra 	$L__BB45_24;
-	bra.uni 	$L__BB45_21;
-$L__BB45_21:                            // %bb6.i
+	@%p21 bra 	$L__BB43_24;
+	bra.uni 	$L__BB43_21;
+$L__BB43_21:                            // %bb6.i
 	sub.rn.f32 	%r11, %r9, %r37;
 	shl.b32 	%r41, %r10, 1;
 	shl.b32 	%r42, %r11, 1;
 	max.u32 	%r43, %r41, %r42;
 	setp.gt.u32 	%p22, %r43, -16777217;
-	@%p22 bra 	$L__BB45_23;
-	bra.uni 	$L__BB45_22;
-$L__BB45_22:                            // %bb8.i17
+	@%p22 bra 	$L__BB43_23;
+	bra.uni 	$L__BB43_22;
+$L__BB43_22:                            // %bb8.i17
 	mov.b32 	%r44, 0f34000000;
 	add.rn.f32 	%r45, %r10, %r44;
 	div.rn.f32 	%r46, %r11, %r45;
 	sub.rn.f32 	%r62, %r46, %r8;
-	bra.uni 	$L__BB45_24;
-$L__BB45_23:                            // %bb11.i21
+	bra.uni 	$L__BB43_24;
+$L__BB43_23:                            // %bb11.i21
 	abs.f32 	%r47, %r9;
 	abs.f32 	%r48, %r37;
 	max.f32 	%r49, %r47, %r48;
@@ -8036,26 +7514,26 @@ $L__BB45_23:                            // %bb11.i21
 	sub.rn.f32 	%r56, %r50, %r51;
 	div.rn.f32 	%r57, %r56, %r55;
 	sub.rn.f32 	%r62, %r57, %r8;
-$L__BB45_24:                            // %filtergraph_kernels__curvature__paired_value.exit
+$L__BB43_24:                            // %filtergraph_kernels__curvature__paired_value.exit
 	shl.b32 	%r58, %r62, 1;
 	setp.gt.u32 	%p23, %r58, -16777217;
-	@%p23 bra 	$L__BB45_26;
-	bra.uni 	$L__BB45_25;
-$L__BB45_25:                            // %bb8.i
+	@%p23 bra 	$L__BB43_26;
+	bra.uni 	$L__BB43_25;
+$L__BB43_25:                            // %bb8.i
 	st.global.b32 	[%rd9], %r62;
-	bra.uni 	$L__BB45_29;
-$L__BB45_26:                            // %bb9.i
+	bra.uni 	$L__BB43_29;
+$L__BB43_26:                            // %bb9.i
 	selp.b64 	%rd7, %rd26, %rd1, %p1;
 	atom.relaxed.gpu.global.min.u32 	%r59, [%rd7], 2;
-	bra.uni 	$L__BB45_29;
-$L__BB45_27:                            // %bb16.i
+	bra.uni 	$L__BB43_29;
+$L__BB43_27:                            // %bb16.i
 	trap; exit;
-$L__BB45_28:                            // %bb17.i
+$L__BB43_28:                            // %bb17.i
 	trap; exit;
-$L__BB45_29:                            // %bb36
+$L__BB43_29:                            // %bb36
 	ret;
-$L__BB45_30:                            // %bb54
-                                        //   Parent Loop BB45_12 Depth=1
+$L__BB43_30:                            // %bb54
+                                        //   Parent Loop BB43_12 Depth=1
                                         // =>  This Inner Loop Header: Depth=2
 	mov.b32 	%r12, %r63;
 	add.s32 	%r29, %r64, %r3;
@@ -8063,17 +7541,516 @@ $L__BB45_30:                            // %bb54
 	add.s32 	%r30, %r13, %r16;
 	cvt.u64.u32 	%rd12, %r30;
 	setp.gt.u64 	%p12, %rd13, %rd12;
-	@%p12 bra 	$L__BB45_15;
-	bra.uni 	$L__BB45_34;
-$L__BB45_31:                            // %bb55
+	@%p12 bra 	$L__BB43_15;
+	bra.uni 	$L__BB43_34;
+$L__BB43_31:                            // %bb55
 	trap; exit;
-$L__BB45_32:                            // %bb57
+$L__BB43_32:                            // %bb57
 	trap; exit;
-$L__BB45_33:                            // %bb58
+$L__BB43_33:                            // %bb58
 	trap; exit;
-$L__BB45_34:                            // %bb59
+$L__BB43_34:                            // %bb59
 	trap; exit;
-$L__BB45_35:                            // %bb60
+$L__BB43_35:                            // %bb60
+	trap; exit;
+                                        // -- End function
+}
+	// .globl	stage_scc_command_f32   // -- Begin function stage_scc_command_f32
+.visible .entry stage_scc_command_f32(
+	.param .u64 .ptr .align 4 stage_scc_command_f32_param_0,
+	.param .u64 stage_scc_command_f32_param_1,
+	.param .u64 .ptr .align 4 stage_scc_command_f32_param_2,
+	.param .u64 stage_scc_command_f32_param_3,
+	.param .u64 .ptr .align 4 stage_scc_command_f32_param_4,
+	.param .u64 stage_scc_command_f32_param_5,
+	.param .u64 .ptr .align 4 stage_scc_command_f32_param_6,
+	.param .u64 stage_scc_command_f32_param_7,
+	.param .u64 .ptr .align 4 stage_scc_command_f32_param_8,
+	.param .u64 stage_scc_command_f32_param_9,
+	.param .u64 .ptr .align 4 stage_scc_command_f32_param_10,
+	.param .u64 stage_scc_command_f32_param_11,
+	.param .u64 .ptr .align 4 stage_scc_command_f32_param_12,
+	.param .u64 stage_scc_command_f32_param_13,
+	.param .u64 .ptr .align 4 stage_scc_command_f32_param_14,
+	.param .u64 stage_scc_command_f32_param_15,
+	.param .u64 .ptr .align 4 stage_scc_command_f32_param_16,
+	.param .u64 stage_scc_command_f32_param_17,
+	.param .u64 .ptr .align 1 stage_scc_command_f32_param_18,
+	.param .u64 stage_scc_command_f32_param_19,
+	.param .u64 .ptr .align 1 stage_scc_command_f32_param_20,
+	.param .u64 stage_scc_command_f32_param_21,
+	.param .u64 .ptr .align 1 stage_scc_command_f32_param_22,
+	.param .u64 stage_scc_command_f32_param_23,
+	.param .u64 .ptr .align 4 stage_scc_command_f32_param_24,
+	.param .u64 stage_scc_command_f32_param_25,
+	.param .u32 stage_scc_command_f32_param_26
+)
+.reqntid 256, 1, 1                      // @stage_scc_command_f32
+{
+	.reg .pred 	%p<34>;
+	.reg .b32 	%r<45>;
+	.reg .b64 	%rd<82>;
+
+// %bb.0:                               // %entry
+	ld.param.b64 	%rd50, [stage_scc_command_f32_param_24];
+	ld.param.b64 	%rd36, [stage_scc_command_f32_param_0];
+	cvta.to.global.u64 	%rd1, %rd50;
+	ld.param.b64 	%rd37, [stage_scc_command_f32_param_18];
+	cvta.to.global.u64 	%rd2, %rd37;
+	ld.param.b64 	%rd38, [stage_scc_command_f32_param_2];
+	ld.param.b64 	%rd39, [stage_scc_command_f32_param_20];
+	cvta.to.global.u64 	%rd3, %rd39;
+	ld.param.b64 	%rd40, [stage_scc_command_f32_param_22];
+	cvta.to.global.u64 	%rd4, %rd40;
+	ld.param.b64 	%rd41, [stage_scc_command_f32_param_4];
+	ld.param.b64 	%rd42, [stage_scc_command_f32_param_12];
+	cvta.to.global.u64 	%rd5, %rd42;
+	ld.param.b64 	%rd43, [stage_scc_command_f32_param_16];
+	cvta.to.global.u64 	%rd6, %rd43;
+	ld.param.b64 	%rd44, [stage_scc_command_f32_param_6];
+	ld.param.b64 	%rd45, [stage_scc_command_f32_param_8];
+	cvta.to.global.u64 	%rd7, %rd45;
+	cvta.to.global.u64 	%rd8, %rd44;
+	ld.param.b64 	%rd46, [stage_scc_command_f32_param_14];
+	cvta.to.global.u64 	%rd9, %rd46;
+	ld.param.b64 	%rd47, [stage_scc_command_f32_param_10];
+	cvta.to.global.u64 	%rd10, %rd47;
+	cvta.to.global.u64 	%rd11, %rd36;
+	cvta.to.global.u64 	%rd12, %rd38;
+	cvta.to.global.u64 	%rd13, %rd41;
+	ld.param.b64 	%rd49, [stage_scc_command_f32_param_25];
+	setp.eq.b64 	%p1, %rd49, 0;
+	@%p1 bra 	$L__BB44_35;
+	bra.uni 	$L__BB44_1;
+$L__BB44_1:                             // %bb4
+	// begin inline asm
+	ld.relaxed.gpu.b32 %r7, [%rd50];
+	// end inline asm
+	setp.eq.b32 	%p2, %r7, 1;
+	@%p2 bra 	$L__BB44_33;
+	bra.uni 	$L__BB44_2;
+$L__BB44_2:                             // %bb10
+	ld.param.b64 	%rd33, [stage_scc_command_f32_param_19];
+	mov.u32 	%r8, %ctaid.x;
+	mov.u32 	%r9, %ntid.x;
+	mov.u32 	%r10, %tid.x;
+	mul.wide.u32 	%rd51, %r8, %r9;
+	cvt.u64.u32 	%rd52, %r10;
+	add.s64 	%rd14, %rd51, %rd52;
+	setp.ge.u64 	%p3, %rd14, %rd33;
+	mov.b64 	%rd54, 0;
+	cvta.to.global.u64 	%rd55, %rd54;
+	setp.eq.b64 	%p4, %rd2, %rd55;
+	or.pred 	%p5, %p3, %p4;
+	@%p5 bra 	$L__BB44_33;
+	bra.uni 	$L__BB44_3;
+$L__BB44_3:                             // %bb12
+	ld.param.b64 	%rd34, [stage_scc_command_f32_param_21];
+	setp.ge.u64 	%p6, %rd14, %rd34;
+	cvta.to.global.u64 	%rd56, %rd54;
+	setp.eq.b64 	%p7, %rd3, %rd56;
+	or.pred 	%p8, %p6, %p7;
+	@%p8 bra 	$L__BB44_33;
+	bra.uni 	$L__BB44_4;
+$L__BB44_4:                             // %bb15
+	ld.param.b64 	%rd35, [stage_scc_command_f32_param_23];
+	setp.ge.u64 	%p9, %rd14, %rd35;
+	mov.b64 	%rd57, 0;
+	cvta.to.global.u64 	%rd58, %rd57;
+	setp.eq.b64 	%p10, %rd4, %rd58;
+	or.pred 	%p11, %p9, %p10;
+	@%p11 bra 	$L__BB44_33;
+	bra.uni 	$L__BB44_5;
+$L__BB44_5:                             // %bb18
+	ld.param.b64 	%rd31, [stage_scc_command_f32_param_13];
+	setp.ge.u64 	%p12, %rd14, %rd31;
+	@%p12 bra 	$L__BB44_36;
+	bra.uni 	$L__BB44_6;
+$L__BB44_6:                             // %bb21
+	ld.param.b32 	%r6, [stage_scc_command_f32_param_26];
+	ld.param.b64 	%rd32, [stage_scc_command_f32_param_17];
+	shl.b64 	%rd53, %rd14, 2;
+	add.s64 	%rd15, %rd2, %rd53;
+	add.s64 	%rd16, %rd3, %rd53;
+	add.s64 	%rd17, %rd4, %rd53;
+	add.s64 	%rd59, %rd5, %rd53;
+	ld.global.nc.b32 	%r1, [%rd59];
+	st.global.b32 	[%rd16], %r1;
+	setp.ne.b32 	%p13, %r6, 0;
+	@%p13 bra 	$L__BB44_9;
+	bra.uni 	$L__BB44_7;
+$L__BB44_7:                             // %bb24
+	st.global.b32 	[%rd15], %r1;
+	setp.ge.u64 	%p33, %rd14, %rd32;
+	@%p33 bra 	$L__BB44_37;
+	bra.uni 	$L__BB44_8;
+$L__BB44_8:                             // %bb26
+	add.s64 	%rd77, %rd6, %rd53;
+	ld.global.nc.b32 	%r42, [%rd77];
+	st.global.b32 	[%rd17], %r42;
+	bra.uni 	$L__BB44_33;
+$L__BB44_9:                             // %bb27
+	ld.param.b64 	%rd29, [stage_scc_command_f32_param_9];
+	ld.param.b64 	%rd28, [stage_scc_command_f32_param_7];
+	ld.param.b64 	%rd48, [stage_scc_command_f32_param_15];
+	setp.eq.b32 	%p14, %r6, 1;
+	selp.b64 	%rd60, %rd29, %rd28, %p14;
+	mul.lo.s64 	%rd19, %rd33, %rd14;
+	max.u64 	%rd61, %rd60, %rd19;
+	sub.s64 	%rd20, %rd61, %rd19;
+	add.s64 	%rd62, %rd33, -1;
+	min.u64 	%rd63, %rd20, %rd62;
+	min.u64 	%rd64, %rd63, %rd48;
+	setp.le.u64 	%p15, %rd31, %rd64;
+	@%p15 bra 	$L__BB44_38;
+	bra.uni 	$L__BB44_10;
+$L__BB44_10:                            // %bb110.lr.ph.split
+	min.u64 	%rd21, %rd64, %rd31;
+	setp.eq.b64 	%p16, %rd48, %rd21;
+	@%p16 bra 	$L__BB44_39;
+	bra.uni 	$L__BB44_11;
+$L__BB44_11:                            // %bb110.lr.ph.split.split
+	setp.eq.b64 	%p17, %rd20, %rd21;
+	@%p17 bra 	$L__BB44_40;
+	bra.uni 	$L__BB44_12;
+$L__BB44_12:                            // %bb110.lr.ph.split.split.split
+	selp.b64 	%rd18, %rd7, %rd8, %p14;
+	shl.b64 	%rd65, %rd19, 2;
+	setp.eq.b64 	%p18, %rd33, 1;
+	mov.b32 	%r44, 0f00000000;
+	mov.b64 	%rd81, 0;
+	@%p18 bra 	$L__BB44_15;
+	bra.uni 	$L__BB44_13;
+$L__BB44_13:                            // %bb110.lr.ph.split.split.split.new
+	and.b64 	%rd23, %rd33, 1;
+	and.b64 	%rd24, %rd33, -2;
+	add.s64 	%rd80, %rd5, 4;
+	add.s64 	%rd66, %rd65, %rd18;
+	add.s64 	%rd79, %rd66, 4;
+	add.s64 	%rd78, %rd9, 4;
+	mov.b64 	%rd81, 0;
+	mov.b32 	%r44, 0f00000000;
+	bra.uni 	$L__BB44_34;
+$L__BB44_14:                            // %bb35.unr-lcssa
+	setp.eq.b64 	%p20, %rd23, 0;
+	@%p20 bra 	$L__BB44_16;
+	bra.uni 	$L__BB44_15;
+$L__BB44_15:                            // %bb110.epil.preheader
+	add.s64 	%rd22, %rd18, %rd65;
+	shl.b64 	%rd67, %rd81, 2;
+	add.s64 	%rd68, %rd5, %rd67;
+	ld.global.nc.b32 	%r20, [%rd68];
+	add.s64 	%rd69, %rd9, %rd67;
+	ld.global.nc.b32 	%r21, [%rd69];
+	sub.rn.f32 	%r22, %r20, %r21;
+	add.s64 	%rd70, %rd22, %rd67;
+	ld.global.nc.b32 	%r23, [%rd70];
+	fma.rn.f32 	%r44, %r23, %r22, %r44;
+$L__BB44_16:                            // %bb35
+	ld.param.b64 	%rd30, [stage_scc_command_f32_param_11];
+	@!%p14 bra 	$L__BB44_18;
+	bra.uni 	$L__BB44_17;
+$L__BB44_17:                            // %bb42
+	setp.lt.u64 	%p22, %rd14, %rd30;
+	@%p22 bra 	$L__BB44_19;
+	bra.uni 	$L__BB44_41;
+$L__BB44_18:                            // %bb44
+	setp.lt.u64 	%p21, %rd14, %rd30;
+	@%p21 bra 	$L__BB44_20;
+	bra.uni 	$L__BB44_42;
+$L__BB44_19:                            // %bb46
+	add.s64 	%rd72, %rd10, %rd53;
+	ld.global.nc.b32 	%r25, [%rd72];
+	sub.rn.f32 	%r43, %r25, %r44;
+	bra.uni 	$L__BB44_21;
+$L__BB44_20:                            // %bb47
+	add.s64 	%rd71, %rd10, %rd53;
+	ld.global.nc.b32 	%r24, [%rd71];
+	add.rn.f32 	%r43, %r44, %r24;
+$L__BB44_21:                            // %bb48
+	ld.param.b64 	%rd25, [stage_scc_command_f32_param_1];
+	setp.eq.b64 	%p23, %rd25, 0;
+	@%p23 bra 	$L__BB44_43;
+	bra.uni 	$L__BB44_22;
+$L__BB44_22:                            // %bb50
+	ld.global.nc.b32 	%r2, [%rd11];
+	setp.eq.b64 	%p24, %rd25, 1;
+	@%p24 bra 	$L__BB44_44;
+	bra.uni 	$L__BB44_23;
+$L__BB44_23:                            // %bb52
+	setp.ge.u64 	%p25, %rd14, %rd32;
+	@%p25 bra 	$L__BB44_45;
+	bra.uni 	$L__BB44_24;
+$L__BB44_24:                            // %bb54
+	ld.global.nc.b32 	%r26, [%rd11+4];
+	add.s64 	%rd73, %rd6, %rd53;
+	ld.global.nc.b32 	%r27, [%rd73];
+	mul.rn.f32 	%r28, %r26, %r27;
+	fma.rn.f32 	%r3, %r2, %r43, %r28;
+	shl.b32 	%r29, %r43, 1;
+	shl.b32 	%r30, %r3, 1;
+	max.u32 	%r31, %r29, %r30;
+	setp.gt.u32 	%p26, %r31, -16777217;
+	@%p26 bra 	$L__BB44_26;
+	bra.uni 	$L__BB44_25;
+$L__BB44_25:                            // %bb59
+	ld.param.b64 	%rd26, [stage_scc_command_f32_param_3];
+	setp.lt.u64 	%p27, %rd14, %rd26;
+	@%p27 bra 	$L__BB44_27;
+	bra.uni 	$L__BB44_46;
+$L__BB44_26:                            // %bb61
+	atom.relaxed.gpu.global.min.u32 	%r41, [%rd1], 2;
+	bra.uni 	$L__BB44_33;
+$L__BB44_27:                            // %bb66
+	ld.param.b64 	%rd27, [stage_scc_command_f32_param_5];
+	add.s64 	%rd74, %rd12, %rd53;
+	ld.global.nc.b32 	%r32, [%rd74];
+	setp.ge.u64 	%p28, %rd14, %rd27;
+	@%p28 bra 	$L__BB44_47;
+	bra.uni 	$L__BB44_28;
+$L__BB44_28:                            // %bb68
+	add.rn.f32 	%r4, %r3, %r32;
+	cvt.u32.u64 	%r33, %rd14;
+	shl.b32 	%r34, %r33, 1;
+	add.s32 	%r5, %r34, 3;
+	shl.b32 	%r35, %r4, 1;
+	setp.gt.u32 	%p29, %r35, -16777217;
+	@%p29 bra 	$L__BB44_30;
+	bra.uni 	$L__BB44_29;
+$L__BB44_29:                            // %bb69
+	shl.b64 	%rd75, %rd14, 3;
+	add.s64 	%rd76, %rd13, %rd75;
+	ld.global.nc.b32 	%r36, [%rd76+4];
+	ld.global.nc.b32 	%r37, [%rd76];
+	setp.geu.f32 	%p30, %r4, %r37;
+	setp.leu.f32 	%p31, %r4, %r36;
+	and.pred 	%p32, %p30, %p31;
+	@%p32 bra 	$L__BB44_31;
+	bra.uni 	$L__BB44_32;
+$L__BB44_30:                            // %bb70
+	atom.relaxed.gpu.global.min.u32 	%r40, [%rd1], %r5;
+	bra.uni 	$L__BB44_33;
+$L__BB44_31:                            // %bb76
+	st.global.b32 	[%rd15], %r4;
+	st.global.b32 	[%rd17], %r3;
+	bra.uni 	$L__BB44_33;
+$L__BB44_32:                            // %bb77
+	add.s32 	%r38, %r5, 1;
+	atom.relaxed.gpu.global.min.u32 	%r39, [%rd1], %r38;
+$L__BB44_33:                            // %bb89
+	ret;
+$L__BB44_34:                            // %bb110
+                                        // =>This Inner Loop Header: Depth=1
+	ld.global.nc.b32 	%r11, [%rd80+-4];
+	ld.global.nc.b32 	%r12, [%rd78+-4];
+	sub.rn.f32 	%r13, %r11, %r12;
+	ld.global.nc.b32 	%r14, [%rd79+-4];
+	fma.rn.f32 	%r15, %r14, %r13, %r44;
+	ld.global.nc.b32 	%r16, [%rd80];
+	ld.global.nc.b32 	%r17, [%rd78];
+	sub.rn.f32 	%r18, %r16, %r17;
+	ld.global.nc.b32 	%r19, [%rd79];
+	fma.rn.f32 	%r44, %r19, %r18, %r15;
+	add.s64 	%rd81, %rd81, 2;
+	add.s64 	%rd80, %rd80, 8;
+	add.s64 	%rd79, %rd79, 8;
+	add.s64 	%rd78, %rd78, 8;
+	setp.eq.b64 	%p19, %rd24, %rd81;
+	@%p19 bra 	$L__BB44_14;
+	bra.uni 	$L__BB44_34;
+$L__BB44_35:                            // %bb114
+	trap; exit;
+$L__BB44_36:                            // %bb115
+	trap; exit;
+$L__BB44_37:                            // %bb117
+	trap; exit;
+$L__BB44_38:                            // %bb118
+	trap; exit;
+$L__BB44_39:                            // %bb119
+	trap; exit;
+$L__BB44_40:                            // %bb120
+	trap; exit;
+$L__BB44_41:                            // %bb121
+	trap; exit;
+$L__BB44_42:                            // %bb122
+	trap; exit;
+$L__BB44_43:                            // %bb123
+	trap; exit;
+$L__BB44_44:                            // %bb124
+	trap; exit;
+$L__BB44_45:                            // %bb125
+	trap; exit;
+$L__BB44_46:                            // %bb126
+	trap; exit;
+$L__BB44_47:                            // %bb127
+	trap; exit;
+                                        // -- End function
+}
+	// .globl	stage_scc_exposure_f32  // -- Begin function stage_scc_exposure_f32
+.visible .entry stage_scc_exposure_f32(
+	.param .u64 .ptr .align 4 stage_scc_exposure_f32_param_0,
+	.param .u64 stage_scc_exposure_f32_param_1,
+	.param .u64 .ptr .align 4 stage_scc_exposure_f32_param_2,
+	.param .u64 stage_scc_exposure_f32_param_3,
+	.param .u64 .ptr .align 4 stage_scc_exposure_f32_param_4,
+	.param .u64 stage_scc_exposure_f32_param_5,
+	.param .u64 .ptr .align 4 stage_scc_exposure_f32_param_6,
+	.param .u64 stage_scc_exposure_f32_param_7,
+	.param .u64 .ptr .align 1 stage_scc_exposure_f32_param_8,
+	.param .u64 stage_scc_exposure_f32_param_9,
+	.param .u64 .ptr .align 1 stage_scc_exposure_f32_param_10,
+	.param .u64 stage_scc_exposure_f32_param_11,
+	.param .u64 .ptr .align 4 stage_scc_exposure_f32_param_12,
+	.param .u64 stage_scc_exposure_f32_param_13,
+	.param .u32 stage_scc_exposure_f32_param_14
+)
+.reqntid 256, 1, 1                      // @stage_scc_exposure_f32
+{
+	.reg .pred 	%p<20>;
+	.reg .b32 	%r<22>;
+	.reg .b64 	%rd<40>;
+
+// %bb.0:                               // %entry
+	ld.param.b64 	%rd18, [stage_scc_exposure_f32_param_0];
+	ld.param.b64 	%rd19, [stage_scc_exposure_f32_param_8];
+	cvta.to.global.u64 	%rd1, %rd19;
+	cvta.to.global.u64 	%rd2, %rd18;
+	ld.param.b64 	%rd20, [stage_scc_exposure_f32_param_2];
+	cvta.to.global.u64 	%rd3, %rd20;
+	ld.param.b64 	%rd21, [stage_scc_exposure_f32_param_12];
+	cvta.to.global.u64 	%rd4, %rd21;
+	ld.param.b64 	%rd22, [stage_scc_exposure_f32_param_4];
+	ld.param.b64 	%rd23, [stage_scc_exposure_f32_param_10];
+	cvta.to.global.u64 	%rd5, %rd23;
+	cvta.to.global.u64 	%rd6, %rd22;
+	ld.param.b64 	%rd24, [stage_scc_exposure_f32_param_6];
+	cvta.to.global.u64 	%rd7, %rd24;
+	ld.param.b64 	%rd26, [stage_scc_exposure_f32_param_13];
+	setp.eq.b64 	%p1, %rd26, 0;
+	@%p1 bra 	$L__BB45_18;
+	bra.uni 	$L__BB45_1;
+$L__BB45_1:                             // %bb5
+	ld.param.b32 	%r3, [stage_scc_exposure_f32_param_14];
+	ld.param.b64 	%rd16, [stage_scc_exposure_f32_param_9];
+	ld.param.b64 	%rd13, [stage_scc_exposure_f32_param_3];
+	ld.param.b64 	%rd12, [stage_scc_exposure_f32_param_1];
+	mov.u32 	%r4, %ctaid.x;
+	mov.u32 	%r5, %ntid.x;
+	mov.u32 	%r6, %tid.x;
+	mul.wide.u32 	%rd25, %r4, %r5;
+	cvt.u64.u32 	%rd27, %r6;
+	add.s64 	%rd8, %rd25, %rd27;
+	setp.ge.u64 	%p2, %rd8, %rd16;
+	shl.b64 	%rd28, %rd8, 2;
+	mov.b64 	%rd29, 0;
+	cvta.to.global.u64 	%rd30, %rd29;
+	setp.eq.b64 	%p3, %rd1, %rd30;
+	or.pred 	%p4, %p2, %p3;
+	setp.eq.b32 	%p19, %r3, 0;
+	@%p4 bra 	$L__BB45_8;
+	bra.uni 	$L__BB45_2;
+$L__BB45_2:                             // %bb7
+	setp.ge.u64 	%p5, %rd8, %rd12;
+	@%p5 bra 	$L__BB45_19;
+	bra.uni 	$L__BB45_3;
+$L__BB45_3:                             // %bb9
+	add.s64 	%rd9, %rd1, %rd28;
+	add.s64 	%rd31, %rd2, %rd28;
+	ld.global.nc.b32 	%r1, [%rd31];
+	st.global.b32 	[%rd9], %r1;
+	shl.b32 	%r7, %r1, 1;
+	setp.gt.u32 	%p6, %r7, -16777217;
+	@%p6 bra 	$L__BB45_7;
+	bra.uni 	$L__BB45_4;
+$L__BB45_4:                             // %bb10
+	@%p19 bra 	$L__BB45_16;
+	bra.uni 	$L__BB45_5;
+$L__BB45_5:                             // %bb11
+	setp.ge.u64 	%p7, %rd8, %rd13;
+	@%p7 bra 	$L__BB45_20;
+	bra.uni 	$L__BB45_6;
+$L__BB45_6:                             // %bb13
+	add.s64 	%rd32, %rd3, %rd28;
+	ld.global.nc.b32 	%r8, [%rd32];
+	setp.eq.b32 	%p8, %r3, 1;
+	sub.rn.f32 	%r9, %r1, %r8;
+	sub.rn.f32 	%r10, %r8, %r1;
+	selp.f32 	%r11, %r9, %r10, %p8;
+	shl.b32 	%r12, %r11, 1;
+	setp.lt.u32 	%p9, %r12, -16777216;
+	@%p9 bra 	$L__BB45_8;
+	bra.uni 	$L__BB45_7;
+$L__BB45_7:                             // %bb16
+	atom.relaxed.gpu.global.min.u32 	%r13, [%rd4], 1;
+$L__BB45_8:                             // %bb23
+	@%p19 bra 	$L__BB45_16;
+	bra.uni 	$L__BB45_9;
+$L__BB45_9:                             // %bb24
+	ld.param.b64 	%rd17, [stage_scc_exposure_f32_param_11];
+	setp.ge.u64 	%p10, %rd8, %rd17;
+	mov.b64 	%rd33, 0;
+	cvta.to.global.u64 	%rd34, %rd33;
+	setp.eq.b64 	%p11, %rd5, %rd34;
+	or.pred 	%p12, %p10, %p11;
+	@%p12 bra 	$L__BB45_16;
+	bra.uni 	$L__BB45_10;
+$L__BB45_10:                            // %bb26
+	ld.param.b64 	%rd14, [stage_scc_exposure_f32_param_5];
+	setp.ge.u64 	%p13, %rd8, %rd14;
+	@%p13 bra 	$L__BB45_21;
+	bra.uni 	$L__BB45_11;
+$L__BB45_11:                            // %bb28
+	add.s64 	%rd35, %rd6, %rd28;
+	ld.global.nc.b32 	%rd11, [%rd35];
+	setp.le.u64 	%p14, %rd12, %rd11;
+	@%p14 bra 	$L__BB45_22;
+	bra.uni 	$L__BB45_12;
+$L__BB45_12:                            // %bb30
+	setp.le.u64 	%p15, %rd13, %rd11;
+	@%p15 bra 	$L__BB45_23;
+	bra.uni 	$L__BB45_13;
+$L__BB45_13:                            // %bb32
+	ld.param.b64 	%rd15, [stage_scc_exposure_f32_param_7];
+	setp.lt.u64 	%p16, %rd8, %rd15;
+	@%p16 bra 	$L__BB45_17;
+	bra.uni 	$L__BB45_24;
+$L__BB45_14:                            // %bb34
+	atom.relaxed.gpu.global.min.u32 	%r21, [%rd4], 1;
+$L__BB45_15:                            // %bb39
+	st.global.b32 	[%rd10], %r2;
+$L__BB45_16:                            // %bb41
+	ret;
+$L__BB45_17:                            // %bb60
+	add.s64 	%rd10, %rd5, %rd28;
+	setp.eq.b32 	%p17, %r3, 1;
+	shl.b64 	%rd36, %rd11, 2;
+	add.s64 	%rd37, %rd2, %rd36;
+	ld.global.nc.b32 	%r14, [%rd37];
+	add.s64 	%rd38, %rd3, %rd36;
+	ld.global.nc.b32 	%r15, [%rd38];
+	sub.rn.f32 	%r16, %r14, %r15;
+	sub.rn.f32 	%r17, %r15, %r14;
+	selp.f32 	%r18, %r16, %r17, %p17;
+	add.s64 	%rd39, %rd7, %rd28;
+	ld.global.nc.b32 	%r19, [%rd39];
+	sub.rn.f32 	%r2, %r18, %r19;
+	shl.b32 	%r20, %r2, 1;
+	setp.gt.u32 	%p18, %r20, -16777217;
+	@%p18 bra 	$L__BB45_14;
+	bra.uni 	$L__BB45_15;
+$L__BB45_18:                            // %bb65
+	trap; exit;
+$L__BB45_19:                            // %bb66
+	trap; exit;
+$L__BB45_20:                            // %bb67
+	trap; exit;
+$L__BB45_21:                            // %bb68
+	trap; exit;
+$L__BB45_22:                            // %bb69
+	trap; exit;
+$L__BB45_23:                            // %bb70
+	trap; exit;
+$L__BB45_24:                            // %bb71
 	trap; exit;
                                         // -- End function
 }

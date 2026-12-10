@@ -46,6 +46,7 @@ fn blocks(elements: usize) -> u32 {
 impl Bindings for Buffers {
     fn enqueue_before(
         &self,
+        _: Option<u32>,
         _: usize,
         stream: &Stream,
         modes: &DeviceBuffer<f32>,

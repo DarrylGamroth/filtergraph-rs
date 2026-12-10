@@ -159,6 +159,7 @@ trait Bindings {
 
     fn enqueue_before(
         &self,
+        _mode: Option<u32>,
         _slot: usize,
         _stream: &Stream,
         _output: &DeviceBuffer<f32>,
@@ -169,6 +170,9 @@ trait Bindings {
 
     const CHECK_STATUS: bool = true;
     const STATUS_WORDS: usize = 1;
+    // Each entry captures a graph with that final kernel scalar argument.
+    // The first entry is also used for any initial-state replay.
+    const CAPTURE_MODES: &'static [Option<u32>] = &[None];
 
     fn launch_lanes(&self) -> Option<usize> {
         None
@@ -236,7 +240,7 @@ impl Bindings for VectorBuffers {
 
 struct Prepared<B> {
     // Destroy graph executables before buffers referenced by their nodes.
-    graphs: [Graph; 2],
+    graphs: Vec<[Graph; 2]>,
     initial_graphs: Option<[Graph; 2]>,
     _function: Function,
     _companion: Option<Companion<Function>>,
@@ -432,8 +436,9 @@ impl<B> ResidentVector<B> {
             ));
         }
         let blocks = (launch_lanes as u32).div_ceil(THREADS);
-        let mut capture_output = |slot: usize, previous: Option<&DeviceBuffer<f32>>| {
-            let args = buffers.arguments(slot, previous, &outputs[slot], &status);
+        let mut capture_output = |mode, slot: usize, previous: Option<&DeviceBuffer<f32>>| {
+            let mut args = buffers.arguments(slot, previous, &outputs[slot], &status);
+            args.scalars.extend(mode);
             capture(&stream, || {
                 if B::CHECK_STATUS {
                     // SAFETY: status owns this many writable words on the stream.
@@ -451,7 +456,7 @@ impl<B> ResidentVector<B> {
                         .companion_arguments(slot, &outputs[slot], &status)
                         .launch(prepass, buffers.companion_blocks(), &stream)?;
                 }
-                buffers.enqueue_before(slot, &stream, &outputs[slot], &status)?;
+                buffers.enqueue_before(mode, slot, &stream, &outputs[slot], &status)?;
                 args.launch(&function, blocks, &stream)?;
                 if let Some(Companion::After(reduction)) = &companion {
                     buffers
@@ -475,14 +480,17 @@ impl<B> ResidentVector<B> {
         // Each candidate reads the last publication in the opposite slot. A reset
         // instead selects the immutable initial state until the next successful frame.
         let initial = buffers.initial_current();
-        let graphs = [
-            capture_output(0, initial.map(|_| &outputs[1]))?,
-            capture_output(1, initial.map(|_| &outputs[0]))?,
-        ];
+        let mut graphs = Vec::with_capacity(B::CAPTURE_MODES.len());
+        for &mode in B::CAPTURE_MODES {
+            graphs.push([
+                capture_output(mode, 0, initial.map(|_| &outputs[1]))?,
+                capture_output(mode, 1, initial.map(|_| &outputs[0]))?,
+            ]);
+        }
         let initial_graphs = if let Some(initial) = initial {
             Some([
-                capture_output(0, Some(initial))?,
-                capture_output(1, Some(initial))?,
+                capture_output(B::CAPTURE_MODES[0], 0, Some(initial))?,
+                capture_output(B::CAPTURE_MODES[0], 1, Some(initial))?,
             ])
         } else {
             None
@@ -512,6 +520,7 @@ impl<B> ResidentVector<B> {
             .prepared
             .graphs
             .iter()
+            .flatten()
             .chain(graph.prepared.initial_graphs.iter().flatten())
         {
             executable.upload()?;
@@ -580,13 +589,25 @@ impl<B> ResidentVector<B> {
         &mut self,
         decode_failure: impl FnOnce(u64) -> Option<Error>,
     ) -> Result<AlgorithmProcessResult, Error> {
+        self.process_mode(0, decode_failure)
+    }
+
+    fn process_mode(
+        &mut self,
+        mode: usize,
+        decode_failure: impl FnOnce(u64) -> Option<Error>,
+    ) -> Result<AlgorithmProcessResult, Error> {
         self.ensure_healthy()?;
         let candidate = self.published.map_or(0, |slot| 1 - slot);
         let prepared = &*self.prepared;
         let graphs = if self.use_initial_current {
-            prepared.initial_graphs.as_ref().unwrap_or(&prepared.graphs)
+            debug_assert_eq!(mode, 0);
+            prepared
+                .initial_graphs
+                .as_ref()
+                .unwrap_or(&prepared.graphs[0])
         } else {
-            &prepared.graphs
+            &prepared.graphs[mode]
         };
         // SAFETY: Prepared retains the buffers captured for this candidate and its status.
         let launch = unsafe { graphs[candidate].launch() };
