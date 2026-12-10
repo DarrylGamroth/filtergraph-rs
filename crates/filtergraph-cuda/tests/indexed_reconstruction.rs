@@ -150,3 +150,59 @@ fn preserves_publication_and_cpu_failure_precedence() {
         AlgorithmProcessResult::deferred()
     );
 }
+
+#[test]
+#[ignore = "requires CUDA"]
+fn producer_stream_fills_all_ports_and_invalid_device_count_precedes_a_drop() {
+    use cuda_core::{Context, IntoResult, PinnedHostBuffer};
+    let cpu = plan(2, "fp32");
+    let mut g = CudaIncrementalDenseReconstructor::new(0, &cpu).unwrap();
+    let ctx = Context::new(0).unwrap();
+    let stream = ctx.new_stream().unwrap();
+    let v = PinnedHostBuffer::from_slice(&ctx, &[4.0f32, 1., 5., 2.]).unwrap();
+    let c = PinnedHostBuffer::from_slice(&ctx, &[2u32, 0, 3, 1]).unwrap();
+    let mut n = PinnedHostBuffer::from_slice(&ctx, &[4u32]).unwrap();
+    let [val, col, count] = g.input_device_addresses();
+    // SAFETY: Both streams use the same primary context. Preparation has
+    // completed and all sources and destinations outlive the stream fence.
+    unsafe {
+        for (dst, src, bytes) in [
+            (val, v.as_ptr().cast(), 16),
+            (col, c.as_ptr().cast(), 16),
+            (count, n.as_ptr().cast(), 4),
+        ] {
+            cuda_bindings::cuMemcpyHtoDAsync_v2(dst, src, bytes, stream.cu_stream())
+                .result()
+                .unwrap();
+        }
+    }
+    stream.synchronize().unwrap();
+    let m = SampleMetadata::new(4, 0).with_terminal(true);
+    assert_eq!(
+        g.process_device(Some(m)).unwrap(),
+        AlgorithmProcessResult::complete_with_metadata(m)
+    );
+    let mut expected = [0.; 2];
+    cpu.process_block(&mut expected, &mut cpu.workspace(), &v, &c, n[0], m)
+        .unwrap();
+    let mut actual = [0.; 2];
+    g.download(&mut actual).unwrap();
+    assert_eq!(actual, expected);
+    n[0] = 5;
+    // SAFETY: Only the count is replaced, after completed replay. The pinned
+    // word and device allocation remain live until the producer stream fence.
+    unsafe {
+        cuda_bindings::cuMemcpyHtoDAsync_v2(count, n.as_ptr().cast(), 4, stream.cu_stream())
+            .result()
+            .unwrap();
+    }
+    stream.synchronize().unwrap();
+    for meta in [m.with_corrupted(true), m] {
+        assert!(matches!(
+            g.process_device(Some(meta)),
+            Err(Error::IndexedReconstruction(E::CountOutOfRange))
+        ));
+    }
+    g.download(&mut actual).unwrap();
+    assert_eq!(actual, expected);
+}
