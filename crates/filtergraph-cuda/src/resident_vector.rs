@@ -13,6 +13,8 @@ pub(crate) mod reconstruction;
 pub(crate) mod scc_correction;
 #[forbid(unsafe_code)]
 pub(crate) mod scc_pixel_residual;
+#[forbid(unsafe_code)]
+pub(crate) mod scc_spatial_carrier;
 pub(crate) mod shack_hartmann_block;
 #[forbid(unsafe_code)]
 pub(crate) mod shack_hartmann_summary;
