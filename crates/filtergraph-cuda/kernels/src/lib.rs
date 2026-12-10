@@ -3,6 +3,7 @@
 
 mod assembler;
 mod centroid;
+mod chopped_difference;
 mod command_conditioning;
 mod curvature;
 mod detector;

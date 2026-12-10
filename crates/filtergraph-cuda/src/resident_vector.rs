@@ -2,6 +2,8 @@
 #[forbid(unsafe_code)]
 pub(crate) mod centroid;
 #[forbid(unsafe_code)]
+pub(crate) mod chopped_difference;
+#[forbid(unsafe_code)]
 pub(crate) mod curvature;
 #[forbid(unsafe_code)]
 pub(crate) mod differential_pupils;

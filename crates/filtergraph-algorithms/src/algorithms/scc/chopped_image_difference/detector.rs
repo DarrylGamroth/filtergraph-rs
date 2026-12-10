@@ -14,6 +14,23 @@ pub struct ChoppedDetectorDifferencePlan {
     input_validity: Box<[bool]>,
 }
 
+impl ChoppedDetectorDifferencePlan {
+    /// Returns the acquisition-aware difference plan for the full detector ROI.
+    pub fn difference_plan(&self) -> &ChoppedImageDifferencePlan<f32> {
+        &self.pair
+    }
+
+    /// Metadata of the difference and pair status derived from the current exposure.
+    pub fn output_metadata(sample: crate::SampleMetadata) -> crate::SampleMetadata {
+        sample
+            .with_trigger_state(None)
+            .with_chopped_image_kind(None)
+            .with_exposure_start(None)
+            .with_reference_timestamp(None)
+            .with_corrupted(false)
+    }
+}
+
 /// Retained exposure and per-pixel validity for one detector stream.
 #[derive(Clone, Debug)]
 pub struct ChoppedDetectorDifferenceWorkspace {
@@ -84,13 +101,9 @@ crate::filtergraph_algorithm! {
                     *pixel = f32::NAN;
                 }
             }
-            let metadata = sample
-                .with_trigger_state(None)
-                .with_chopped_image_kind(None)
-                .with_exposure_start(None)
-                .with_reference_timestamp(None)
-                .with_corrupted(false);
-            Ok(AlgorithmProcessResult::complete_with_metadata(metadata))
+            Ok(AlgorithmProcessResult::complete_with_metadata(
+                ChoppedDetectorDifferencePlan::output_metadata(sample),
+            ))
         }
         process_error = ChoppedImageDifferenceError;
         reset |_plan, workspace| { workspace.pair.reset(); }

@@ -559,8 +559,8 @@ impl ChoppedImageDifferencePlan<f32> {
     /// In strict mode only adjacent physical exposures in the same cohort can form a pair.
     fn adjacent_exposure(
         &self,
-        workspace: &ChoppedImageDifferenceWorkspace<f32>,
         sample: SampleMetadata,
+        previous: Option<(SampleAcquisitionIdentity, u64)>,
     ) -> Result<bool, ChoppedImageDifferenceError> {
         use ChoppedImageDifferenceError as Error;
         if !self.require_acquisition_identity {
@@ -575,7 +575,7 @@ impl ChoppedImageDifferencePlan<f32> {
         if sample.chopped_image_kind().is_none() {
             return Err(Error::TriggerMissing);
         }
-        let Some(previous) = workspace.committed_identity else {
+        let Some((previous, previous_duration)) = previous else {
             return Ok(false);
         };
         if previous.domain() != current.domain() || current.generation() > previous.generation() {
@@ -585,26 +585,28 @@ impl ChoppedImageDifferencePlan<f32> {
         {
             return Err(Error::SequenceInvalid);
         }
-        if duration != workspace.committed_duration {
+        if duration != previous_duration {
             return Err(Error::ExposureMismatch);
         }
         Ok(current.sequence() - previous.sequence() == 1 && !sample.is_discontinuous())
     }
 
-    fn process_sample(
+    /// Admit one sample using its optical role or configured trigger mapping.
+    ///
+    /// Returns the role, whether this exposure can pair with the preceding
+    /// acquisition, and whether its admission clears the retained image.
+    pub fn admit_sample(
         &self,
-        workspace: &mut ChoppedImageDifferenceWorkspace<f32>,
         sample: SampleMetadata,
-        (image, input_validity): (&[f32], &[bool]),
-        (difference, output_validity, pair_status): (&mut [f32], &mut [bool], &mut [u8]),
-    ) -> Result<(), ChoppedImageDifferenceError> {
+        previous: Option<(SampleAcquisitionIdentity, u64)>,
+    ) -> Result<(ChoppedImageKind, bool, bool), ChoppedImageDifferenceError> {
         use ChoppedImageDifferenceError as Error;
         use ChoppedImageKind::{Absent, Fringed, Mixed, Unfringed};
         let optical = sample.chopped_image_kind();
         if optical == Some(Absent) {
             return Err(Error::TriggerMissing);
         }
-        let adjacent = self.adjacent_exposure(workspace, sample)?;
+        let adjacent = self.adjacent_exposure(sample, previous)?;
         let clear_history =
             self.require_acquisition_identity && (optical == Some(Mixed) || sample.is_corrupted());
         let kind = match optical {
@@ -618,6 +620,21 @@ impl ChoppedImageDifferencePlan<f32> {
             },
             _ => return Err(Error::TriggerMissing),
         };
+        Ok((kind, adjacent && !clear_history, clear_history))
+    }
+
+    fn process_sample(
+        &self,
+        workspace: &mut ChoppedImageDifferenceWorkspace<f32>,
+        sample: SampleMetadata,
+        (image, input_validity): (&[f32], &[bool]),
+        (difference, output_validity, pair_status): (&mut [f32], &mut [bool], &mut [u8]),
+    ) -> Result<(), ChoppedImageDifferenceError> {
+        use ChoppedImageDifferenceError as Error;
+        let previous = workspace
+            .committed_identity
+            .map(|identity| (identity, workspace.committed_duration));
+        let (kind, adjacent, clear_history) = self.admit_sample(sample, previous)?;
         if pair_status.len() != 1 {
             return Err(Error::PairStatusExtent {
                 actual: pair_status.len(),
@@ -628,7 +645,7 @@ impl ChoppedImageDifferencePlan<f32> {
             ChoppedImageDifferenceOutput::new(difference, output_validity, &mut status),
             workspace,
             ChoppedImageDifferenceInput::new(kind, image, input_validity),
-            adjacent && !clear_history,
+            adjacent,
         )?;
         if self.require_acquisition_identity {
             workspace.candidate_identity = sample.acquisition_identity();
