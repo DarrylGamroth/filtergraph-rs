@@ -11,7 +11,6 @@ pub(super) struct Reconstruction {
     function: Function,
     coefficients: DeviceBuffer<f32>,
     outputs: [DeviceBuffer<f32>; 2],
-    staging: PinnedHostBuffer<f32>,
     status: DeviceBuffer<u32>,
     host_status: PinnedHostBuffer<u32>,
     readout: bool,
@@ -32,6 +31,7 @@ fn column_major(matrix: &PreparedGemv<f32>) -> Vec<f32> {
 impl Reconstruction {
     pub(super) fn new(
         stream: &Arc<Stream>,
+        function: Function,
         rows: usize,
         packed: &[f32],
         readout: bool,
@@ -39,13 +39,12 @@ impl Reconstruction {
         u32::try_from(rows)
             .map_err(|_| Error::Invalid("reconstructed extent exceeds CUDA launch domain"))?;
         Ok(Self {
-            function: load_kernels(stream)?.load_function("accumulate_shack_hartmann_f32")?,
+            function,
             coefficients: parameter_buffer(stream, packed)?,
             outputs: [
                 DeviceBuffer::zeroed(stream, rows)?,
                 DeviceBuffer::zeroed(stream, rows)?,
             ],
-            staging: pinned(stream.context(), rows)?,
             status: DeviceBuffer::zeroed(stream, 1)?,
             host_status: pinned(stream.context(), 1)?,
             readout,
@@ -222,19 +221,18 @@ impl CudaShackHartmannReconstruction {
     pub fn download(&mut self, output: &mut [f32]) -> Result<(), Error> {
         let address = self.output_device_address()?;
         let p = &mut *self.blocks.gpu;
-        let r = p.reconstruction.as_mut().unwrap();
-        if output.len() != r.staging.len() {
+        if output.len() != p.staging.len() {
             return Err(Error::Invalid("wrong reconstructed output extent"));
         }
         // SAFETY: The published slot and pinned staging area both hold output.len()
         // floats and remain alive through synchronization on the preparing stream.
         let copied =
-            unsafe { memcpy_dtoh_async(r.staging.as_mut_ptr(), address, output.len(), &p.stream) };
+            unsafe { memcpy_dtoh_async(p.staging.as_mut_ptr(), address, output.len(), &p.stream) };
         let done = p.stream.synchronize();
         self.blocks.faulted = copied.is_err() || done.is_err();
         done?;
         copied?;
-        output.copy_from_slice(&r.staging);
+        output.copy_from_slice(&p.staging);
         Ok(())
     }
 

@@ -178,8 +178,7 @@ impl Progress {
 // outlive the launches, including the calibrated parameters of a prior publication.
 struct Generation {
     graphs: Vec<Vec<Graph>>,
-    columns: DeviceBuffer<u32>,
-    counts: DeviceBuffer<u32>,
+    packet: Option<MeasurementPacket>,
     _region_order: DeviceBuffer<u32>,
     _origins: DeviceBuffer<u32>,
     _acquisition_indices: DeviceBuffer<u32>,
@@ -187,9 +186,30 @@ struct Generation {
     calibration: DeviceBuffer<[f32; 4]>,
     weights: DeviceBuffer<f32>,
     active: DeviceBuffer<u8>,
-    host_columns: Vec<u32>,
     ranges: Vec<Range<usize>>,
     plan: Plan,
+}
+
+/// Static columns and valid prefix lengths for the public measurement ports.
+struct MeasurementPacket {
+    columns: DeviceBuffer<u32>,
+    counts: DeviceBuffer<u32>,
+    host_columns: Vec<u32>,
+}
+
+impl MeasurementPacket {
+    fn new(stream: &Arc<Stream>, order: Vec<u32>, ranges: &[Range<usize>]) -> Result<Self, Error> {
+        let host_columns: Vec<_> = order.into_iter().flat_map(|i| [2 * i, 2 * i + 1]).collect();
+        // Every exposed address spans the full port capacity even at count zero.
+        let mut padded = host_columns.clone();
+        padded.resize(2 * host_columns.len(), 0);
+        let counts: Vec<_> = ranges.iter().map(|r| (2 * r.len()) as u32).collect();
+        Ok(Self {
+            columns: parameter_buffer(stream, &padded)?,
+            counts: parameter_buffer(stream, &counts)?,
+            host_columns,
+        })
+    }
 }
 
 impl Generation {
@@ -234,20 +254,17 @@ impl Generation {
         let active = parameter_buffer(stream, cast_slice(measurement.active()))?;
         let mut order = Vec::with_capacity(n);
         let mut ranges = Vec::with_capacity(plan.blocks());
-        let mut counts = Vec::with_capacity(plan.blocks());
         for group in plan.groups() {
             let start = order.len();
             order.extend(group.into_iter().map(|i| i as u32));
             ranges.push(start..order.len());
-            counts.push((2 * (order.len() - start)) as u32);
         }
         let region_order = parameter_buffer(stream, &order)?;
-        let host_columns: Vec<_> = order.into_iter().flat_map(|i| [2 * i, 2 * i + 1]).collect();
-        // Every exposed port has its declared full capacity, including empty groups.
-        let mut padded = host_columns.clone();
-        padded.resize(host_columns.len() + output.len(), 0);
-        let columns = parameter_buffer(stream, &padded)?;
-        let counts = parameter_buffer(stream, &counts)?;
+        let packet = if reconstruction.is_some() {
+            None
+        } else {
+            Some(MeasurementPacket::new(stream, order, &ranges)?)
+        };
 
         let mut graphs = Vec::with_capacity(ranges.len());
         for group in &ranges {
@@ -306,8 +323,7 @@ impl Generation {
         stream.synchronize()?;
         Ok(Self {
             graphs,
-            columns,
-            counts,
+            packet,
             _region_order: region_order,
             _origins: origins,
             _acquisition_indices: acquisition_indices,
@@ -315,7 +331,6 @@ impl Generation {
             calibration,
             weights,
             active,
-            host_columns,
             ranges,
             plan,
         })
@@ -382,14 +397,20 @@ impl CudaShackHartmannMeasurementBlock {
         };
         let _lifecycle = lock_lifecycle();
         let stream = kernel_stream(device)?;
-        let function =
-            load_kernels(&stream)?.load_function("shack_hartmann_measurement_block_f32")?;
+        let module = load_kernels(&stream)?;
+        let function = module.load_function("shack_hartmann_measurement_block_f32")?;
         let input = FrameInput::new(&stream, block_elements, blocks)?;
         let output = DeviceBuffer::zeroed(&stream, capacity)?;
-        let staging = pinned(stream.context(), capacity)?;
+        let staging = pinned(stream.context(), matrix.map_or(capacity, |(rows, _)| rows))?;
         let mut reconstruction = matrix
             .map(|(rows, packed)| {
-                Reconstruction::new(&stream, rows, packed, matches!(plan, Plan::Readout(_)))
+                Reconstruction::new(
+                    &stream,
+                    module.load_function("accumulate_shack_hartmann_f32")?,
+                    rows,
+                    packed,
+                    matches!(plan, Plan::Readout(_)),
+                )
             })
             .transpose()?;
         let generation = Generation::new(
@@ -528,10 +549,11 @@ impl CudaShackHartmannMeasurementBlock {
     /// The three published addresses in measurements, columns, count port order.
     pub fn output_device_addresses(&self) -> Result<[u64; 3], Error> {
         let (g, i) = self.publication()?;
+        let packet = g.packet.as_ref().expect("measurement ports prepared");
         Ok([
             self.gpu.output.cu_deviceptr(),
-            g.columns.cu_deviceptr() + 8 * g.ranges[i].start as u64,
-            g.counts.cu_deviceptr() + 4 * i as u64,
+            packet.columns.cu_deviceptr() + 8 * g.ranges[i].start as u64,
+            packet.counts.cu_deviceptr() + 4 * i as u64,
         ])
     }
     /// Metadata of the last published block, including any detected discontinuity.
@@ -572,7 +594,13 @@ impl CudaShackHartmannMeasurementBlock {
             transfer?;
             measurements[..entries].copy_from_slice(&p.staging[..entries]);
             columns[..entries].copy_from_slice(
-                &p.generations.published().unwrap().host_columns[2 * range.start..2 * range.end],
+                &p.generations
+                    .published()
+                    .unwrap()
+                    .packet
+                    .as_ref()
+                    .expect("measurement ports prepared")
+                    .host_columns[2 * range.start..2 * range.end],
             );
         }
         Ok(entries)
