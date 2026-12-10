@@ -46,7 +46,16 @@ updates the ring. Each coordinate keeps its own cursor and owns its entries
 in the ring. Ring accesses use typed `DeviceAtomicU32` words to preserve the
 Float32 bit patterns. Reset clears the cursors to reprime from the construction
 value. Integration kernels use separate candidate and committed buffers and
-record the highest-priority numerical failure in the shared status word.
+record the highest-priority numerical failure in the shared status word. The
+biquad cascade stores pairs of Float32 section states in device words, each
+owned by the lane for its mode. Exposure mean validates the whole overlapping
+input before a second kernel updates the resident Float64 sums. Each lane
+owns its sum and its candidate output coordinate.
+
+The validity-gated integrator records an accepted hold in the status word
+when any measurement-validity byte is zero. A second kernel reads that
+status after all validity workgroups finish. A hold copies the previous
+correction and state to the candidate publication.
 
 The kernel crate denies `unsafe_code` and implicit unsafe operations in
 unsafe functions. Each exception has a scoped `#[expect(unsafe_code, reason = ...)]`.

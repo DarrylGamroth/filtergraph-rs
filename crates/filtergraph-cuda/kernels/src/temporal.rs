@@ -5,10 +5,11 @@ use cuda_device::{DisjointSlice, kernel, launch_contract, thread};
 const NONFINITE_INPUT: u32 = 1;
 const NONFINITE_FEEDBACK: u32 = 2;
 const NONFINITE_OUTPUT: u32 = 3;
+const HOLD_CORRECTION: u32 = u32::MAX - 1;
 
 #[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
-pub fn frame_delay_validate_f32(input: &[f32], status: &[DeviceAtomicU32]) {
+pub fn validate_temporal_input_f32(input: &[f32], status: &[DeviceAtomicU32]) {
     let i = thread::index_1d().get();
     if input.get(i).is_some_and(|value| !value.is_finite()) {
         status[0].fetch_min(NONFINITE_INPUT, Relaxed);
@@ -101,6 +102,15 @@ pub fn leaky_integrator_f32(
 
 #[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
+pub fn closed_loop_measurement_validity(validity: &[u8], status: &[DeviceAtomicU32]) {
+    let i = thread::index_1d().get();
+    if validity.get(i) == Some(&0) {
+        status[0].fetch_min(HOLD_CORRECTION, Relaxed);
+    }
+}
+
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
 pub fn closed_loop_integrator_f32(
     residual: &[f32],
     constraint_feedback: &[f32],
@@ -111,12 +121,22 @@ pub fn closed_loop_integrator_f32(
     mut controller_state: DisjointSlice<f32>,
     status: &[DeviceAtomicU32],
     has_output: u32,
+    gated: u32,
 ) {
     let index = thread::index_1d();
     let i = index.get();
     let Some(correction) = correction.get_mut(index) else {
         return;
     };
+    if gated != 0 && status[0].load(Relaxed) == HOLD_CORRECTION {
+        // The validity prepass completed across the whole input. A held
+        // publication consumes neither residual nor constraint feedback.
+        *correction = previous_correction[i];
+        if let Some(controller_state) = controller_state.get_mut(thread::index_1d()) {
+            *controller_state = previous_state[i];
+        }
+        return;
+    }
     let residual = residual[i];
     if !residual.is_finite() {
         status[0].fetch_min(NONFINITE_INPUT, Relaxed);

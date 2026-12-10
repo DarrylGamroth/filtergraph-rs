@@ -1,10 +1,19 @@
 //! Captured CUDA replay with failure-atomic vector publication.
 #[forbid(unsafe_code)]
+pub(crate) mod biquad;
+#[forbid(unsafe_code)]
+pub(crate) mod calibration_probe;
+#[forbid(unsafe_code)]
 pub(crate) mod centroid;
 #[forbid(unsafe_code)]
 pub(crate) mod curvature;
 #[forbid(unsafe_code)]
 pub(crate) mod differential_pupils;
+#[forbid(unsafe_code)]
+pub(crate) mod exposure_mean;
+pub(crate) mod indexed_reconstruction;
+#[forbid(unsafe_code)]
+pub(crate) mod mirror_projection;
 #[forbid(unsafe_code)]
 pub(crate) mod ml_llowfs;
 #[forbid(unsafe_code)]
@@ -123,7 +132,7 @@ pub(crate) struct VectorBuffers {
 
 // Every implementation pairs its argument order with one of the embedded kernel entries.
 // Slice packets precede the 32-bit scalar arguments. FP32 scalars retain their exact bits.
-struct Arguments {
+pub(crate) struct Arguments {
     slices: Vec<[u64; 2]>,
     scalars: Vec<u32>,
 }
@@ -164,7 +173,7 @@ enum Companion<T> {
     After(T),
 }
 
-trait Bindings {
+pub(crate) trait Bindings {
     fn warmup(&self, _output: &DeviceBuffer<f32>) -> Result<(), Error> {
         Ok(())
     }
@@ -181,6 +190,8 @@ trait Bindings {
     }
 
     const CHECK_STATUS: bool = true;
+    /// The operation retains recurrence in a port other than its primary Float32 output.
+    const TRACK_PUBLICATION: bool = false;
     const STATUS_WORDS: usize = 1;
     // Each entry captures a graph with that final kernel scalar argument.
     // The first entry is also used for any initial-state replay.
@@ -192,6 +203,14 @@ trait Bindings {
 
     fn companion_blocks(&self) -> u32 {
         1
+    }
+
+    fn staging_bytes(&self) -> usize {
+        0
+    }
+
+    fn successful_status(&self, status: u32) -> bool {
+        status == u32::MAX
     }
 
     fn companion_arguments(
@@ -455,7 +474,8 @@ impl<B> ResidentVector<B> {
         let status = DeviceBuffer::<u32>::zeroed(&stream, B::STATUS_WORDS)?;
         let mut host_status = pinned::<u32>(stream.context(), B::STATUS_WORDS)?;
         host_status.fill(u32::MAX);
-        let staging = pinned::<f32>(stream.context(), lanes)?;
+        let staging_len = lanes.max(buffers.staging_bytes().div_ceil(size_of::<f32>()));
+        let staging = pinned::<f32>(stream.context(), staging_len)?;
         let warmup = buffers.warmup(&outputs[0]);
         if let Err(error) = stream.synchronize() {
             // The warmup may still reference the operation's device allocations.
@@ -515,17 +535,18 @@ impl<B> ResidentVector<B> {
         // Each candidate reads the last publication in the opposite slot. A reset
         // instead selects the immutable initial state until the next successful frame.
         let initial = buffers.initial_current();
+        let recurrent = initial.is_some() || B::TRACK_PUBLICATION;
         let mut graphs = Vec::with_capacity(B::CAPTURE_MODES.len());
         for &mode in B::CAPTURE_MODES {
             graphs.push([
-                capture_output(mode, 0, initial.map(|_| &outputs[1]))?,
-                capture_output(mode, 1, initial.map(|_| &outputs[0]))?,
+                capture_output(mode, 0, recurrent.then_some(&outputs[1]))?,
+                capture_output(mode, 1, recurrent.then_some(&outputs[0]))?,
             ]);
         }
-        let initial_graphs = if let Some(initial) = initial {
+        let initial_graphs = if recurrent {
             Some([
-                capture_output(B::CAPTURE_MODES[0], 0, Some(initial))?,
-                capture_output(B::CAPTURE_MODES[0], 1, Some(initial))?,
+                capture_output(B::CAPTURE_MODES[0], 0, initial)?,
+                capture_output(B::CAPTURE_MODES[0], 1, initial)?,
             ])
         } else {
             None
@@ -616,22 +637,43 @@ impl<B> ResidentVector<B> {
     pub(crate) fn process(
         &mut self,
         decode_failure: impl FnOnce(u32) -> Option<Error>,
-    ) -> Result<AlgorithmProcessResult, Error> {
+    ) -> Result<AlgorithmProcessResult, Error>
+    where
+        B: Bindings,
+    {
         self.process_rank(|rank| u32::try_from(rank).ok().and_then(decode_failure))
     }
 
     fn process_rank(
         &mut self,
         decode_failure: impl FnOnce(u64) -> Option<Error>,
-    ) -> Result<AlgorithmProcessResult, Error> {
-        self.process_mode(0, decode_failure)
+    ) -> Result<AlgorithmProcessResult, Error>
+    where
+        B: Bindings,
+    {
+        self.process_frame(AlgorithmProcessResult::complete(), decode_failure)
+    }
+
+    fn process_frame(
+        &mut self,
+        result: AlgorithmProcessResult,
+        decode_failure: impl FnOnce(u64) -> Option<Error>,
+    ) -> Result<AlgorithmProcessResult, Error>
+    where
+        B: Bindings,
+    {
+        self.process_mode(0, result, decode_failure)
     }
 
     fn process_mode(
         &mut self,
         mode: usize,
+        result: AlgorithmProcessResult,
         decode_failure: impl FnOnce(u64) -> Option<Error>,
-    ) -> Result<AlgorithmProcessResult, Error> {
+    ) -> Result<AlgorithmProcessResult, Error>
+    where
+        B: Bindings,
+    {
         self.ensure_healthy()?;
         let candidate = self.published.map_or(0, |slot| 1 - slot);
         let prepared = &*self.prepared;
@@ -648,7 +690,12 @@ impl<B> ResidentVector<B> {
         let launch = unsafe { graphs[candidate].launch() };
         self.finish(launch)?;
         let status = &self.prepared.host_status[..];
-        if status.iter().any(|&word| word != u32::MAX) {
+        let success = if B::STATUS_WORDS == 1 {
+            self.prepared.buffers.successful_status(status[0])
+        } else {
+            status.iter().all(|&word| word == u32::MAX)
+        };
+        if !success {
             let rank = u64::from(status[0]) | (u64::from(*status.get(1).unwrap_or(&0)) << 32);
             if let Some(error) = decode_failure(rank) {
                 return Err(error);
@@ -656,9 +703,11 @@ impl<B> ResidentVector<B> {
             self.faulted = true;
             return Err(Error::Invalid("unexpected CUDA vector status"));
         }
-        self.published = Some(candidate);
-        self.use_initial_current = false;
-        Ok(AlgorithmProcessResult::complete())
+        if result.is_complete() {
+            self.published = Some(candidate);
+            self.use_initial_current = false;
+        }
+        Ok(result)
     }
     pub(crate) fn reset_current(&mut self) {
         self.use_initial_current = true;

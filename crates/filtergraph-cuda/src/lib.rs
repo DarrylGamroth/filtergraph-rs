@@ -33,12 +33,17 @@ pub use pyramid_blocks::CudaPyramidPupils;
 pub use replay::PyramidPupilReconstruction;
 #[cfg(feature = "device-buffers")]
 pub use replay::device::DevicePyramidPupilReconstruction;
+pub use resident_vector::biquad::CudaBiquadCascade;
+pub use resident_vector::calibration_probe::{CudaCalibrationProbe, CudaDocrimeExcitation};
 pub use resident_vector::centroid::{
     CudaCenterOfGravity, CudaShackHartmannImage, CudaShackHartmannWeightedCentroid,
     CudaWeightedCenterOfGravity,
 };
 pub use resident_vector::curvature::CudaCurvature;
 pub use resident_vector::differential_pupils::{CudaBiOEdgeImage, CudaPyramidImage};
+pub use resident_vector::exposure_mean::CudaExposureMean;
+pub use resident_vector::indexed_reconstruction::CudaIncrementalDenseReconstructor;
+pub use resident_vector::mirror_projection::CudaMirrorProjection;
 pub use resident_vector::ml_llowfs::CudaMlLlowfs;
 pub use resident_vector::pyramid_reconstruction::CudaPyramidReconstructor;
 pub use resident_vector::reconstruction::CudaDenseVectorReconstructor;
@@ -47,7 +52,9 @@ pub use resident_vector::scc_pixel_residual::CudaSccPixelResidual;
 pub use resident_vector::scc_push_pull::CudaSccPushPullResponse;
 pub use resident_vector::scc_spatial_carrier::CudaSccSpatialCarrierDemodulation;
 pub use resident_vector::scc_weighted_reconstruction::CudaSccWeightedRegularizedReconstructor;
-pub use resident_vector::shack_hartmann_block::CudaShackHartmannMeasurementBlock;
+pub use resident_vector::shack_hartmann_block::{
+    CudaShackHartmannMeasurementBlock, CudaShackHartmannReconstruction,
+};
 pub use resident_vector::shack_hartmann_summary::CudaShackHartmannSummary;
 pub use resident_vector::temporal::{
     CudaClosedLoopIntegrator, CudaFrameDelay, CudaIntegrator, CudaLeakyIntegrator,
@@ -72,6 +79,24 @@ pub enum Error {
     #[error("{0}")]
     Invalid(&'static str),
     #[error(transparent)]
+    CalibrationProbe(#[from] filtergraph_algorithms::CalibrationProbePlanError),
+    #[error(transparent)]
+    ModalPushPull(#[from] filtergraph_algorithms::ModalPushPullPlanError),
+    #[error(transparent)]
+    DocrimeExcitation(#[from] filtergraph_algorithms::DocrimeExcitationPlanError),
+    #[error(transparent)]
+    ControllerProjection(#[from] filtergraph_algorithms::ControllerProjectionError),
+    #[error(transparent)]
+    ControllerToVdm(#[from] filtergraph_algorithms::ControllerToVdmError),
+    #[error(transparent)]
+    VdmFeedbackToController(#[from] filtergraph_algorithms::VdmFeedbackToControllerError),
+    #[error(transparent)]
+    PdmProjection(#[from] filtergraph_algorithms::PdmProjectionError),
+    #[error(transparent)]
+    VdmToPdm(#[from] filtergraph_algorithms::VdmToPdmError),
+    #[error(transparent)]
+    PdmFeedbackToVdm(#[from] filtergraph_algorithms::PdmFeedbackToVdmError),
+    #[error(transparent)]
     PyramidPixels(#[from] filtergraph_algorithms::PyramidPixelError),
     #[error(transparent)]
     PyramidPixelParameters(#[from] filtergraph_algorithms::PyramidPixelImagePreparationError),
@@ -81,6 +106,22 @@ pub enum Error {
     CenterOfGravity(#[from] filtergraph_algorithms::CenterOfGravityPlanError),
     #[error(transparent)]
     WeightedCenterOfGravity(#[from] filtergraph_algorithms::WeightedCenterOfGravityPlanError),
+    #[error(transparent)]
+    IndexedReconstruction(#[from] filtergraph_algorithms::IncrementalDenseReconstructionError),
+    #[error(transparent)]
+    IndexedSample(#[from] filtergraph_algorithms::IncrementalDenseReconstructionProcessError),
+    #[error(transparent)]
+    IndexedReconstructorCalibration(
+        #[from] filtergraph_algorithms::IncrementalDenseReconstructionPreparationError,
+    ),
+    #[error(transparent)]
+    ShackHartmannRowReconstruction(
+        #[from] filtergraph_algorithms::ShackHartmannRowReconstructionProcessError,
+    ),
+    #[error(transparent)]
+    ShackHartmannReadoutReconstruction(
+        #[from] filtergraph_algorithms::ShackHartmannReadoutReconstructionError,
+    ),
     #[error(transparent)]
     ShackHartmannRows(
         #[from] filtergraph_algorithms::ShackHartmannMeasurementBlockPreparationError,
@@ -244,6 +285,12 @@ pub enum Error {
             filtergraph_algorithms::ClosedLoopCorrectionPlanError,
         >,
     ),
+    #[error(transparent)]
+    BiquadCascadePlan(#[from] filtergraph_algorithms::BiquadCascadePlanError),
+    #[error(transparent)]
+    BiquadCascade(#[from] filtergraph_algorithms::BiquadCascadeError),
+    #[error(transparent)]
+    ExposureMean(#[from] filtergraph_algorithms::ExposureMeanError),
     #[error("missing CUDA library: {0}")]
     MissingLibrary(&'static str),
     #[error("incompatible CUDA driver or CUDA 13 library")]
