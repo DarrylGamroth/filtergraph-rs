@@ -1,7 +1,7 @@
 //! Resident complete-frame reconstruction of pyramid image signals.
 use std::sync::Arc;
 
-use super::{Arguments, Bindings, ResidentVector, slice};
+use super::{Arguments, Bindings, ResidentVector, reconstruction::ScaledHalfMatrix, slice};
 use crate::{
     Error,
     driver::{DeviceBuffer, Stream, kernel_slice, parameter_buffer, write_parameter},
@@ -41,10 +41,7 @@ impl Plan {
 
 enum Matrix {
     F32(DeviceBuffer<f32>),
-    ScaledHalf {
-        values: DeviceBuffer<u16>,
-        scales: DeviceBuffer<f32>,
-    },
+    ScaledHalf(ScaledHalfMatrix),
 }
 
 fn column_major(values: &[f32], rows: usize, columns: usize) -> Vec<f32> {
@@ -55,10 +52,6 @@ fn column_major(values: &[f32], rows: usize, columns: usize) -> Vec<f32> {
         }
     }
     matrix
-}
-
-fn half_bits(values: ScaledHalfCoefficients<'_>) -> Vec<u16> {
-    values.values.iter().map(|value| value.to_bits()).collect()
 }
 
 impl Matrix {
@@ -74,11 +67,7 @@ impl Matrix {
                 &column_major(values, rows, columns),
             )?)),
             Coefficients::ScaledHalf(values) => {
-                let scales = parameter_buffer(stream, values.row_scales)?;
-                Ok(Self::ScaledHalf {
-                    values: parameter_buffer(stream, &half_bits(values))?,
-                    scales,
-                })
+                Ok(Self::ScaledHalf(ScaledHalfMatrix::new(stream, values)?))
             }
         }
     }
@@ -93,10 +82,7 @@ impl Matrix {
             (Self::F32(matrix), Coefficients::F32(values)) => {
                 write_parameter(matrix, &column_major(values, rows, columns))
             }
-            (Self::ScaledHalf { values, scales }, Coefficients::ScaledHalf(matrix)) => {
-                write_parameter(scales, matrix.row_scales)?;
-                write_parameter(values, &half_bits(matrix))
-            }
+            (Self::ScaledHalf(values), Coefficients::ScaledHalf(matrix)) => values.replace(matrix),
             _ => Err(PreparedGemvError::InvalidCoefficientStorage.into()),
         }
     }
@@ -127,11 +113,11 @@ impl Bindings for Buffers {
                 slices: vec![input, slice(matrix), slice(output), slice(status)],
                 scalars: vec![self.rows],
             },
-            Matrix::ScaledHalf { values, scales } => Arguments {
+            Matrix::ScaledHalf(matrix) => Arguments {
                 slices: vec![
                     input,
-                    slice(values),
-                    slice(scales),
+                    slice(&matrix.values),
+                    slice(&matrix.scales),
                     slice(output),
                     slice(status),
                 ],
@@ -187,7 +173,7 @@ impl CudaPyramidReconstructor {
         let kernel = match (&coefficients, differential) {
             (Coefficients::F32(_), true) => "pyramid_reconstruction_f32",
             (Coefficients::F32(_), false) => "pyramid_pupil_reconstruction_f32",
-            (Coefficients::ScaledHalf(_), _) => "pyramid_pupil_reconstruction_scaled_f16",
+            (Coefficients::ScaledHalf(_), _) => "dense_reconstruction_scaled_f16",
         };
         let replay = ResidentVector::prepare(device, columns, rows, kernel, |stream, _module| {
             Ok(Buffers {

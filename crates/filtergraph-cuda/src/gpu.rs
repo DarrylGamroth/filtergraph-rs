@@ -95,11 +95,21 @@ pub(crate) struct DeviceMatrix {
 
 impl DeviceMatrix {
     pub(crate) fn new(stream: &Arc<Stream>, matrix: &PreparedGemv<f32>) -> Result<Self, Error> {
+        Self::from_row_major(stream, matrix.rows(), matrix.columns(), matrix.matrix())
+    }
+
+    // The caller supplies a validated row-major calibration.
+    pub(crate) fn from_row_major(
+        stream: &Arc<Stream>,
+        rows: usize,
+        columns: usize,
+        matrix: &[f32],
+    ) -> Result<Self, Error> {
         Ok(Self {
-            values: parameter_buffer(stream, matrix.matrix())?,
-            rows: i32::try_from(matrix.rows())
+            values: parameter_buffer(stream, matrix)?,
+            rows: i32::try_from(rows)
                 .map_err(|_| Error::Invalid("too many reconstruction outputs"))?,
-            columns: i32::try_from(matrix.columns())
+            columns: i32::try_from(columns)
                 .map_err(|_| Error::Invalid("too many reconstruction pixels"))?,
         })
     }
