@@ -189,7 +189,7 @@ impl CudaPyramidReconstructor {
             (Coefficients::F32(_), false) => "pyramid_pupil_reconstruction_f32",
             (Coefficients::ScaledHalf(_), _) => "pyramid_pupil_reconstruction_scaled_f16",
         };
-        let replay = ResidentVector::prepare(device, columns, rows, kernel, |stream| {
+        let replay = ResidentVector::prepare(device, columns, rows, kernel, |stream, _module| {
             Ok(Buffers {
                 input: DeviceBuffer::zeroed(stream, columns)?,
                 matrix: Matrix::new(stream, coefficients, rows, columns)?,
