@@ -9,25 +9,8 @@ const NONFINITE_OUTPUT: u32 = 2;
 
 #[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
-pub fn corrector_allocation_demand_f32(
-    demand: &[f32],
-    mut residual: DisjointSlice<f32>,
-    status: &[DeviceAtomicU32],
-) {
-    let lane = thread::index_1d();
-    let i = lane.get();
-    if let Some(residual) = residual.get_mut(lane) {
-        *residual = demand[i];
-        if !residual.is_finite() {
-            status[0].fetch_min(NONFINITE_INPUT, Relaxed);
-        }
-    }
-}
-
-#[launch_contract(domain = 1, block = (256, 1, 1))]
-#[kernel]
 pub fn corrector_allocation_stage_f32(
-    residual: &[f32],
+    input: &[f32],
     projection: &[f32],
     coefficients: &[[f32; 5]],
     limits: &[[f32; 3]],
@@ -41,18 +24,26 @@ pub fn corrector_allocation_stage_f32(
     status: &[DeviceAtomicU32],
     period_lo: u32,
     period_hi: u32,
+    validate_demand: u32,
 ) {
     let status = &status[0];
+    let i = thread::index_1d().get();
+    // The first launch covers the demand even when it is longer than the
+    // corrector command. All input checks run before consulting frame status
+    // so a later block can outrank a previously reported output overflow.
+    if validate_demand != 0 && input.get(i).is_some_and(|value| !value.is_finite()) {
+        status.fetch_min(NONFINITE_INPUT, Relaxed);
+        return;
+    }
     if status.load(Relaxed) != u32::MAX {
         return;
     }
-    let i = thread::index_1d().get();
     let Some(output) = command.get_mut(thread::index_1d()) else {
         return;
     };
     let extent = limits.len();
     let mut filtered = 0.0;
-    for (column, &demand) in residual.iter().enumerate() {
+    for (column, &demand) in input.iter().enumerate() {
         filtered = fma_rn_f32(projection[column * extent + i], demand, filtered);
     }
     if !filtered.is_finite() {
@@ -109,6 +100,7 @@ pub fn corrector_allocation_stage_f32(
 #[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
 pub fn corrector_allocation_residual_f32(
+    initial_demand: &[f32],
     command: &[f32],
     realization: &[f32],
     mut residual: DisjointSlice<f32>,
@@ -124,7 +116,7 @@ pub fn corrector_allocation_residual_f32(
     let Some(output) = residual.get_mut(lane) else {
         return;
     };
-    let mut value = *output;
+    let mut value = initial_demand.get(i).copied().unwrap_or_else(|| *output);
     for (column, &commanded) in command.iter().enumerate() {
         value = fma_rn_f32(-realization[column * extent + i], commanded, value);
     }

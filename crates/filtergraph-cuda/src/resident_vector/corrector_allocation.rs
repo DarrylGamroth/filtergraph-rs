@@ -97,8 +97,9 @@ impl Stage {
         &self,
         slot: usize,
         commands: &DeviceBuffer<f32>,
-        residual: &DeviceBuffer<f32>,
+        input: &DeviceBuffer<f32>,
         status: &DeviceBuffer<u32>,
+        validate_demand: bool,
     ) -> Arguments {
         let previous = &self.slots[1 - slot];
         let next = &self.slots[slot];
@@ -108,7 +109,7 @@ impl Stage {
         );
         Arguments {
             slices: vec![
-                slice(residual),
+                slice(input),
                 slice(&self.command_projection),
                 slice(&self.coefficients),
                 slice(&self.limits),
@@ -121,18 +122,24 @@ impl Stage {
                 slice(&next.counter),
                 slice(status),
             ],
-            scalars: vec![self.update_period as u32, (self.update_period >> 32) as u32],
+            scalars: vec![
+                self.update_period as u32,
+                (self.update_period >> 32) as u32,
+                u32::from(validate_demand),
+            ],
         }
     }
 
     fn residual_arguments(
         &self,
         slot: usize,
+        initial_demand: Option<&DeviceBuffer<f32>>,
         residual: &DeviceBuffer<f32>,
         status: &DeviceBuffer<u32>,
     ) -> Arguments {
         Arguments {
             slices: vec![
+                initial_demand.map_or_else(|| kernel_slice::<f32>(0, 0), slice),
                 slice(&self.slots[slot].current),
                 slice(&self.realization_projection),
                 slice(residual),
@@ -147,7 +154,6 @@ struct Buffers {
     demand: DeviceBuffer<f32>,
     commands: [DeviceBuffer<f32>; 2],
     stages: Vec<Stage>,
-    demand_kernel: Function,
     stage_kernel: Function,
     residual_kernel: Function,
 }
@@ -166,22 +172,26 @@ impl Bindings for Buffers {
         status: &DeviceBuffer<u32>,
     ) -> Result<(), Error> {
         let residual_blocks = (residual.len() as u32).div_ceil(THREADS);
-        Arguments {
-            slices: vec![slice(&self.demand), slice(residual), slice(status)],
-            scalars: vec![],
-        }
-        .launch(&self.demand_kernel, residual_blocks, stream)?;
         for (index, stage) in self.stages.iter().enumerate() {
-            let stage_blocks = (stage.limits.len() as u32).div_ceil(THREADS);
+            let initial_demand = (index == 0).then_some(&self.demand);
+            let stage_lanes = stage
+                .limits
+                .len()
+                .max(initial_demand.map_or(0, DeviceBuffer::len));
+            let stage_blocks = (stage_lanes as u32).div_ceil(THREADS);
             stage
-                .command_arguments(slot, &self.commands[slot], residual, status)
+                .command_arguments(
+                    slot,
+                    &self.commands[slot],
+                    initial_demand.unwrap_or(residual),
+                    status,
+                    initial_demand.is_some(),
+                )
                 .launch(&self.stage_kernel, stage_blocks, stream)?;
             if index + 1 < self.stages.len() {
-                stage.residual_arguments(slot, residual, status).launch(
-                    &self.residual_kernel,
-                    residual_blocks,
-                    stream,
-                )?;
+                stage
+                    .residual_arguments(slot, initial_demand, residual, status)
+                    .launch(&self.residual_kernel, residual_blocks, stream)?;
             }
         }
         Ok(())
@@ -197,7 +207,12 @@ impl Bindings for Buffers {
         self.stages
             .last()
             .expect("allocation has stages")
-            .residual_arguments(slot, residual, status)
+            .residual_arguments(
+                slot,
+                (self.stages.len() == 1).then_some(&self.demand),
+                residual,
+                status,
+            )
     }
 }
 
@@ -242,7 +257,6 @@ impl CudaCorrectorAllocation {
                         DeviceBuffer::zeroed(stream, command_count)?,
                     ],
                     stages,
-                    demand_kernel: module.load_function("corrector_allocation_demand_f32")?,
                     stage_kernel: module.load_function("corrector_allocation_stage_f32")?,
                     residual_kernel: module.load_function("corrector_allocation_residual_f32")?,
                 })
