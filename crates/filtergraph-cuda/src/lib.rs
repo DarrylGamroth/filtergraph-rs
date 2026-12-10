@@ -43,7 +43,9 @@ pub use resident_vector::ml_llowfs::CudaMlLlowfs;
 pub use resident_vector::pyramid_reconstruction::CudaPyramidReconstructor;
 pub use resident_vector::reconstruction::CudaDenseVectorReconstructor;
 pub use resident_vector::scc_correction::CudaSccCorrection;
-pub use resident_vector::shack_hartmann_block::CudaShackHartmannMeasurementBlock;
+pub use resident_vector::shack_hartmann_block::{
+    CudaShackHartmannMeasurementBlock, CudaShackHartmannReconstruction,
+};
 pub use resident_vector::shack_hartmann_summary::CudaShackHartmannSummary;
 pub use resident_vector::temporal::{
     CudaClosedLoopIntegrator, CudaFrameDelay, CudaIntegrator, CudaLeakyIntegrator,
@@ -77,6 +79,14 @@ pub enum Error {
     CenterOfGravity(#[from] filtergraph_algorithms::CenterOfGravityPlanError),
     #[error(transparent)]
     WeightedCenterOfGravity(#[from] filtergraph_algorithms::WeightedCenterOfGravityPlanError),
+    #[error(transparent)]
+    ShackHartmannRowReconstruction(
+        #[from] filtergraph_algorithms::ShackHartmannRowReconstructionProcessError,
+    ),
+    #[error(transparent)]
+    ShackHartmannReadoutReconstruction(
+        #[from] filtergraph_algorithms::ShackHartmannReadoutReconstructionError,
+    ),
     #[error(transparent)]
     ShackHartmannRows(
         #[from] filtergraph_algorithms::ShackHartmannMeasurementBlockPreparationError,
