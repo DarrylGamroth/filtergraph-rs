@@ -42,11 +42,6 @@ pub(crate) struct Blas {
     _library: Library,
 }
 
-// cuBLAS handles may be used across threads. The handle configuration is fixed,
-// graph preparation and teardown are serialized, and each owner uses its own stream.
-unsafe impl Send for Blas {}
-unsafe impl Sync for Blas {}
-
 impl Blas {
     pub(crate) fn new(stream: &Arc<Stream>) -> Result<Self, Error> {
         #[cfg(windows)]

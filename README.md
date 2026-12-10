@@ -232,10 +232,21 @@ significands to preserve the slew bound even when the host flushes subnormals
 to zero. Constraint feedback uses the host's floating-point subtraction mode.
 The CUDA kernel retains subnormals.
 
+`CudaModalCorrection::optical_gain` multiplies each reconstructed mode by
+its prepared reciprocal gain. `::physical_offset_reference` adds the signed
+reference correction, which the CPU plan computes when a calibration changes.
+When the reference residual uses the same schema, coordinates and units as the
+reconstructed modes, `::optical_gain_with_physical_offset_reference` runs
+both stages in one kernel. The optical product rounds to FP32 before addition.
+A producer can write directly to `input_device_address()`. On success,
+`output_device_address()` exposes the result and `download_physical_offset()`
+returns the matching calibration from host memory. Rejected frames preserve
+both publications. Each fused replay downloads one four-byte status.
+
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Twenty have Rust CUDA execution paths with the scopes shown below.
+declarations. Twenty-two have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
@@ -248,8 +259,9 @@ declarations. Twenty have Rust CUDA execution paths with the scopes shown below.
 | `CudaPdmOffsetGraph` | `pdm-system-flat-f32`, `pdm-engineering-offset-f32` | Physical actuator commands, standalone or fused in system-flat then engineering-offset order |
 | `CudaVdmShapeOffset` | `vdm-shape-offset-f32` | Resident independent VDM commands with a prepared physical shape offset |
 | `CudaCommandConditioning` | `pdm-command-f32`, `tip-tilt-command-f32`, `vector-conditioning-f32` | Range and optional slew conditioning with resident demanded command, feedback and history |
+| `CudaModalCorrection` | `optical-gain-correction-f32`, `physical-offset-reference-f32` | Standalone or fused modal correction with resident operands and matched physical-offset telemetry |
 
-The other 68 declarations still require CUDA implementations. The released FGN
+The other 66 declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
 

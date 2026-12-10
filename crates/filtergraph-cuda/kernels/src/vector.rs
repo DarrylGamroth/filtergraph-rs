@@ -1,142 +1,87 @@
 use cuda_device::atomic::{AtomicOrdering, DeviceAtomicU32};
 use cuda_device::float::fma_rn_f32;
-use cuda_device::kernel;
-use cuda_device::thread::{blockDim_x, blockIdx_x, gridDim_x, threadIdx_x};
+use cuda_device::{DisjointSlice, kernel, launch_contract, thread};
 
 const NONFINITE_INPUT: u32 = 1;
 const NONFINITE_OUTPUT: u32 = 2;
 
-// The host supplies live, aligned vector allocations of `extent` elements,
-// checked one-dimensional launch geometry, and finite scales and offsets.
-// The candidate output and status are disjoint from the inputs and each other.
-// Status starts at u32::MAX. Input failures take precedence across all threads.
-
+#[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
-pub unsafe fn vector_linear_combination_f32(
-    left: u64,
-    right: u64,
-    candidate_output: u64,
-    status: u64,
-    extent: u32,
+pub fn vector_linear_combination_f32(
+    left: &[f32],
+    right: &[f32],
+    mut output: DisjointSlice<f32>,
+    status: &[DeviceAtomicU32],
     left_scale: f32,
     right_scale: f32,
 ) {
-    unsafe {
-        combine(
-            left,
-            right,
-            None,
-            candidate_output,
-            status,
-            extent,
-            left_scale,
-            right_scale,
-        );
+    let index = thread::index_1d();
+    let i = index.get();
+    if i >= left.len() || i >= right.len() || status.is_empty() {
+        return;
+    }
+    if let Some(out) = output.get_mut(index) {
+        let l = left[i];
+        let r = right[i];
+        let value = fma_rn_f32(left_scale, l, right_scale * r);
+        store(out, value, l, r, status);
     }
 }
 
+#[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
-pub unsafe fn vector_offset_f32(
-    requested: u64,
-    offset: u64,
-    candidate_output: u64,
-    status: u64,
-    extent: u32,
+pub fn vector_offset_f32(
+    requested: &[f32],
+    offset: &[f32],
+    mut output: DisjointSlice<f32>,
+    status: &[DeviceAtomicU32],
 ) {
-    let requested = requested as *const f32;
-    let offset = offset as *const f32;
-    let candidate_output = candidate_output as *mut f32;
-    let mut index = blockIdx_x() * blockDim_x() + threadIdx_x();
-    let stride = gridDim_x() * blockDim_x();
-    let mut failure = u32::MAX;
-    while index < extent {
-        let i = index as usize;
-        let requested = unsafe { requested.add(i).read() };
-        let result = requested + unsafe { offset.add(i).read() };
-        unsafe { candidate_output.add(i).write(result) };
-        if !result.is_finite() {
-            failure = failure.min(if requested.is_finite() {
-                NONFINITE_OUTPUT
-            } else {
-                NONFINITE_INPUT
-            });
-        }
-        index += stride;
+    let index = thread::index_1d();
+    let i = index.get();
+    if i >= requested.len() || i >= offset.len() || status.is_empty() {
+        return;
     }
-    unsafe { report_failure(status, failure) };
+    if let Some(out) = output.get_mut(index) {
+        let request = requested[i];
+        let bias = offset[i];
+        store(out, request + bias, request, bias, status);
+    }
 }
 
+#[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
-pub unsafe fn vector_linear_combination_offset_f32(
-    left: u64,
-    right: u64,
-    offset: u64,
-    candidate_output: u64,
-    status: u64,
-    extent: u32,
+pub fn vector_linear_combination_offset_f32(
+    left: &[f32],
+    right: &[f32],
+    offset: &[f32],
+    mut output: DisjointSlice<f32>,
+    status: &[DeviceAtomicU32],
     left_scale: f32,
     right_scale: f32,
 ) {
-    unsafe {
-        combine(
-            left,
-            right,
-            Some(offset as *const f32),
-            candidate_output,
-            status,
-            extent,
-            left_scale,
-            right_scale,
-        );
+    let index = thread::index_1d();
+    let i = index.get();
+    if i >= left.len() || i >= right.len() || i >= offset.len() || status.is_empty() {
+        return;
+    }
+    if let Some(out) = output.get_mut(index) {
+        let l = left[i];
+        let r = right[i];
+        // Round the right product, then the FMA, then the offset addition.
+        let sum = fma_rn_f32(left_scale, l, right_scale * r);
+        store(out, sum + offset[i], l, r, status);
     }
 }
 
 #[inline(always)]
-unsafe fn combine(
-    left: u64,
-    right: u64,
-    offset: Option<*const f32>,
-    candidate_output: u64,
-    status: u64,
-    extent: u32,
-    left_scale: f32,
-    right_scale: f32,
-) {
-    let left = left as *const f32;
-    let right = right as *const f32;
-    let candidate_output = candidate_output as *mut f32;
-    let mut index = blockIdx_x() * blockDim_x() + threadIdx_x();
-    let stride = gridDim_x() * blockDim_x();
-    let mut failure = u32::MAX;
-    while index < extent {
-        let i = index as usize;
-        let left = unsafe { left.add(i).read() };
-        let right = unsafe { right.add(i).read() };
-        // Round the right product, then the FMA, then the optional offset add.
-        let combination = fma_rn_f32(left_scale, left, right_scale * right);
-        let result = match offset {
-            Some(offset) => combination + unsafe { offset.add(i).read() },
-            None => combination,
+fn store(out: &mut f32, value: f32, left: f32, right: f32, status: &[DeviceAtomicU32]) {
+    *out = value;
+    if !value.is_finite() {
+        let failure = if left.is_finite() && right.is_finite() {
+            NONFINITE_OUTPUT
+        } else {
+            NONFINITE_INPUT
         };
-        unsafe { candidate_output.add(i).write(result) };
-        // Nonfinite operands remain nonfinite even with a zero scale. A finite
-        // offset also cannot turn a nonfinite combination into a finite result.
-        if !result.is_finite() {
-            failure = failure.min(if left.is_finite() && right.is_finite() {
-                NONFINITE_OUTPUT
-            } else {
-                NONFINITE_INPUT
-            });
-        }
-        index += stride;
-    }
-    unsafe { report_failure(status, failure) };
-}
-
-#[inline(always)]
-unsafe fn report_failure(status: u64, failure: u32) {
-    if failure != u32::MAX {
-        let status = unsafe { DeviceAtomicU32::from_ptr(status as *mut u32) };
-        status.fetch_min(failure, AtomicOrdering::Relaxed);
+        status[0].fetch_min(failure, AtomicOrdering::Relaxed);
     }
 }

@@ -9,8 +9,8 @@ use filtergraph_algorithms::{
 use crate::{
     Error,
     driver::{
-        DeviceBuffer, Function, Module, Stream, kernel_arg, memcpy_dtod_async, memset_d8_async,
-        parameter_buffer, write_parameter,
+        DeviceBuffer, Function, Module, Stream, kernel_arg, kernel_slice, memcpy_dtod_async,
+        memset_d8_async, parameter_buffer, write_parameter,
     },
 };
 
@@ -32,6 +32,7 @@ pub(super) enum Operation {
     PupilFlux {
         function: Function,
         input: u64,
+        input_len: u64,
         output: u64,
         origins: [u64; PYRAMID_PUPIL_COUNT],
         image_columns: u64,
@@ -75,7 +76,8 @@ fn checked_extent<T>(len: usize) -> Result<u64, Error> {
 pub(crate) const THREADS: u32 = 256;
 
 pub(crate) fn grid(len: u64) -> (u32, u32, u32) {
-    (len.div_ceil(u64::from(THREADS)).min(65_535) as u32, 1, 1)
+    // The host bounds every port's byte extent to UInt32 before capture.
+    (len.div_ceil(u64::from(THREADS)) as u32, 1, 1)
 }
 
 fn selection_indices(plan: &PixelSelectionPlan<f32>) -> Vec<u64> {
@@ -119,7 +121,7 @@ impl Operation {
         input: u64,
         output: u64,
     ) -> Result<Self, Error> {
-        let (_, image_columns) = plan.image_size();
+        let (image_rows, image_columns) = plan.image_size();
         let (pupil_rows, pupil_columns) = plan.pupil_size();
         let origins = plan
             .pupil_origins()
@@ -127,6 +129,7 @@ impl Operation {
         Ok(Self::PupilFlux {
             function: module.load_function("pyramid_pupil_flux")?,
             input,
+            input_len: (image_rows * image_columns) as u64,
             output,
             origins,
             image_columns: image_columns as u64,
@@ -304,24 +307,28 @@ impl Operation {
                     len,
                     ..
                 } => {
+                    let slices = [
+                        kernel_slice::<u16>(*input, *len),
+                        kernel_slice::<f32>(flat.cu_deviceptr(), *len),
+                        kernel_slice::<f32>(background.cu_deviceptr(), *len),
+                        kernel_slice::<f32>(*output, *len),
+                    ];
+                    let mut args = slices
+                        .each_ref()
+                        .map(|pair| pair.each_ref().map(kernel_arg));
                     launch_kernel_on_stream(
                         function,
                         grid(*len),
                         (THREADS, 1, 1),
                         0,
                         stream,
-                        &mut [
-                            kernel_arg(input),
-                            kernel_arg(&flat.cu_deviceptr()),
-                            kernel_arg(&background.cu_deviceptr()),
-                            kernel_arg(output),
-                            kernel_arg(len),
-                        ],
+                        args.as_flattened_mut(),
                     )?;
                 }
                 Self::PupilFlux {
                     function,
                     input,
+                    input_len,
                     output,
                     origins,
                     image_columns,
@@ -330,15 +337,19 @@ impl Operation {
                 } => {
                     let blocks = pupil_pixels.div_ceil(u64::from(THREADS)).min(256) as u32;
                     memset_d8_async(*output, 0, PYRAMID_PUPIL_COUNT * size_of::<f64>(), stream)?;
+                    let input = kernel_slice::<u16>(*input, *input_len);
+                    let output = kernel_slice::<f64>(*output, PYRAMID_PUPIL_COUNT as u64);
                     launch_kernel_on_stream(
                         function,
                         (blocks, PYRAMID_PUPIL_COUNT as u32, 1),
                         (THREADS, 1, 1),
-                        THREADS * size_of::<u64>() as u32,
+                        0,
                         stream,
                         &mut [
-                            kernel_arg(input),
-                            kernel_arg(output),
+                            kernel_arg(&input[0]),
+                            kernel_arg(&input[1]),
+                            kernel_arg(&output[0]),
+                            kernel_arg(&output[1]),
                             kernel_arg(&origins[0]),
                             kernel_arg(&origins[1]),
                             kernel_arg(&origins[2]),
@@ -355,39 +366,50 @@ impl Operation {
                     output,
                     len,
                 } => {
+                    let slices = [
+                        kernel_slice::<f32>(*input, *len),
+                        kernel_slice::<u8>(*output, *len),
+                    ];
+                    let mut args = slices
+                        .each_ref()
+                        .map(|pair| pair.each_ref().map(kernel_arg));
                     launch_kernel_on_stream(
                         function,
                         grid(*len),
                         (THREADS, 1, 1),
                         0,
                         stream,
-                        &mut [kernel_arg(input), kernel_arg(output), kernel_arg(len)],
+                        args.as_flattened_mut(),
                     )?;
                 }
                 Self::Select {
                     function,
+                    plan,
                     indices,
                     input,
                     output,
                     len,
-                    ..
                 } => {
+                    let slices = [
+                        kernel_slice::<f32>(*input, plan.image_extent() as u64),
+                        kernel_slice::<u64>(indices.cu_deviceptr(), *len),
+                        kernel_slice::<f32>(*output, *len),
+                    ];
+                    let mut args = slices
+                        .each_ref()
+                        .map(|pair| pair.each_ref().map(kernel_arg));
                     launch_kernel_on_stream(
                         function,
                         grid(*len),
                         (THREADS, 1, 1),
                         0,
                         stream,
-                        &mut [
-                            kernel_arg(input),
-                            kernel_arg(&indices.cu_deviceptr()),
-                            kernel_arg(output),
-                            kernel_arg(len),
-                        ],
+                        args.as_flattened_mut(),
                     )?;
                 }
                 Self::Extract {
                     function,
+                    plan,
                     origins,
                     input,
                     output,
@@ -395,23 +417,29 @@ impl Operation {
                     row_stride,
                     region_columns,
                     pixels_per_region,
-                    ..
                 } => {
+                    let slices = [
+                        kernel_slice::<f32>(*input, plan.image_extent() as u64),
+                        kernel_slice::<u64>(origins.cu_deviceptr(), origins.len() as u64),
+                        kernel_slice::<f32>(*output, *len),
+                    ];
+                    let mut args: Vec<_> = slices
+                        .iter()
+                        .flatten()
+                        .map(kernel_arg)
+                        .chain([
+                            kernel_arg(row_stride),
+                            kernel_arg(region_columns),
+                            kernel_arg(pixels_per_region),
+                        ])
+                        .collect();
                     launch_kernel_on_stream(
                         function,
                         grid(*len),
                         (THREADS, 1, 1),
                         0,
                         stream,
-                        &mut [
-                            kernel_arg(input),
-                            kernel_arg(&origins.cu_deviceptr()),
-                            kernel_arg(output),
-                            kernel_arg(len),
-                            kernel_arg(row_stride),
-                            kernel_arg(region_columns),
-                            kernel_arg(pixels_per_region),
-                        ],
+                        &mut args,
                     )?;
                 }
             }

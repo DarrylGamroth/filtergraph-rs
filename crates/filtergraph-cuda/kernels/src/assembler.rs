@@ -1,79 +1,62 @@
-use cuda_device::kernel;
-use cuda_device::thread::{blockDim_x, blockIdx_x, gridDim_x, threadIdx_x};
+use cuda_device::atomic::{AtomicOrdering, DeviceAtomicU32};
+use cuda_device::{kernel, launch_contract, thread};
 
+#[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
-pub unsafe fn assemble_detector_frame_block(
-    block: u64,
-    detector_indices: u64,
-    frame: u64,
-    block_elements: u64,
-    block_start: u64,
+pub fn assemble_detector_frame_block(
+    block: &[u32],
+    detector_indices: &[u32],
+    frame: &[DeviceAtomicU32],
+    block_start: &[u64],
 ) {
-    // Treat detector values as binary32 encodings so all bits survive assembly.
-    let block = block as *const u32;
-    let detector_indices = detector_indices as *const u32;
-    let frame = frame as *mut u32;
-    unsafe {
-        scatter_block(
-            detector_indices,
-            block_elements,
-            block_start,
-            |index, _, destination| {
-                frame.add(destination).write(block.add(index).read());
-            },
-        );
+    let index = thread::index_1d().get();
+    if index < block.len()
+        && let Some(packed) = packed_index(index, block_start, detector_indices.len())
+    {
+        // Copy binary32 encodings so all bits survive assembly.
+        store_pixel(frame, detector_indices[packed] as usize, block[index]);
     }
 }
 
+#[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
-pub unsafe fn calibrate_and_assemble_detector_block(
-    raw: u64,
-    detector_indices: u64,
-    frame: u64,
-    block_elements: u64,
-    block_start: u64,
-    flat: u64,
-    background: u64,
+pub fn calibrate_and_assemble_detector_block(
+    raw: &[u16],
+    detector_indices: &[u32],
+    frame: &[DeviceAtomicU32],
+    block_start: &[u64],
+    flat: &[f32],
+    background: &[f32],
 ) {
-    let raw = raw as *const u16;
-    let frame = frame as *mut f32;
-    let flat = flat as *const f32;
-    let background = background as *const f32;
-    unsafe {
-        scatter_block(
-            detector_indices as *const u32,
-            block_elements,
-            block_start,
-            |index, packed, destination| {
-                let value = super::detector::calibrate_pixel(
-                    raw.add(index).read(),
-                    flat.add(packed).read(),
-                    background.add(packed).read(),
-                );
-                frame.add(destination).write(value);
-            },
-        );
+    let index = thread::index_1d().get();
+    if index < raw.len()
+        && let Some(packed) = packed_index(index, block_start, detector_indices.len())
+        && packed < flat.len()
+        && packed < background.len()
+    {
+        let value = super::detector::calibrate_pixel(raw[index], flat[packed], background[packed]);
+        store_pixel(frame, detector_indices[packed] as usize, value.to_bits());
     }
 }
 
 #[inline(always)]
-unsafe fn scatter_block(
-    detector_indices: *const u32,
-    block_elements: u64,
-    block_start: u64,
-    store: impl Fn(usize, usize, usize),
-) {
-    let start = unsafe { (block_start as *const u64).read() };
-    let mut index = u64::from(blockIdx_x()) * u64::from(blockDim_x()) + u64::from(threadIdx_x());
-    let stride = u64::from(gridDim_x()) * u64::from(blockDim_x());
-    while index < block_elements {
-        // The admitted ordinal selects one complete block of the validated
-        // mapping. Each sample maps to a distinct in-bounds detector element.
-        unsafe {
-            let packed = (start + index) as usize;
-            let destination = detector_indices.add(packed).read() as usize;
-            store(index as usize, packed, destination);
-        }
-        index += stride;
+fn packed_index(index: usize, block_start: &[u64], detector_extent: usize) -> Option<usize> {
+    if block_start.is_empty() {
+        return None;
+    }
+    let packed = index.checked_add(block_start[0] as usize)?;
+    if packed < detector_extent {
+        Some(packed)
+    } else {
+        None
+    }
+}
+
+#[inline(always)]
+fn store_pixel(frame: &[DeviceAtomicU32], destination: usize, bits: u32) {
+    // The detector map selects each destination from data, so a thread token
+    // cannot witness its uniqueness. The stream orders publication after the scatter.
+    if destination < frame.len() {
+        frame[destination].store(bits, AtomicOrdering::Relaxed);
     }
 }

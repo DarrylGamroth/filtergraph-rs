@@ -2,14 +2,13 @@ use super::Pipeline;
 use crate::{
     Error,
     driver::{
-        DeviceBuffer, Function, Graph, PinnedHostBuffer, capture, kernel_arg, memcpy_dtoh_async,
-        memcpy_htod_async, pinned,
+        DeviceBuffer, Function, Graph, PinnedHostBuffer, capture, kernel_arg, kernel_slice,
+        memcpy_dtoh_async, memcpy_htod_async, pinned,
     },
-    gpu::lock_lifecycle,
+    gpu::{GraphResources, lock_lifecycle},
 };
 use cuda_core::launch_kernel_on_stream;
 use filtergraph_algorithms::{PreparedGemv, PyramidPixelImagePlan};
-use std::mem::ManuallyDrop;
 
 const PORT_COUNT: usize = 4;
 const THREADS: u32 = 256;
@@ -30,8 +29,19 @@ fn capture_device(
     host_status: &mut PinnedHostBuffer<i32>,
 ) -> Result<Graph, Error> {
     let stream = &pipeline.gpu.stream;
-    let pixels_len = pipeline.pyramid.pixels.len() as u32;
-    let reconstructed_len = pipeline.reconstructed.len() as u32;
+    let buffers = [
+        kernel_slice::<u64>(device_ports.cu_deviceptr(), device_ports.len() as u64),
+        kernel_slice::<f32>(
+            pipeline.pyramid.pixels.cu_deviceptr(),
+            pipeline.pyramid.pixels.len() as u64,
+        ),
+        kernel_slice::<f32>(pipeline.pyramid.mean.cu_deviceptr(), 1),
+        kernel_slice::<f32>(
+            pipeline.reconstructed.cu_deviceptr(),
+            pipeline.reconstructed.len() as u64,
+        ),
+        kernel_slice::<i32>(pipeline.status.cu_deviceptr(), 1),
+    ];
 
     capture(stream, || {
         // The graph borrows only retained allocations. Each replay installs its
@@ -61,15 +71,10 @@ fn capture_device(
                 (THREADS, 1, 1),
                 0,
                 stream,
-                &mut [
-                    kernel_arg(&device_ports.cu_deviceptr()),
-                    kernel_arg(&pipeline.pyramid.pixels.cu_deviceptr()),
-                    kernel_arg(&pixels_len),
-                    kernel_arg(&pipeline.pyramid.mean.cu_deviceptr()),
-                    kernel_arg(&pipeline.reconstructed.cu_deviceptr()),
-                    kernel_arg(&reconstructed_len),
-                    kernel_arg(&pipeline.status.cu_deviceptr()),
-                ],
+                buffers
+                    .each_ref()
+                    .map(|view| view.each_ref().map(kernel_arg))
+                    .as_flattened_mut(),
             )?;
             memcpy_dtoh_async(
                 host_status.as_mut_ptr(),
@@ -87,7 +92,7 @@ fn capture_device(
 /// The input and outputs stay on the device. Each replay transfers an address
 /// descriptor to the GPU and a completion status back to the CPU.
 pub struct DevicePyramidPupilReconstruction {
-    prepared: ManuallyDrop<PreparedDevice>,
+    prepared: GraphResources<PreparedDevice>,
     faulted: bool,
 }
 
@@ -124,20 +129,23 @@ impl DevicePyramidPupilReconstruction {
             pipeline.pyramid.mean.cu_deviceptr(),
             pipeline.reconstructed.cu_deviceptr(),
         ];
-        // Warm replay using the internal buffers. The output writes alias the
-        // corresponding scratch reads exactly, with one writer per element.
+        // Warm replay using internal buffers. Publication skips copies to the
+        // corresponding source addresses.
         host_ports
             .as_mut_slice()
             .copy_from_slice(&scratch_addresses);
         drop(lifecycle);
         let mut chain = Self {
-            prepared: ManuallyDrop::new(PreparedDevice {
-                graph,
-                pipeline,
-                _device_ports: device_ports,
-                host_ports,
-                host_status,
-            }),
+            prepared: GraphResources::new(
+                pipeline.gpu.stream.clone(),
+                PreparedDevice {
+                    graph,
+                    pipeline,
+                    _device_ports: device_ports,
+                    host_ports,
+                    host_status,
+                },
+            ),
             faulted: false,
         };
         chain.prepared.graph.upload()?;
@@ -148,7 +156,9 @@ impl DevicePyramidPupilReconstruction {
 
     fn launch(&mut self) -> Result<(), Error> {
         self.faulted = true;
-        let launch = self.prepared.graph.launch();
+        // SAFETY: Prepared retains the pipeline and descriptor. Warm-up supplies its own
+        // buffers, and process requires valid external ranges through synchronization.
+        let launch = unsafe { self.prepared.graph.launch() };
         let completion = self.prepared.pipeline.gpu.stream.synchronize();
         launch?;
         completion?;
@@ -216,16 +226,6 @@ impl DevicePyramidPupilReconstruction {
         pipeline.gpu.stream.synchronize()?;
         self.faulted = false;
         Ok(())
-    }
-}
-
-impl Drop for DevicePyramidPupilReconstruction {
-    fn drop(&mut self) {
-        let _lifecycle = lock_lifecycle();
-        if self.prepared.pipeline.gpu.stream.synchronize().is_ok() {
-            // The graph no longer has any in-flight use of retained buffers.
-            unsafe { ManuallyDrop::drop(&mut self.prepared) };
-        }
     }
 }
 

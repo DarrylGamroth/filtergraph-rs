@@ -1,127 +1,107 @@
 use cuda_device::atomic::{AtomicOrdering, DeviceAtomicU32};
-use cuda_device::kernel;
-use cuda_device::thread::{blockDim_x, blockIdx_x, gridDim_x, threadIdx_x};
+use cuda_device::{DisjointSlice, kernel, launch_contract, thread};
 
 const SECOND_STAGE: u32 = 1 << 31;
 
-// The host supplies live, aligned vectors of at most 2^30 - 1 elements, with
-// finite prepared offsets. The candidate output and status are disjoint from
-// the inputs and each other. Status starts at u32::MAX. The lowest failure rank
-// wins, ordered by stage, then actuator, then input before output.
-
+#[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
-pub unsafe fn pdm_system_flat_f32(
-    requested: u64,
-    system_flat: u64,
-    candidate_output: u64,
-    status: u64,
-    extent: u32,
+pub fn pdm_system_flat_f32(
+    requested: &[f32],
+    system_flat: &[f32],
+    mut output: DisjointSlice<f32>,
+    status: &[DeviceAtomicU32],
 ) {
-    unsafe {
-        apply_offsets(
-            requested,
-            Some(system_flat as *const f32),
-            None,
-            candidate_output,
+    let index = thread::index_1d();
+    let i = index.get();
+    if i >= requested.len() || i >= system_flat.len() || status.is_empty() {
+        return;
+    }
+    if let Some(out) = output.get_mut(index) {
+        let request = requested[i];
+        store(out, request, request + system_flat[i], 2 * i as u32, status);
+    }
+}
+
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+pub fn pdm_engineering_offset_f32(
+    requested: &[f32],
+    engineering_offset: &[f32],
+    mut output: DisjointSlice<f32>,
+    status: &[DeviceAtomicU32],
+) {
+    let index = thread::index_1d();
+    let i = index.get();
+    if i >= requested.len() || i >= engineering_offset.len() || status.is_empty() {
+        return;
+    }
+    if let Some(out) = output.get_mut(index) {
+        let request = requested[i];
+        store(
+            out,
+            request,
+            offset_sum(request, engineering_offset[i]),
+            2 * i as u32,
             status,
-            extent,
         );
     }
 }
 
+#[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
-pub unsafe fn pdm_engineering_offset_f32(
-    requested: u64,
-    engineering_offset: u64,
-    candidate_output: u64,
-    status: u64,
-    extent: u32,
+pub fn pdm_system_flat_engineering_offset_f32(
+    requested: &[f32],
+    system_flat: &[f32],
+    engineering_offset: &[f32],
+    mut output: DisjointSlice<f32>,
+    status: &[DeviceAtomicU32],
 ) {
-    unsafe {
-        apply_offsets(
-            requested,
-            None,
-            Some(engineering_offset as *const f32),
-            candidate_output,
-            status,
-            extent,
-        );
+    let index = thread::index_1d();
+    let i = index.get();
+    if i >= requested.len()
+        || i >= system_flat.len()
+        || i >= engineering_offset.len()
+        || status.is_empty()
+    {
+        return;
     }
-}
-
-#[kernel]
-pub unsafe fn pdm_system_flat_engineering_offset_f32(
-    requested: u64,
-    system_flat: u64,
-    engineering_offset: u64,
-    candidate_output: u64,
-    status: u64,
-    extent: u32,
-) {
-    unsafe {
-        apply_offsets(
-            requested,
-            Some(system_flat as *const f32),
-            Some(engineering_offset as *const f32),
-            candidate_output,
-            status,
-            extent,
-        );
+    if let Some(out) = output.get_mut(index) {
+        let request = requested[i];
+        let flat = request + system_flat[i];
+        let rank = 2 * i as u32;
+        if flat.is_finite() {
+            store(
+                out,
+                flat,
+                offset_sum(flat, engineering_offset[i]),
+                SECOND_STAGE | rank,
+                status,
+            );
+        } else {
+            status[0].fetch_min(
+                rank + u32::from(request.is_finite()),
+                AtomicOrdering::Relaxed,
+            );
+        }
     }
 }
 
 #[inline(always)]
-unsafe fn apply_offsets(
-    requested: u64,
-    system_flat: Option<*const f32>,
-    engineering_offset: Option<*const f32>,
-    candidate_output: u64,
-    status: u64,
-    extent: u32,
-) {
-    let requested = requested as *const f32;
-    let candidate_output = candidate_output as *mut f32;
-    let engineering_stage = if system_flat.is_some() {
-        SECOND_STAGE
+fn offset_sum(requested: f32, offset: f32) -> f32 {
+    // A zero engineering offset preserves the sign of the command.
+    if offset == 0.0 {
+        requested
     } else {
-        0
-    };
-    let mut index = u64::from(blockIdx_x()) * u64::from(blockDim_x()) + u64::from(threadIdx_x());
-    let stride = u64::from(gridDim_x()) * u64::from(blockDim_x());
-    let mut failure = u32::MAX;
-    while index < u64::from(extent) {
-        let i = index as usize;
-        let actuator_rank = 2 * index as u32;
-        let requested = unsafe { requested.add(i).read() };
-        let with_system_flat = match system_flat {
-            Some(system_flat) => requested + unsafe { system_flat.add(i).read() },
-            None => requested,
-        };
-        if !with_system_flat.is_finite() {
-            failure = failure.min(actuator_rank + u32::from(requested.is_finite()));
-        } else {
-            let result = match engineering_offset {
-                Some(engineering_offset) => {
-                    let offset = unsafe { engineering_offset.add(i).read() };
-                    // Preserve the request's sign for either encoding of zero.
-                    if offset == 0.0 {
-                        with_system_flat
-                    } else {
-                        with_system_flat + offset
-                    }
-                }
-                None => with_system_flat,
-            };
-            if result.is_finite() {
-                unsafe { candidate_output.add(i).write(result) };
-            } else {
-                failure = failure.min(engineering_stage | (actuator_rank + 1));
-            }
-        }
-        index += stride;
+        requested + offset
     }
-    if failure != u32::MAX {
-        let status = unsafe { DeviceAtomicU32::from_ptr(status as *mut u32) };
-        status.fetch_min(failure, AtomicOrdering::Relaxed);
+}
+
+#[inline(always)]
+fn store(out: &mut f32, input: f32, value: f32, rank: u32, status: &[DeviceAtomicU32]) {
+    if value.is_finite() {
+        *out = value;
+    } else {
+        // Order by stage, actuator, then input before output.
+        status[0].fetch_min(rank + u32::from(input.is_finite()), AtomicOrdering::Relaxed);
     }
 }

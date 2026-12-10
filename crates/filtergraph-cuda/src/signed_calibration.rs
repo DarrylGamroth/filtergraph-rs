@@ -1,4 +1,4 @@
-use std::{mem::ManuallyDrop, sync::Arc};
+use std::sync::Arc;
 
 use cuda_core::launch_kernel_on_stream;
 use filtergraph_algorithms::{
@@ -10,11 +10,11 @@ use filtergraph_algorithms::{
 use crate::{
     Error,
     driver::{
-        DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_arg,
+        DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_arg, kernel_slice,
         kernel_stream, load_kernels, memcpy_dtoh_async, memcpy_htod_async, memset_d8_async,
         parameter_buffer, pinned,
     },
-    gpu::lock_lifecycle,
+    gpu::{GraphResources, lock_lifecycle},
     graph::operations::{THREADS, grid},
 };
 
@@ -39,7 +39,7 @@ struct Prepared {
 /// with graph capture.
 pub struct CudaPixelCalibrationF32 {
     plan: PixelCalibrationPlan<f32, f32>,
-    prepared: ManuallyDrop<Prepared>,
+    prepared: GraphResources<Prepared>,
     faulted: bool,
 }
 
@@ -54,7 +54,7 @@ impl CudaPixelCalibrationF32 {
         let columns = formats[0].shape()[1];
         let elements = plan.len();
         // The portable declaration guarantees that the pixel byte extent fits u32.
-        let len = elements as u32;
+        let len = elements as u64;
 
         let lifecycle = lock_lifecycle();
         let stream = kernel_stream(device)?;
@@ -65,30 +65,37 @@ impl CudaPixelCalibrationF32 {
         let calibrated = DeviceBuffer::<f32>::zeroed(&stream, elements + 1)?;
         let host_raw = pinned::<f32>(stream.context(), elements)?;
         let mut host_calibrated = pinned::<f32>(stream.context(), elements + 1)?;
-        let status = calibrated.cu_deviceptr() + u64::from(len) * size_of::<f32>() as u64;
+        let status = calibrated.cu_deviceptr() + len * size_of::<f32>() as u64;
         stream.synchronize()?;
 
+        let slices = [
+            kernel_slice::<f32>(raw.cu_deviceptr(), len),
+            kernel_slice::<f32>(flat.cu_deviceptr(), len),
+            kernel_slice::<f32>(background.cu_deviceptr(), len),
+            kernel_slice::<f32>(calibrated.cu_deviceptr(), len),
+            kernel_slice::<u32>(status, 1),
+        ];
+        let mut args: Vec<_> = slices
+            .iter()
+            .flatten()
+            .map(kernel_arg)
+            .chain([kernel_arg(&rows), kernel_arg(&columns)])
+            .collect();
         let graph = capture(&stream, || {
-            // All captured transfers and kernel arguments refer to the owner's
-            // fixed allocations. The final output word carries the status bits.
+            // SAFETY: All arguments refer to live, aligned, disjoint extents.
+            // The atomic status occupies the extra word after the candidate.
+            // The stream orders initialization and the combined download with
+            // the kernel, so no non-atomic access overlaps an atomic access.
             unsafe {
                 memcpy_htod_async(raw.cu_deviceptr(), host_raw.as_ptr(), elements, &stream)?;
                 memset_d8_async(status, u8::MAX, size_of::<u32>(), &stream)?;
                 launch_kernel_on_stream(
                     &function,
-                    grid(u64::from(len)),
+                    grid(len),
                     (THREADS, 1, 1),
                     0,
                     &stream,
-                    &mut [
-                        kernel_arg(&raw.cu_deviceptr()),
-                        kernel_arg(&flat.cu_deviceptr()),
-                        kernel_arg(&background.cu_deviceptr()),
-                        kernel_arg(&calibrated.cu_deviceptr()),
-                        kernel_arg(&len),
-                        kernel_arg(&rows),
-                        kernel_arg(&columns),
-                    ],
+                    &mut args,
                 )?;
                 memcpy_dtoh_async(
                     host_calibrated.as_mut_ptr(),
@@ -103,17 +110,20 @@ impl CudaPixelCalibrationF32 {
 
         let calibration = Self {
             plan,
-            prepared: ManuallyDrop::new(Prepared {
-                graph,
-                _function: function,
-                stream,
-                _raw: raw,
-                _calibrated: calibrated,
-                flat,
-                background,
-                host_raw,
-                host_calibrated,
-            }),
+            prepared: GraphResources::new(
+                stream.clone(),
+                Prepared {
+                    graph,
+                    _function: function,
+                    stream,
+                    _raw: raw,
+                    _calibrated: calibrated,
+                    flat,
+                    background,
+                    host_raw,
+                    host_calibrated,
+                },
+            ),
             faulted: false,
         };
         calibration.prepared.graph.upload()?;
@@ -142,10 +152,9 @@ impl CudaPixelCalibrationF32 {
 
         let prepared = &mut *self.prepared;
         prepared.host_raw.copy_from_slice(raw);
-        let result = prepared
-            .graph
-            .launch()
-            .and_then(|()| prepared.stream.synchronize());
+        // SAFETY: Prepared retains the kernel, device storage and private pinned staging.
+        let result =
+            unsafe { prepared.graph.launch() }.and_then(|()| prepared.stream.synchronize());
         self.faulted = result.is_err();
         result?;
         let status = prepared.host_calibrated[expected].to_bits();
@@ -227,15 +236,5 @@ impl CudaPixelCalibrationF32 {
         }
         self.plan = replacement;
         Ok(())
-    }
-}
-
-impl Drop for CudaPixelCalibrationF32 {
-    fn drop(&mut self) {
-        let _lifecycle = lock_lifecycle();
-        if self.prepared.stream.synchronize().is_ok() {
-            // Retain graph resources if CUDA cannot establish that DMA is idle.
-            unsafe { ManuallyDrop::drop(&mut self.prepared) };
-        }
     }
 }

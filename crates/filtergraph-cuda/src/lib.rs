@@ -1,24 +1,32 @@
 //! Prepared CUDA graphs for detector and pyramid pupil processing.
 #![cfg(feature = "cuda")]
+#![deny(unsafe_op_in_unsafe_fn)]
 
 mod block_input;
+#[forbid(unsafe_code)]
 mod command_conditioning;
 mod cublas;
 mod driver;
 mod frame_assembler;
 mod gpu;
 mod graph;
+#[forbid(unsafe_code)]
+mod modal_correction;
+#[forbid(unsafe_code)]
 mod pdm_offset;
 mod pyramid;
 mod replay;
 mod resident_vector;
 mod signed_calibration;
+#[forbid(unsafe_code)]
 mod vdm_shape_offset;
+#[forbid(unsafe_code)]
 mod vector;
 
 pub use command_conditioning::CudaCommandConditioning;
 pub use frame_assembler::{CudaCalibratedFrameAssembler, CudaDetectorFrameAssembler};
 pub use graph::{CudaBlockCalibration, CudaGraph, CudaGraphBuilder, CudaPort};
+pub use modal_correction::CudaModalCorrection;
 pub use pdm_offset::CudaPdmOffsetGraph;
 pub use replay::PyramidPupilReconstruction;
 #[cfg(feature = "device-buffers")]
@@ -94,6 +102,14 @@ pub enum Error {
     ),
     #[error(transparent)]
     CommandConditioning(#[from] filtergraph_algorithms::PdmCommandError),
+    #[error(transparent)]
+    OpticalGainCorrection(#[from] filtergraph_algorithms::OpticalGainCorrectionError),
+    #[error(transparent)]
+    OpticalGainParameter(
+        #[from] DeclarationParameterError<filtergraph_algorithms::OpticalGainCorrectionPlanError>,
+    ),
+    #[error(transparent)]
+    PhysicalOffsetReferencePlan(#[from] filtergraph_algorithms::PhysicalOffsetReferencePlanError),
     #[error("missing CUDA library: {0}")]
     MissingLibrary(&'static str),
     #[error("incompatible CUDA driver or CUDA 13 library")]

@@ -1,5 +1,5 @@
 //! Captured single-kernel replay with failure-atomic vector publication.
-use std::{mem::ManuallyDrop, sync::Arc};
+use std::sync::Arc;
 
 use cuda_core::{DriverError, launch_kernel_on_stream};
 use filtergraph_algorithms::{AlgorithmProcessResult, PdmCommandPlan};
@@ -7,15 +7,12 @@ use filtergraph_algorithms::{AlgorithmProcessResult, PdmCommandPlan};
 use crate::{
     Error,
     driver::{
-        DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_arg,
+        DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_arg, kernel_slice,
         kernel_stream, load_kernels, memcpy_dtoh_async, memcpy_htod_async, memset_d8_async,
         parameter_buffer, pinned,
     },
-    gpu::lock_lifecycle,
-    graph::{
-        byte_extent,
-        operations::{THREADS, grid},
-    },
+    gpu::{GraphResources, lock_lifecycle},
+    graph::{byte_extent, operations::THREADS},
 };
 
 pub(crate) struct PublishedParameter<T> {
@@ -63,6 +60,9 @@ pub(crate) enum VectorOperation<'a> {
     EngineeringOffset(&'a [f32]),
     SystemFlatWithEngineeringOffset(&'a [f32], &'a [f32]),
     CommandConditioning(&'a PdmCommandPlan<f32>, &'a [f32]),
+    OpticalGainCorrection(&'a [f32]),
+    PhysicalOffsetReference(&'a [f32]),
+    OpticalGainWithPhysicalOffsetReference(&'a [f32], &'a [f32]),
 }
 
 struct Slew {
@@ -90,14 +90,14 @@ struct Prepared {
 }
 
 pub(crate) struct ResidentVector {
-    prepared: ManuallyDrop<Prepared>,
+    prepared: GraphResources<Prepared>,
     published: Option<usize>,
     use_initial_current: bool,
     faulted: bool,
 }
 
 impl ResidentVector {
-    // Kernel ABI: FP32 operands, candidate output, u32 status, extent, optional scales.
+    // Each slice lowers to a 64-bit device address and element count in PTX.
     pub(crate) fn new(
         device: usize,
         extent: usize,
@@ -107,6 +107,15 @@ impl ResidentVector {
         // Select the entry point and its complete ABI together before capture.
         use VectorOperation::*;
         let (kernel, scales, parameters): (_, _, &[&[f32]]) = match operation {
+            OpticalGainCorrection(gains) => ("optical_gain_correction_f32", None, &[gains]),
+            PhysicalOffsetReference(correction) => {
+                ("physical_offset_reference_f32", None, &[correction])
+            }
+            OpticalGainWithPhysicalOffsetReference(gains, correction) => (
+                "optical_gain_physical_offset_reference_f32",
+                None,
+                &[gains, correction],
+            ),
             CommandConditioning(plan, _) => (
                 "command_conditioning_f32",
                 None,
@@ -174,33 +183,48 @@ impl ResidentVector {
         let staging = pinned::<f32>(stream.context(), extent)?;
         stream.synchronize()?;
 
-        let len = extent as u32;
+        let blocks = (extent as u32).div_ceil(THREADS);
         let mut capture_output = |slot: usize, previous: u64| {
-            let mut addresses: Vec<_> = operands.iter().map(DeviceBuffer::cu_deviceptr).collect();
+            let len = extent as u64;
+            let mut slices: Vec<_> = operands
+                .iter()
+                .map(|buffer| kernel_slice::<f32>(buffer.cu_deviceptr(), buffer.len() as u64))
+                .collect();
             if let Some(command) = &command {
-                addresses.extend([
-                    command.slew.as_ref().map_or(0, |s| s.limits.cu_deviceptr()),
-                    previous,
-                ]);
+                if let Some(slew) = &command.slew {
+                    slices.extend([
+                        kernel_slice::<f32>(slew.limits.cu_deviceptr(), slew.limits.len() as u64),
+                        kernel_slice::<f32>(previous, len),
+                    ]);
+                } else {
+                    // Rust requires a non-null aligned pointer even for an empty slice.
+                    let empty = kernel_slice::<f32>(0, 0);
+                    slices.extend([empty, empty]);
+                }
             }
-            addresses.push(outputs[slot].cu_deviceptr());
+            slices.push(kernel_slice::<f32>(outputs[slot].cu_deviceptr(), len));
             if let Some(command) = &command {
-                addresses.push(command.feedback[slot].cu_deviceptr());
+                slices.push(kernel_slice::<f32>(
+                    command.feedback[slot].cu_deviceptr(),
+                    len,
+                ));
             }
-            addresses.push(status.cu_deviceptr());
+            slices.push(kernel_slice::<u32>(status.cu_deviceptr(), 1));
             capture(&stream, || {
-                let mut args: Vec<_> = addresses.iter().map(kernel_arg).collect();
-                args.push(kernel_arg(&len));
+                let mut args: Vec<_> = slices.iter().flatten().map(kernel_arg).collect();
                 if let Some((a, b)) = &scales {
                     args.extend([kernel_arg(a), kernel_arg(b)]);
                 }
-                // Capture copies the arguments. All executables retain the same
-                // stream and status word. Only the candidate slot may be written.
+                // SAFETY: The selected entry and slice order match the embedded PTX.
+                // Launch one 256-thread block per chunk, satisfying its 1D contract.
+                // The candidate and atomic status are disjoint from every input.
+                // Capture copies the arguments, and Prepared retains every buffer
+                // (including pinned status) until all graph work completes.
                 unsafe {
                     memset_d8_async(status.cu_deviceptr(), 0xff, size_of::<u32>(), &stream)?;
                     launch_kernel_on_stream(
                         &function,
-                        grid(u64::from(len)),
+                        (blocks, 1, 1),
                         (THREADS, 1, 1),
                         0,
                         &stream,
@@ -226,18 +250,21 @@ impl ResidentVector {
         };
         drop(lifecycle);
         let graph = Self {
-            prepared: ManuallyDrop::new(Prepared {
-                graphs,
-                initial_graphs,
-                _function: function,
-                stream,
-                operands,
-                outputs,
-                command,
-                _status: status,
-                host_status,
-                staging,
-            }),
+            prepared: GraphResources::new(
+                stream.clone(),
+                Prepared {
+                    graphs,
+                    initial_graphs,
+                    _function: function,
+                    stream,
+                    operands,
+                    outputs,
+                    command,
+                    _status: status,
+                    host_status,
+                    staging,
+                },
+            ),
             published: None,
             use_initial_current: true,
             faulted: false,
@@ -317,7 +344,8 @@ impl ResidentVector {
         } else {
             &prepared.graphs
         };
-        let launch = graphs[candidate].launch();
+        // SAFETY: Prepared retains the buffers captured for this candidate and its status.
+        let launch = unsafe { graphs[candidate].launch() };
         self.finish(launch)?;
         let status = self.prepared.host_status[0];
         if status != u32::MAX {
@@ -395,14 +423,5 @@ impl ResidentVector {
         self.finish(transfer)?;
         output.copy_from_slice(&self.prepared.staging);
         Ok(())
-    }
-}
-impl Drop for ResidentVector {
-    fn drop(&mut self) {
-        let _lifecycle = lock_lifecycle();
-        if self.prepared.stream.synchronize().is_ok() {
-            // Keep resources live if the device cannot confirm that DMA is idle.
-            unsafe { ManuallyDrop::drop(&mut self.prepared) };
-        }
     }
 }

@@ -13,10 +13,11 @@ use crate::{
         DeviceBuffer, Graph as NativeGraph, Module, PinnedHostBuffer, Stream, capture,
         kernel_stream, load_kernels, memcpy_dtoh_async, memcpy_htod_async, pinned,
     },
-    gpu::lock_lifecycle,
+    gpu::{GraphResources, lock_lifecycle},
 };
+use cuda_core::bytemuck::{CheckedBitPattern, NoUninit, checked};
 use operations::Operation;
-use std::{marker::PhantomData, mem::ManuallyDrop, sync::Arc};
+use std::sync::Arc;
 
 /// A typed input or result of one detector graph. Its allocation belongs to the graph.
 #[derive(Clone, Debug)]
@@ -25,7 +26,8 @@ pub struct CudaPort<T> {
     address: u64,
     len: usize,
     producer: Option<usize>,
-    element: PhantomData<T>,
+    // Set by the typed constructor. Validate device-written bytes before exposing a bool.
+    staging_elements: fn(&mut [u8]) -> Result<&mut [T], Error>,
 }
 
 impl<T> CudaPort<T> {
@@ -76,7 +78,7 @@ impl CudaGraphBuilder {
         })
     }
 
-    fn allocate<T>(
+    fn allocate<T: CheckedBitPattern + NoUninit>(
         &self,
         len: usize,
         producer: Option<usize>,
@@ -89,12 +91,15 @@ impl CudaGraphBuilder {
             address,
             len,
             producer,
-            element: PhantomData,
+            staging_elements: |bytes| {
+                checked::try_cast_slice_mut(bytes)
+                    .map_err(|_| Error::Invalid("invalid CUDA detector port representation"))
+            },
         };
         Ok((port, buffer))
     }
 
-    fn input<T>(&mut self, len: usize) -> Result<CudaPort<T>, Error> {
+    fn input<T: CheckedBitPattern + NoUninit>(&mut self, len: usize) -> Result<CudaPort<T>, Error> {
         let (port, buffer) = self.allocate(len, None)?;
         self.buffers.push(buffer);
         Ok(port)
@@ -110,7 +115,7 @@ impl CudaGraphBuilder {
         self.input(len)
     }
 
-    fn node<I, O>(
+    fn node<I, O: CheckedBitPattern + NoUninit>(
         &mut self,
         input: &CudaPort<I>,
         output_len: usize,
@@ -144,11 +149,14 @@ impl CudaGraphBuilder {
         })?;
         drop(lifecycle);
         let mut detector = CudaGraph {
-            prepared: ManuallyDrop::new(Prepared {
-                graph,
-                builder: self,
-                staging,
-            }),
+            prepared: GraphResources::new(
+                self.stream.clone(),
+                Prepared {
+                    graph,
+                    builder: self,
+                    staging,
+                },
+            ),
             faulted: false,
         };
         detector.run(|p| {
@@ -168,7 +176,7 @@ struct Prepared {
 
 /// A prepared detector graph with one frame in flight and device-resident intermediates.
 pub struct CudaGraph {
-    prepared: ManuallyDrop<Prepared>,
+    prepared: GraphResources<Prepared>,
     faulted: bool,
 }
 
@@ -197,14 +205,10 @@ impl CudaGraph {
             let stream = &p.builder.stream;
             stream.context().bind_to_thread()?;
             let staging = &mut p.staging.as_mut_slice()[..size_of_val(values)];
-            // Only f32/u16 input ports can be constructed. The staging buffer is private
-            // and retained until the stream is quiescent, including on transfer failure.
+            (input.staging_elements)(staging)?.copy_from_slice(values);
+            // SAFETY: The port owns this exact byte span, and pinned staging stays
+            // unchanged until stream completion, including after a driver failure.
             unsafe {
-                std::ptr::copy_nonoverlapping(
-                    values.as_ptr().cast::<u8>(),
-                    staging.as_mut_ptr(),
-                    staging.len(),
-                );
                 memcpy_htod_async(input.address, staging.as_ptr(), staging.len(), stream)?;
             }
             Ok(stream.synchronize()?)
@@ -214,7 +218,8 @@ impl CudaGraph {
     /// Execute all the connected operations once and wait for GPU completion.
     pub fn process(&mut self) -> Result<(), Error> {
         self.run(|p| {
-            p.graph.launch()?;
+            // SAFETY: The retained builder owns every operation and connected port.
+            unsafe { p.graph.launch() }?;
             Ok(p.builder.stream.synchronize()?)
         })
     }
@@ -231,19 +236,13 @@ impl CudaGraph {
             let stream = &p.builder.stream;
             stream.context().bind_to_thread()?;
             let staging = &mut p.staging.as_mut_slice()[..size_of_val(output)];
+            // SAFETY: Both ranges cover the exact port size. The graph retains
+            // exclusive access to pinned staging through completion.
             unsafe {
                 memcpy_dtoh_async(staging.as_mut_ptr(), port.address, staging.len(), stream)?
             };
             stream.synchronize()?;
-            // The port fixes T to the allocation's element type. The only bool writer
-            // stores 0 or 1. All numeric port types admit every bit pattern.
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    staging.as_ptr(),
-                    output.as_mut_ptr().cast::<u8>(),
-                    staging.len(),
-                );
-            }
+            output.copy_from_slice((port.staging_elements)(staging)?);
             Ok(())
         })
     }
@@ -261,15 +260,5 @@ impl CudaGraph {
                 .ok_or(Error::Invalid("input port has no parameters"))?;
             replace(&mut p.builder.operations[node], values)
         })
-    }
-}
-
-impl Drop for CudaGraph {
-    fn drop(&mut self) {
-        let _lifecycle = lock_lifecycle();
-        if self.prepared.builder.stream.synchronize().is_ok() {
-            // All CUDA references to these allocations, including host staging, are idle.
-            unsafe { ManuallyDrop::drop(&mut self.prepared) };
-        }
     }
 }

@@ -5,6 +5,10 @@ maps them to PipeWireAO ABI 8. The native host owns graph execution. Keep
 instrument configurations, calibrations, and hardware qualification in the
 downstream deployment that owns them.
 
+Use safe Rust. Use `unsafe` only when strictly necessary. Keep each unsafe
+operation as narrow as possible and document why it is needed and how its
+safety requirements are met. This rule applies to host and device code.
+
 Preserve scientific names, units, signs, operation ordering, and schema IDs.
 Use the [declaration contract](docs/algorithm-declaration-contract.md) and
 [scalar property contract](docs/scalar-property-contract.md) when changing

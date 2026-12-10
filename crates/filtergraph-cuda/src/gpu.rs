@@ -4,7 +4,10 @@ use crate::{
     driver::{DeviceBuffer, Module, Stream, kernel_stream, load_kernels, parameter_buffer},
 };
 use filtergraph_algorithms::PreparedGemv;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::{
+    ops::{Deref, DerefMut},
+    sync::{Arc, Mutex, MutexGuard},
+};
 
 // Owners share CUDA's primary context. cuBLAS destruction synchronizes the
 // device and can invalidate another owner's capture, even in thread-local mode.
@@ -14,6 +17,52 @@ pub(crate) fn lock_lifecycle() -> MutexGuard<'static, ()> {
     CUDA_LIFECYCLE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Own the allocations and handles referenced by a captured graph until its stream is idle.
+pub(crate) struct GraphResources<T> {
+    stream: Arc<Stream>,
+    resources: Option<T>,
+}
+
+impl<T> GraphResources<T> {
+    pub(crate) fn new(stream: Arc<Stream>, resources: T) -> Self {
+        Self {
+            stream,
+            resources: Some(resources),
+        }
+    }
+}
+
+impl<T> Deref for GraphResources<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        self.resources
+            .as_ref()
+            .expect("resources are present until drop")
+    }
+}
+
+impl<T> DerefMut for GraphResources<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.resources
+            .as_mut()
+            .expect("resources are present until drop")
+    }
+}
+
+impl<T> Drop for GraphResources<T> {
+    fn drop(&mut self) {
+        let _lifecycle = lock_lifecycle();
+        let resources = self.resources.take();
+        if self.stream.synchronize().is_ok() {
+            drop(resources);
+        } else {
+            // A submitted kernel or DMA may still reference the allocations.
+            std::mem::forget(resources);
+        }
+    }
 }
 
 pub(crate) struct Gpu {

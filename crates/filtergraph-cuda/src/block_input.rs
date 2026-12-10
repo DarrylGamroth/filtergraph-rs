@@ -39,6 +39,7 @@ impl BlockInput {
         self.device.cu_deviceptr() + Self::HEADER as u64
     }
 
+    /// # Safety
     /// The captured graph must retain both allocations until all replays finish.
     /// Only stage the next block after the preceding transfer completes.
     pub(crate) unsafe fn enqueue(&self, stream: &Stream) -> Result<(), Error> {
