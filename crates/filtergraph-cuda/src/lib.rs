@@ -37,7 +37,9 @@ pub use resident_vector::centroid::{
 };
 pub use resident_vector::curvature::CudaCurvature;
 pub use resident_vector::differential_pupils::{CudaBiOEdgeImage, CudaPyramidImage};
-pub use resident_vector::shack_hartmann_block::CudaShackHartmannMeasurementBlock;
+pub use resident_vector::shack_hartmann_block::{
+    CudaShackHartmannMeasurementBlock, CudaShackHartmannReconstruction,
+};
 pub use resident_vector::shack_hartmann_summary::CudaShackHartmannSummary;
 pub use resident_vector::temporal::{
     CudaClosedLoopIntegrator, CudaFrameDelay, CudaIntegrator, CudaLeakyIntegrator,
@@ -67,6 +69,16 @@ pub enum Error {
     CenterOfGravity(#[from] filtergraph_algorithms::CenterOfGravityPlanError),
     #[error(transparent)]
     WeightedCenterOfGravity(#[from] filtergraph_algorithms::WeightedCenterOfGravityPlanError),
+    #[error(transparent)]
+    ShackHartmannRowReconstruction(
+        #[from] filtergraph_algorithms::ShackHartmannRowReconstructionProcessError,
+    ),
+    #[error(transparent)]
+    ShackHartmannReadoutReconstruction(
+        #[from] filtergraph_algorithms::ShackHartmannReadoutReconstructionError,
+    ),
+    #[error(transparent)]
+    ReconstructorMatrix(#[from] filtergraph_algorithms::PreparedGemvError),
     #[error(transparent)]
     ShackHartmannRows(
         #[from] filtergraph_algorithms::ShackHartmannMeasurementBlockPreparationError,
