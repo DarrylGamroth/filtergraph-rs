@@ -19,6 +19,7 @@ mod mirror_projection;
 mod ml_llowfs;
 mod modal_correction;
 mod modal_lqg;
+mod optical_gain;
 mod pseudo_open_loop;
 mod pdm_limits;
 mod pyramid;
