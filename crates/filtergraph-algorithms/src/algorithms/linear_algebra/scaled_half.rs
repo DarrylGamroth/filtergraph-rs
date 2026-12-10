@@ -12,6 +12,10 @@ pub struct ScaledHalf {
 }
 
 impl ScaledHalf {
+    pub(super) fn coefficients(&self) -> (&[f16], &[f32]) {
+        (&self.coefficients, &self.scales)
+    }
+
     pub(super) fn new(
         rows: usize,
         columns: usize,

@@ -143,6 +143,7 @@ impl From<RowBlockInfo> for IndexedBlock {
 }
 
 mod coefficients;
+pub use coefficients::IndexedCoefficients;
 use coefficients::{DenseColumns, StoredColumns};
 
 /// Immutable indexed reconstruction with contiguous coefficients per input column.
@@ -193,7 +194,13 @@ impl<T: MatrixElement> IncrementalDenseReconstructionPlan<T> {
 }
 
 impl IncrementalDenseReconstructorF32Plan {
-    fn from_calibration(
+    /// Borrow the canonical input-column-major coefficients used for indexed accumulation.
+    pub fn coefficients(&self) -> IndexedCoefficients<'_> {
+        self.coefficients.view()
+    }
+
+    /// Prepare the declaration's selected matrix storage and packet dimensions.
+    pub fn from_calibration(
         config: IncrementalDenseReconstructorF32Configuration,
     ) -> Result<Self, IncrementalDenseReconstructionPreparationError> {
         let rows = config.reconstructed_count;
@@ -286,10 +293,7 @@ impl<T: MatrixElement, C: coefficients::ColumnProduct<Element = T>> IndexedRecon
             candidate: vec![T::zero(); self.rows].into_boxed_slice(),
             seen: vec![false; self.columns].into_boxed_slice(),
             seen_count: 0,
-            sample: None,
-            last_offset: 0,
-            pending_discontinuity: false,
-            current_discontinuity: false,
+            frame: IndexedSample::default(),
         }
     }
     /// Accumulates one indexed measurement batch into a disjoint output shard.
@@ -404,8 +408,12 @@ impl<T: MatrixElement, C: coefficients::ColumnProduct<Element = T>> IndexedRecon
             ));
         }
         let block = block.into();
-        if let Err(reason) = workspace.accept(block) {
+        if let Err(reason) = workspace.frame.accept(block) {
+            workspace.clear_partial();
             return Ok(RowBlockResult::Dropped(reason));
+        }
+        if block.offset == 0 {
+            workspace.clear_partial();
         }
         for index in 0..count {
             let column = columns[index] as usize;
@@ -454,12 +462,9 @@ impl<T: MatrixElement, C: coefficients::ColumnProduct<Element = T>> IndexedRecon
         output.copy_from_slice(&workspace.candidate);
         let result = RowBlockResult::Complete {
             sequence: block.metadata.sequence(),
-            discontinuity: workspace.current_discontinuity,
+            discontinuity: workspace.frame.discontinuity(),
         };
-        workspace.sample = None;
-        workspace.last_offset = 0;
-        workspace.current_discontinuity = false;
-        workspace.pending_discontinuity = false;
+        workspace.frame.complete();
         workspace.clear_partial();
         Ok(result)
     }
@@ -471,6 +476,13 @@ pub struct IncrementalDenseReconstructionWorkspace<T> {
     candidate: Box<[T]>,
     seen: Box<[bool]>,
     seen_count: usize,
+    frame: IndexedSample,
+}
+
+/// Logical sample admission shared by host and device reconstruction. Packet offsets
+/// must increase within an acquisition. The final packet carries the output metadata.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct IndexedSample {
     sample: Option<SampleMetadata>,
     last_offset: u64,
     pending_discontinuity: bool,
@@ -479,10 +491,7 @@ pub struct IncrementalDenseReconstructionWorkspace<T> {
 impl<T: MatrixElement> IncrementalDenseReconstructionWorkspace<T> {
     /// Returns the active logical sample identity.
     pub const fn sequence(&self) -> Option<u64> {
-        match self.sample {
-            Some(sample) => Some(sample.sequence()),
-            None => None,
-        }
+        self.frame.sequence()
     }
     /// Returns the unique measurement columns consumed for the active sample.
     pub const fn seen_count(&self) -> usize {
@@ -490,23 +499,53 @@ impl<T: MatrixElement> IncrementalDenseReconstructionWorkspace<T> {
     }
     /// Clear reconstruction history and begin a clean logical sample stream.
     pub fn reset(&mut self) {
-        self.abandon();
-        self.pending_discontinuity = false;
-    }
-    fn abandon(&mut self) {
-        self.sample = None;
-        self.last_offset = 0;
-        self.pending_discontinuity = true;
-        self.current_discontinuity = false;
+        self.frame.reset();
         self.clear_partial();
     }
-    fn accept(&mut self, block: IndexedBlock) -> Result<(), RowBlockDropReason> {
+    fn abandon(&mut self) {
+        self.frame.abandon();
+        self.clear_partial();
+    }
+    fn clear_partial(&mut self) {
+        self.candidate.fill(T::zero());
+        self.seen.fill(false);
+        self.seen_count = 0;
+    }
+}
+
+impl IndexedSample {
+    /// Publication sequence of the first packet of the active sample.
+    pub const fn sequence(&self) -> Option<u64> {
+        match self.sample {
+            Some(m) => Some(m.sequence()),
+            None => None,
+        }
+    }
+    /// Propagated loss or supersession for the active acquisition.
+    pub const fn discontinuity(&self) -> bool {
+        self.current_discontinuity
+    }
+    /// Finish a published acquisition.
+    pub fn complete(&mut self) {
+        *self = Self::default();
+    }
+    /// Start a clean stream.
+    pub fn reset(&mut self) {
+        self.complete();
+    }
+    /// Discard an erroneous sample and mark the next acquisition discontinuous.
+    pub fn abandon(&mut self) {
+        self.complete();
+        self.pending_discontinuity = true;
+    }
+    /// Admit one block by acquisition identity and increasing offset.
+    pub fn accept(&mut self, block: impl Into<IndexedBlock>) -> Result<(), RowBlockDropReason> {
+        let block = block.into();
         let sample = block.metadata;
         let reason = if sample.is_corrupted() {
             Some(RowBlockDropReason::Corrupted)
         } else if block.offset == 0 {
             let superseded = self.sample.is_some();
-            self.clear_partial();
             self.current_discontinuity =
                 self.pending_discontinuity || sample.is_discontinuous() || superseded;
             self.pending_discontinuity = false;
@@ -531,11 +570,6 @@ impl<T: MatrixElement> IncrementalDenseReconstructionWorkspace<T> {
         }
         self.last_offset = block.offset;
         Ok(())
-    }
-    fn clear_partial(&mut self) {
-        self.candidate.fill(T::zero());
-        self.seen.fill(false);
-        self.seen_count = 0;
     }
 }
 

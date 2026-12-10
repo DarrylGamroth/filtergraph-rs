@@ -352,8 +352,9 @@ impl<T: MatrixElement> ShackHartmannRowReconstructionPlan<T> {
         for column in start * 2..end * 2 {
             let slope = workspace.slopes[column];
             for row in 0..self.reconstructor.rows() {
-                workspace.candidate_reconstructed[row] = workspace.candidate_reconstructed[row]
-                    + self.reconstructor.matrix()[row * self.capacity + column] * slope;
+                let coefficient = self.reconstructor.matrix()[row * self.capacity + column];
+                workspace.candidate_reconstructed[row] =
+                    coefficient.mul_add(slope, workspace.candidate_reconstructed[row]);
             }
         }
         if workspace

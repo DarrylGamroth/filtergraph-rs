@@ -710,3 +710,43 @@ fn opposed_readout_and_row_reconstruction_apply_the_same_calibration_transaction
     assert_eq!(scientific_order, [1.0, 2.0, 0.0, 0.0, 0.0, 0.0]);
     assert_eq!(reconstructed, [scientific_order.into_iter().sum::<f32>()]);
 }
+
+#[test]
+fn row_reconstructor_retains_the_single_rounded_column_update() {
+    use filtergraph_algorithms::{
+        PreparedGemv, RowBlockInfo, ShackHartmannImagePlan, ShackHartmannRowReconstructionPlan,
+    };
+    let a = 1. + f32::EPSILON;
+    let b = 1. - f32::EPSILON;
+    let image = ShackHartmannImagePlan::from_detector_regions(
+        (2, 1),
+        (1, 1),
+        &[(0, 0)],
+        1.,
+        0.,
+        0.,
+        Some(vec![-1., -b]),
+        None,
+    )
+    .unwrap();
+    let plan = ShackHartmannRowReconstructionPlan::new(
+        image,
+        PreparedGemv::new(1, 2, vec![-1., a].into()).unwrap(),
+        1,
+    )
+    .unwrap();
+    let mut ws = plan.workspace();
+    let mut result = [0.];
+    for first_row in 0..2 {
+        let block = RowBlockInfo {
+            sequence: 1,
+            first_row,
+            terminal: first_row == 1,
+            discontinuity: false,
+            corrupted: false,
+        };
+        plan.process_block(&mut result, &mut ws, &[1.], block)
+            .unwrap();
+    }
+    assert_eq!(result, [-f32::EPSILON * f32::EPSILON]);
+}

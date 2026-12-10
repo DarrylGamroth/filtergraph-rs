@@ -1,0 +1,350 @@
+//! Hardware equivalence for resident pyramid image and detector-block processing.
+#![cfg(feature = "cuda")]
+
+use filtergraph_algorithms::{
+    AlgorithmInput, PyramidMeasurementBlockF32, PyramidMeasurementBlockF32Configuration,
+    PyramidPixelError, PyramidPupilImageF32, PyramidPupilImageF32Configuration,
+    PyramidReadoutMeasurementBlockF32, PyramidReadoutMeasurementBlockF32Configuration,
+    PyramidReadoutReconstructorF32, PyramidReadoutReconstructorF32Configuration,
+    PyramidRowReconstructorF32, PyramidRowReconstructorF32Configuration, SampleMetadata,
+    schemas::CONTROLLER_RESIDUAL_ERROR_V1,
+};
+use filtergraph_cuda::{CudaPyramidPupils, Error};
+
+const ORIGINS: [[usize; 2]; 4] = [[4, 2], [2, 0], [4, 0], [2, 2]];
+const MASK: [bool; 4] = [true, false, true, true];
+const SHAPE: (usize, usize) = (6, 4);
+const DETECTOR_ORIGINS: [[usize; 2]; 2] = [[0, 0], [5, 3]];
+const LINE_STEPS: [[i32; 2]; 2] = [[1, 0], [-1, 0]];
+const SAMPLE_STEPS: [[i32; 2]; 2] = [[0, 1], [0, -1]];
+
+fn matrix() -> Vec<f32> {
+    (0..24).map(|i| (i % 9 - 4) as f32 * 0.0625).collect()
+}
+
+fn input(sequence: u64) -> [f32; 24] {
+    core::array::from_fn(|i| (i as f32 + 1.) * sequence as f32)
+}
+
+fn sample(sequence: u64, offset: usize, last: bool) -> SampleMetadata {
+    SampleMetadata::new(sequence, offset as u32)
+        .with_terminal(last)
+        .with_timestamp_nanoseconds(Some(1234 + sequence as i64))
+        .with_exposure_duration_nanoseconds(std::num::NonZeroU64::new(47))
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn image_replay_preserves_calibration_history_and_both_outputs() {
+    let mut cpu = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        image_size: SHAPE,
+        pupil_size: (2, 2),
+        pupil_origins: ORIGINS.to_vec(),
+        pupil_mask: Some(MASK.to_vec()),
+    })
+    .unwrap();
+    let mut gpu = CudaPyramidPupils::image(0, cpu.plan()).unwrap();
+    let (mut actual, mut actual_mean) = ([0.; 12], [0.]);
+    let (mut expected, mut expected_mean) = ([0.; 12], [0.]);
+    for sequence in 1..=5 {
+        let mut image = input(sequence);
+        image[0] = f32::NAN; // Outside the configured pupil rectangles.
+        if sequence == 3 {
+            image[9] = f32::NAN; // Masked pupil input remains part of the mean.
+            let (pixels, mean) = (
+                gpu.pixels_device_address().unwrap(),
+                gpu.mean_device_address().unwrap(),
+            );
+            assert!(
+                PyramidPupilImageF32::process(&mut cpu, &image, &mut expected, &mut expected_mean)
+                    .is_err()
+            );
+            assert!(matches!(
+                gpu.process_host(&image, None),
+                Err(Error::PyramidPixels(
+                    PyramidPixelError::NonFiniteInput { .. }
+                ))
+            ));
+            assert_eq!(gpu.pixels_device_address().unwrap(), pixels);
+            assert_eq!(gpu.mean_device_address().unwrap(), mean);
+            continue;
+        }
+        if sequence == 4 {
+            let origins = [4u32, 0, 2, 2, 4, 2, 2, 0];
+            cpu.replace_parameter(3, AlgorithmInput::from(origins.as_slice()))
+                .unwrap()
+                .unwrap();
+            gpu.replace_origins(&origins).unwrap();
+        }
+        if sequence == 5 {
+            let mask = [false, true, true, true];
+            cpu.replace_parameter(4, AlgorithmInput::from(mask.as_slice()))
+                .unwrap()
+                .unwrap();
+            gpu.replace_mask(&mask).unwrap();
+            cpu.reset();
+            gpu.reset();
+        }
+        PyramidPupilImageF32::process(&mut cpu, &image, &mut expected, &mut expected_mean).unwrap();
+        assert!(gpu.process_host(&image, None).unwrap().is_complete());
+        gpu.download_pupils(&mut actual, &mut actual_mean).unwrap();
+        assert_eq!((actual, actual_mean), (expected, expected_mean));
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn row_replays_match_sparse_batches_and_terminal_reconstruction() {
+    let mut cpu = PyramidRowReconstructorF32::prepare(PyramidRowReconstructorF32Configuration {
+        image_size: SHAPE,
+        row_block_rows: 1,
+        pupil_size: (2, 2),
+        pupil_origins: ORIGINS.to_vec(),
+        pupil_mask: Some(MASK.to_vec()),
+        reconstructed_count: 2,
+        initial_reconstructor: Some(matrix()),
+        reconstructed_schema: CONTROLLER_RESIDUAL_ERROR_V1.into(),
+    })
+    .unwrap();
+    let mut sparse_cpu =
+        PyramidMeasurementBlockF32::prepare(PyramidMeasurementBlockF32Configuration {
+            image_size: SHAPE,
+            row_block_rows: 1,
+            pupil_size: (2, 2),
+            pupil_origins: ORIGINS.to_vec(),
+            pupil_mask: Some(MASK.to_vec()),
+            measurements_schema: "test.pyramid/measurements/1".into(),
+            column_indices_schema: "test.pyramid/columns/1".into(),
+            measurement_count_schema: "test.pyramid/count/1".into(),
+        })
+        .unwrap();
+    let mut gpu = CudaPyramidPupils::row_reconstruction(0, cpu.plan()).unwrap();
+    let mut rows = CudaPyramidPupils::rows(0, cpu.plan().pixels()).unwrap();
+    let mut sparse = CudaPyramidPupils::row_measurements(0, sparse_cpu.plan()).unwrap();
+    let mut published = None;
+    for sequence in 1..=5 {
+        let image = input(sequence);
+        if sequence == 3 {
+            let mut pixels = [-1.; 12];
+            let mut mean = [-1.];
+            let mut output = [-1.; 2];
+            PyramidRowReconstructorF32::process_with_metadata(
+                &mut cpu,
+                &[Some(sample(sequence, 0, false))],
+                &image[..4],
+                &mut pixels,
+                &mut mean,
+                &mut output,
+            )
+            .unwrap();
+            gpu.process_host(&image[..4], Some(sample(sequence, 0, false)))
+                .unwrap();
+            rows.process_host(&image[..4], Some(sample(sequence, 0, false)))
+                .unwrap();
+            let origins = [2u32, 0, 2, 0, 2, 0, 2, 0];
+            cpu.replace_parameter(4, AlgorithmInput::from(origins.as_slice()))
+                .unwrap()
+                .unwrap();
+            sparse_cpu
+                .replace_parameter(4, AlgorithmInput::from(origins.as_slice()))
+                .unwrap()
+                .unwrap();
+            gpu.replace_origins(&origins).unwrap();
+            rows.replace_origins(&origins).unwrap();
+            sparse.replace_origins(&origins).unwrap();
+            assert_eq!(gpu.pixels_device_address().unwrap(), published.unwrap());
+            assert!(
+                !gpu.process_host(&image[4..8], Some(sample(sequence, 1, false)))
+                    .unwrap()
+                    .is_complete()
+            );
+            continue;
+        }
+        if sequence == 5 {
+            let mut matrix = matrix();
+            matrix.reverse();
+            cpu.replace_parameter(6, AlgorithmInput::from(matrix.as_slice()))
+                .unwrap()
+                .unwrap();
+            gpu.replace_reconstructor(&matrix).unwrap();
+            cpu.reset();
+            sparse_cpu.reset();
+            gpu.reset();
+            rows.reset();
+            sparse.reset();
+        }
+        for row in 0..6 {
+            let metadata = Some(sample(sequence, row, row == 5));
+            let block = &image[row * 4..row * 4 + 4];
+            let (mut pixels, mut mean, mut reconstructed) = ([-1.; 12], [-1.], [-1.; 2]);
+            let result = PyramidRowReconstructorF32::process_with_metadata(
+                &mut cpu,
+                &[metadata],
+                block,
+                &mut pixels,
+                &mut mean,
+                &mut reconstructed,
+            )
+            .unwrap();
+            assert_eq!(gpu.process_host(block, metadata).unwrap(), result);
+            assert_eq!(rows.process_host(block, metadata).unwrap(), result);
+            if result.is_complete() {
+                check_frame(&mut gpu, pixels, mean, reconstructed);
+                let (mut actual, mut actual_mean) = ([0.; 12], [0.]);
+                rows.download_pupils(&mut actual, &mut actual_mean).unwrap();
+                assert_eq!((actual, actual_mean), (pixels, mean));
+                published = Some(gpu.pixels_device_address().unwrap());
+            } else if let Some(published) = published {
+                assert_eq!(gpu.pixels_device_address().unwrap(), published);
+            } else {
+                assert!(gpu.pixels_device_address().is_err());
+            }
+
+            let (mut values, mut columns, mut count) = ([-1.; 12], [99; 12], [99]);
+            let result = PyramidMeasurementBlockF32::process_with_metadata(
+                &mut sparse_cpu,
+                &[metadata],
+                block,
+                &mut values,
+                &mut columns,
+                &mut count,
+            )
+            .unwrap();
+            assert_eq!(sparse.process_host(block, metadata).unwrap(), result);
+            check_batch(&mut sparse, values, columns, count[0]);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn reversed_readout_preserves_arrival_order_and_recovers_after_rejection() {
+    let mut cpu =
+        PyramidReadoutReconstructorF32::prepare(PyramidReadoutReconstructorF32Configuration {
+            detector_size: SHAPE,
+            region_lines: 3,
+            block_lines: 1,
+            region_samples: 4,
+            detector_origins: DETECTOR_ORIGINS.to_vec(),
+            detector_line_steps: LINE_STEPS.to_vec(),
+            detector_sample_steps: SAMPLE_STEPS.to_vec(),
+            pupil_size: (2, 2),
+            pupil_origins: ORIGINS.to_vec(),
+            pupil_mask: Some(MASK.to_vec()),
+            reconstructed_count: 2,
+            initial_reconstructor: Some(matrix()),
+            reconstructed_schema: CONTROLLER_RESIDUAL_ERROR_V1.into(),
+        })
+        .unwrap();
+    let mut sparse_cpu = PyramidReadoutMeasurementBlockF32::prepare(
+        PyramidReadoutMeasurementBlockF32Configuration {
+            detector_size: SHAPE,
+            region_lines: 3,
+            block_lines: 1,
+            region_samples: 4,
+            detector_origins: DETECTOR_ORIGINS.to_vec(),
+            detector_line_steps: LINE_STEPS.to_vec(),
+            detector_sample_steps: SAMPLE_STEPS.to_vec(),
+            pupil_size: (2, 2),
+            pupil_origins: ORIGINS.to_vec(),
+            pupil_mask: Some(MASK.to_vec()),
+            measurements_schema: "test.pyramid/measurements/1".into(),
+            column_indices_schema: "test.pyramid/columns/1".into(),
+            measurement_count_schema: "test.pyramid/count/1".into(),
+        },
+    )
+    .unwrap();
+    let mut gpu = CudaPyramidPupils::readout_reconstruction(0, cpu.plan()).unwrap();
+    let mut sparse = CudaPyramidPupils::readout_measurements(0, sparse_cpu.plan()).unwrap();
+    for sequence in 1..=4 {
+        let mut image = input(sequence);
+        if sequence == 3 {
+            image[9] = f32::NAN; // Unselected, so the readout mean rejects only on the terminal block.
+        }
+        for ordinal in 0..3 {
+            let terminal = ordinal == 2;
+            let sample =
+                sample(sequence, ordinal, terminal).with_corrupted(sequence == 2 && ordinal == 1);
+            let metadata = Some(sample);
+            let block: Vec<_> = cpu
+                .plan()
+                .readout()
+                .block_detector_indices(ordinal)
+                .unwrap()
+                .iter()
+                .map(|&i| image[i])
+                .collect();
+            let (mut pixels, mut mean, mut reconstructed) = ([-1.; 12], [-1.], [-1.; 2]);
+            let expected = PyramidReadoutReconstructorF32::process_with_metadata(
+                &mut cpu,
+                &[metadata],
+                &block,
+                &mut pixels,
+                &mut mean,
+                &mut reconstructed,
+            );
+            let actual = gpu.process_host(&block, metadata);
+            let (mut values, mut columns, mut count) = ([-1.; 12], [99; 12], [99]);
+            let expected_sparse = PyramidReadoutMeasurementBlockF32::process_with_metadata(
+                &mut sparse_cpu,
+                &[metadata],
+                &block,
+                &mut values,
+                &mut columns,
+                &mut count,
+            );
+            let actual_sparse = sparse.process_host(&block, metadata);
+            if sequence == 3 && terminal {
+                assert!(expected.is_err() && expected_sparse.is_err());
+                assert!(matches!(
+                    actual,
+                    Err(Error::PyramidPixels(
+                        PyramidPixelError::NonFiniteInput { .. }
+                    ))
+                ));
+                assert!(matches!(
+                    actual_sparse,
+                    Err(Error::PyramidPixels(
+                        PyramidPixelError::NonFiniteInput { .. }
+                    ))
+                ));
+                continue;
+            }
+            let expected = expected.unwrap();
+            let expected_sparse = expected_sparse.unwrap();
+            assert_eq!(actual.unwrap(), expected);
+            assert_eq!(actual_sparse.unwrap(), expected_sparse);
+            if expected.is_complete() {
+                check_frame(&mut gpu, pixels, mean, reconstructed);
+            }
+            if expected_sparse.is_complete() {
+                check_batch(&mut sparse, values, columns, count[0]);
+            }
+        }
+    }
+}
+
+fn check_frame(
+    gpu: &mut CudaPyramidPupils,
+    pixels: [f32; 12],
+    mean: [f32; 1],
+    reconstruction: [f32; 2],
+) {
+    let (mut actual, mut actual_mean, mut reconstructed) = ([-1.; 12], [-1.], [-1.; 2]);
+    gpu.download_pupils(&mut actual, &mut actual_mean).unwrap();
+    gpu.download_reconstructed(&mut reconstructed).unwrap();
+    assert_eq!(
+        (actual, actual_mean, reconstructed),
+        (pixels, mean, reconstruction)
+    );
+}
+
+fn check_batch(gpu: &mut CudaPyramidPupils, values: [f32; 12], columns: [u32; 12], count: u32) {
+    let (mut actual, mut actual_columns) = ([-1.; 12], [99; 12]);
+    assert_eq!(
+        gpu.download_measurements(&mut actual, &mut actual_columns)
+            .unwrap(),
+        count as usize
+    );
+    assert_eq!((actual, actual_columns), (values, columns));
+}

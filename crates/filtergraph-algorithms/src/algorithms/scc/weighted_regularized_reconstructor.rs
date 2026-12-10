@@ -128,6 +128,30 @@ impl SccWeightedRegularizedReconstructionPlan {
     pub const fn regularization_count(&self) -> usize {
         self.regularization_count
     }
+    /// Prepared measurement-by-controller coefficients in row order.
+    pub fn interaction_matrix(&self) -> &[f32] {
+        &self.interaction_matrix
+    }
+    /// Prepared regularization-by-controller coefficients in row order.
+    pub fn regularization_operator(&self) -> &[f32] {
+        &self.regularization_operator
+    }
+    /// Nonnegative regularization strength multiplying L′L.
+    pub const fn regularization(&self) -> f32 {
+        self.regularization
+    }
+    /// Maximum PCG iteration count.
+    pub const fn iterations(&self) -> usize {
+        self.iterations
+    }
+    /// Relative convergence tolerance for the residual norm.
+    pub const fn relative_tolerance(&self) -> f32 {
+        self.relative_tolerance
+    }
+    /// Minimum admissible diagonal for Jacobi preconditioning.
+    pub const fn minimum_diagonal(&self) -> f32 {
+        self.minimum_diagonal
+    }
     /// Prepare finite fixed-shape interaction replacement.
     pub fn with_interaction_matrix(
         &self,

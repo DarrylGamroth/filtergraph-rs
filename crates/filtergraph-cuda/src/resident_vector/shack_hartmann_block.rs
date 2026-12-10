@@ -1,6 +1,10 @@
 //! Progressive slope measurements from fixed-height rows or acquisition-order readout.
+mod reconstruction;
+pub use reconstruction::CudaShackHartmannReconstruction;
+use reconstruction::Reconstruction;
+
 use super::{
-    PublishedParameter,
+    Arguments, PublishedParameter,
     centroid::{ImagePlan, coordinates, region_calibration},
     slice,
 };
@@ -8,13 +12,13 @@ use crate::{
     Error,
     block_input::{FrameInput, acquisition_indices},
     driver::{
-        DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_arg, kernel_slice,
+        DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_slice,
         kernel_stream, load_kernels, memcpy_dtoh_async, parameter_buffer, pinned, write_parameter,
     },
     gpu::{GraphResources, lock_lifecycle},
     graph::operations::THREADS,
 };
-use cuda_core::{bytemuck::cast_slice, launch_kernel_on_stream};
+use cuda_core::bytemuck::cast_slice;
 use filtergraph_algorithms::{
     AlgorithmProcessResult, DetectorReadoutBlockInfo, DetectorReadoutFrame, RowBlockFrame,
     RowBlockInfo, SampleMetadata, ShackHartmannImagePlan, ShackHartmannMeasurementBlockPlan,
@@ -111,7 +115,12 @@ impl Progress {
             Self::Readout(s) => s.abandon(),
         }
     }
-    fn admit(&mut self, plan: &Plan, sample: SampleMetadata) -> Option<(usize, SampleMetadata)> {
+    fn admit(
+        &mut self,
+        plan: &Plan,
+        sample: SampleMetadata,
+        whole_frame: bool,
+    ) -> Option<(usize, SampleMetadata)> {
         let offset = sample.offset() as usize;
         let (ordinal, discontinuity) = match self {
             Self::Rows(s) => {
@@ -128,7 +137,11 @@ impl Progress {
                     plan.image().regions().image_size().0,
                 )
                 .ok()?;
-                let gap = sample.is_discontinuous() || offset == 0 && s.discontinuity();
+                let gap = if whole_frame {
+                    s.discontinuity()
+                } else {
+                    sample.is_discontinuous() || offset == 0 && s.discontinuity()
+                };
                 if sample.is_terminal() {
                     s.complete();
                 }
@@ -146,7 +159,11 @@ impl Progress {
                     plan.blocks(),
                 )
                 .ok()?;
-                let gap = sample.is_discontinuous() || offset == 0 && s.discontinuity();
+                let gap = if whole_frame {
+                    s.discontinuity()
+                } else {
+                    sample.is_discontinuous() || offset == 0 && s.discontinuity()
+                };
                 if sample.is_terminal() {
                     s.complete();
                 }
@@ -160,9 +177,8 @@ impl Progress {
 // Each nonempty group owns a captured launch. The following buffers must
 // outlive the launches, including the calibrated parameters of a prior publication.
 struct Generation {
-    graphs: Vec<Option<Graph>>,
-    columns: DeviceBuffer<u32>,
-    counts: DeviceBuffer<u32>,
+    graphs: Vec<Vec<Graph>>,
+    packet: Option<MeasurementPacket>,
     _region_order: DeviceBuffer<u32>,
     _origins: DeviceBuffer<u32>,
     _acquisition_indices: DeviceBuffer<u32>,
@@ -170,9 +186,30 @@ struct Generation {
     calibration: DeviceBuffer<[f32; 4]>,
     weights: DeviceBuffer<f32>,
     active: DeviceBuffer<u8>,
-    host_columns: Vec<u32>,
     ranges: Vec<Range<usize>>,
     plan: Plan,
+}
+
+/// Static columns and valid prefix lengths for the public measurement ports.
+struct MeasurementPacket {
+    columns: DeviceBuffer<u32>,
+    counts: DeviceBuffer<u32>,
+    host_columns: Vec<u32>,
+}
+
+impl MeasurementPacket {
+    fn new(stream: &Arc<Stream>, order: Vec<u32>, ranges: &[Range<usize>]) -> Result<Self, Error> {
+        let host_columns: Vec<_> = order.into_iter().flat_map(|i| [2 * i, 2 * i + 1]).collect();
+        // Every exposed address spans the full port capacity even at count zero.
+        let mut padded = host_columns.clone();
+        padded.resize(2 * host_columns.len(), 0);
+        let counts: Vec<_> = ranges.iter().map(|r| (2 * r.len()) as u32).collect();
+        Ok(Self {
+            columns: parameter_buffer(stream, &padded)?,
+            counts: parameter_buffer(stream, &counts)?,
+            host_columns,
+        })
+    }
 }
 
 impl Generation {
@@ -182,6 +219,7 @@ impl Generation {
         frame: &FrameInput,
         output: &DeviceBuffer<f32>,
         plan: Plan,
+        mut reconstruction: Option<&mut Reconstruction>,
     ) -> Result<Self, Error> {
         let image = plan.image();
         let regions = image.regions();
@@ -216,25 +254,22 @@ impl Generation {
         let active = parameter_buffer(stream, cast_slice(measurement.active()))?;
         let mut order = Vec::with_capacity(n);
         let mut ranges = Vec::with_capacity(plan.blocks());
-        let mut counts = Vec::with_capacity(plan.blocks());
         for group in plan.groups() {
             let start = order.len();
             order.extend(group.into_iter().map(|i| i as u32));
             ranges.push(start..order.len());
-            counts.push((2 * (order.len() - start)) as u32);
         }
         let region_order = parameter_buffer(stream, &order)?;
-        let host_columns: Vec<_> = order.into_iter().flat_map(|i| [2 * i, 2 * i + 1]).collect();
-        // Every exposed port has its declared full capacity, including empty groups.
-        let mut padded = host_columns.clone();
-        padded.resize(host_columns.len() + output.len(), 0);
-        let columns = parameter_buffer(stream, &padded)?;
-        let counts = parameter_buffer(stream, &counts)?;
+        let packet = if reconstruction.is_some() {
+            None
+        } else {
+            Some(MeasurementPacket::new(stream, order, &ranges)?)
+        };
 
         let mut graphs = Vec::with_capacity(ranges.len());
         for group in &ranges {
             if group.is_empty() {
-                graphs.push(None);
+                graphs.push(Vec::new());
                 continue;
             }
             let args = [
@@ -252,36 +287,29 @@ impl Generation {
                 kernel_slice::<[f32; 2]>(output.cu_deviceptr(), group.len() as u64),
             ];
             let geometry = [height as u32, width as u32, regions.row_stride() as u32];
-            let mut packet: Vec<_> = args
-                .iter()
-                .flatten()
-                .map(kernel_arg)
-                .chain(geometry.iter().map(kernel_arg))
-                .collect();
-            let graph = capture(stream, || {
-                // SAFETY: The fixed group contains indices into the prepared calibration.
-                // Its writable XY prefix and every input are disjoint. The parent retains
-                // the frame and output, and this generation retains the map and calibration.
-                unsafe {
-                    launch_kernel_on_stream(
-                        function,
-                        ((group.len() as u32).div_ceil(THREADS), 1, 1),
-                        (THREADS, 1, 1),
-                        0,
-                        stream,
-                        &mut packet,
-                    )?;
-                }
-                Ok(())
-            })?;
-            graph.upload()?;
-            graphs.push(Some(graph));
+            let arguments = Arguments {
+                slices: args.to_vec(),
+                scalars: geometry.to_vec(),
+            };
+            let mut variants = Vec::new();
+            let slots = if reconstruction.is_some() { 2 } else { 1 };
+            for slot in 0..slots {
+                let graph = capture(stream, || {
+                    arguments.launch(function, (group.len() as u32).div_ceil(THREADS), stream)?;
+                    if let Some(r) = reconstruction.as_deref_mut() {
+                        r.enqueue(stream, output, group, slot)?;
+                    }
+                    Ok(())
+                })?;
+                graph.upload()?;
+                variants.push(graph);
+            }
+            graphs.push(variants);
         }
         stream.synchronize()?;
         Ok(Self {
             graphs,
-            columns,
-            counts,
+            packet,
             _region_order: region_order,
             _origins: origins,
             _acquisition_indices: acquisition_indices,
@@ -289,7 +317,6 @@ impl Generation {
             calibration,
             weights,
             active,
-            host_columns,
             ranges,
             plan,
         })
@@ -298,6 +325,7 @@ impl Generation {
 
 struct Prepared {
     generations: PublishedParameter<Generation>,
+    reconstruction: Option<Reconstruction>,
     input: FrameInput,
     output: DeviceBuffer<f32>,
     staging: PinnedHostBuffer<f32>,
@@ -340,6 +368,9 @@ impl CudaShackHartmannMeasurementBlock {
         Self::new(device, Plan::Readout(plan.clone()))
     }
     fn new(device: usize, plan: Plan) -> Result<Self, Error> {
+        Self::prepare(device, plan, None)
+    }
+    fn prepare(device: usize, plan: Plan, matrix: Option<(usize, &[f32])>) -> Result<Self, Error> {
         let blocks = plan.blocks();
         let image = plan.image();
         let (rows, columns) = image.regions().image_size();
@@ -352,17 +383,36 @@ impl CudaShackHartmannMeasurementBlock {
         };
         let _lifecycle = lock_lifecycle();
         let stream = kernel_stream(device)?;
-        let function =
-            load_kernels(&stream)?.load_function("shack_hartmann_measurement_block_f32")?;
+        let module = load_kernels(&stream)?;
+        let function = module.load_function("shack_hartmann_measurement_block_f32")?;
         let input = FrameInput::new(&stream, block_elements, blocks)?;
         let output = DeviceBuffer::zeroed(&stream, capacity)?;
-        let staging = pinned(stream.context(), capacity)?;
-        let generation = Generation::new(&stream, &function, &input, &output, plan)?;
+        let staging = pinned(stream.context(), matrix.map_or(capacity, |(rows, _)| rows))?;
+        let mut reconstruction = matrix
+            .map(|(rows, packed)| {
+                Reconstruction::new(
+                    &stream,
+                    module.load_function("accumulate_shack_hartmann_f32")?,
+                    rows,
+                    packed,
+                    matches!(plan, Plan::Readout(_)),
+                )
+            })
+            .transpose()?;
+        let generation = Generation::new(
+            &stream,
+            &function,
+            &input,
+            &output,
+            plan,
+            reconstruction.as_mut(),
+        )?;
         Ok(Self {
             gpu: GraphResources::new(
                 stream.clone(),
                 Prepared {
                     generations: PublishedParameter::new(generation),
+                    reconstruction,
                     input,
                     output,
                     staging,
@@ -421,9 +471,16 @@ impl CudaShackHartmannMeasurementBlock {
         }
         let Some(sample) = sample else {
             self.progress.abandon();
-            return Err(plan.missing_metadata());
+            return Err(self
+                .gpu
+                .reconstruction
+                .as_ref()
+                .map_or_else(|| plan.missing_metadata(), Reconstruction::missing));
         };
-        let Some((ordinal, metadata)) = self.progress.admit(plan, sample) else {
+        let Some((ordinal, metadata)) =
+            self.progress
+                .admit(plan, sample, self.gpu.reconstruction.is_some())
+        else {
             return Ok(AlgorithmProcessResult::deferred());
         };
         if let Some(values) = block
@@ -432,7 +489,12 @@ impl CudaShackHartmannMeasurementBlock {
             self.faulted = true;
             return Err(error);
         }
-        if let Some(graph) = &self.gpu.generations.adopted().graphs[ordinal] {
+        let slot = self
+            .gpu
+            .reconstruction
+            .as_ref()
+            .map_or(0, Reconstruction::candidate);
+        if let Some(graph) = self.gpu.generations.adopted().graphs[ordinal].get(slot) {
             // SAFETY: Admission proves every required acquisition block has arrived.
             // Prepared keeps the graph and all captured buffers alive through synchronization.
             let launched = unsafe { graph.launch() };
@@ -440,6 +502,20 @@ impl CudaShackHartmannMeasurementBlock {
             self.faulted = launched.is_err() || done.is_err();
             done?;
             launched?;
+            if let Some(r) = &self.gpu.reconstruction
+                && let Err(error) = r.check()
+            {
+                self.progress.abandon();
+                return Err(error);
+            }
+        }
+        let mut metadata = metadata;
+        if let Some(r) = &mut self.gpu.reconstruction {
+            if !sample.is_terminal() {
+                return Ok(AlgorithmProcessResult::deferred());
+            }
+            r.published = Some(slot);
+            metadata = metadata.with_offset(0);
         }
         self.gpu.generations.publish();
         self.published = Some((ordinal, metadata));
@@ -459,10 +535,11 @@ impl CudaShackHartmannMeasurementBlock {
     /// The three published addresses in measurements, columns, count port order.
     pub fn output_device_addresses(&self) -> Result<[u64; 3], Error> {
         let (g, i) = self.publication()?;
+        let packet = g.packet.as_ref().expect("measurement ports prepared");
         Ok([
             self.gpu.output.cu_deviceptr(),
-            g.columns.cu_deviceptr() + 8 * g.ranges[i].start as u64,
-            g.counts.cu_deviceptr() + 4 * i as u64,
+            packet.columns.cu_deviceptr() + 8 * g.ranges[i].start as u64,
+            packet.counts.cu_deviceptr() + 4 * i as u64,
         ])
     }
     /// Metadata of the last published block, including any detected discontinuity.
@@ -503,7 +580,13 @@ impl CudaShackHartmannMeasurementBlock {
             transfer?;
             measurements[..entries].copy_from_slice(&p.staging[..entries]);
             columns[..entries].copy_from_slice(
-                &p.generations.published().unwrap().host_columns[2 * range.start..2 * range.end],
+                &p.generations
+                    .published()
+                    .unwrap()
+                    .packet
+                    .as_ref()
+                    .expect("measurement ports prepared")
+                    .host_columns[2 * range.start..2 * range.end],
             );
         }
         Ok(entries)
@@ -517,7 +600,14 @@ impl CudaShackHartmannMeasurementBlock {
             Change::Origins => {
                 // Origins can move a region to another block and change publication order.
                 let _lifecycle = lock_lifecycle();
-                let next = Generation::new(&p.stream, &p.function, &p.input, &p.output, plan);
+                let next = Generation::new(
+                    &p.stream,
+                    &p.function,
+                    &p.input,
+                    &p.output,
+                    plan,
+                    p.reconstruction.as_mut(),
+                );
                 self.faulted = matches!(next, Err(Error::Driver(_)));
                 p.generations.adopt(next?);
                 self.progress.abandon();
