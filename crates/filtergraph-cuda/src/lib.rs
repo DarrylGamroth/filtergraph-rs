@@ -15,6 +15,7 @@ mod modal_correction;
 #[forbid(unsafe_code)]
 mod pdm_offset;
 mod pyramid;
+mod pyramid_blocks;
 mod replay;
 mod resident_vector;
 mod signed_calibration;
@@ -28,6 +29,7 @@ pub use frame_assembler::{CudaCalibratedFrameAssembler, CudaDetectorFrameAssembl
 pub use graph::{CudaBlockCalibration, CudaGraph, CudaGraphBuilder, CudaPort};
 pub use modal_correction::CudaModalCorrection;
 pub use pdm_offset::CudaPdmOffsetGraph;
+pub use pyramid_blocks::CudaPyramidPupils;
 pub use replay::PyramidPupilReconstruction;
 #[cfg(feature = "device-buffers")]
 pub use replay::device::DevicePyramidPupilReconstruction;
@@ -69,6 +71,10 @@ pub enum Error {
     ReconstructionPlan(#[from] filtergraph_algorithms::PreparedGemvError),
     #[error(transparent)]
     Reconstruction(#[from] filtergraph_algorithms::GemvError),
+    #[error(transparent)]
+    PyramidPixels(#[from] filtergraph_algorithms::PyramidPixelError),
+    #[error(transparent)]
+    PyramidPixelParameters(#[from] filtergraph_algorithms::PyramidPixelImagePreparationError),
     #[error(transparent)]
     ZernikePupilSignal(#[from] filtergraph_algorithms::ZernikePupilSignalError),
     #[error(transparent)]

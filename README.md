@@ -87,6 +87,21 @@ The pupil entry accepts the prepared `fp32`, `fp32-row-major`, and `fp16`
 coefficient storage modes. Both keep the last published output after a
 rejected frame or an adopted matrix replacement.
 
+`CudaPyramidPupils` supports complete-image and progressive detector-block
+pupil processing. Its constructors select complete-image normalization,
+row-block normalization, row or readout measurement blocks, or row or
+readout reconstruction. The complete-frame paths publish reconstructed
+pupil pixels and mean intensity together, plus the reconstructed vector
+when configured. The measurement paths publish an ordered batch and its
+canonical reconstruction columns on each admitted block.
+
+For device acquisition, write each block to `block_device_address(ordinal)`
+and finish the producer's writes before calling `process` with its sample
+metadata. Use ordinal zero for a complete image. Use `process_host` to
+upload a block from a host slice. Reconstruction runs on the same resident
+pupil data. Fetch the published addresses after completion and finish
+external reads before the next replay or destruction.
+
 ## Connect detector operations on CUDA
 
 Enable the `cuda` feature with the build prerequisites above.
