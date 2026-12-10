@@ -62,11 +62,13 @@ impl Buffers {
 }
 
 impl Bindings for Buffers {
-    const CAPTURE_MODES: &'static [Option<u32>] = &[
-        Some(ExposureRoute::Hold as u32),
-        Some(ExposureRoute::Fringed as u32),
-        Some(ExposureRoute::Unfringed as u32),
-    ];
+    fn capture_modes(&self) -> &'static [Option<u32>] {
+        &[
+            Some(ExposureRoute::Hold as u32),
+            Some(ExposureRoute::Fringed as u32),
+            Some(ExposureRoute::Unfringed as u32),
+        ]
+    }
 
     fn initial_current(&self) -> Option<&DeviceBuffer<f32>> {
         Some(&self.bias)

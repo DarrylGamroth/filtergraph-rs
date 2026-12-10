@@ -18,6 +18,8 @@ pub(crate) mod curvature;
 #[forbid(unsafe_code)]
 pub(crate) mod differential_pupils;
 #[forbid(unsafe_code)]
+pub(crate) mod docrime;
+#[forbid(unsafe_code)]
 pub(crate) mod exposure_mean;
 pub(crate) mod indexed_reconstruction;
 #[forbid(unsafe_code)]
@@ -211,9 +213,15 @@ pub(crate) trait Bindings {
     /// The operation retains recurrence in a port other than its primary Float32 output.
     const TRACK_PUBLICATION: bool = false;
     const STATUS_WORDS: usize = 1;
-    // Each entry captures a graph with that final kernel scalar argument.
-    // The first entry is also used for any initial-state replay.
-    const CAPTURE_MODES: &'static [Option<u32>] = &[None];
+    // Each entry selects a set of captured operands. The first mode also
+    // supplies the initial-state graphs for a recurrent operation.
+    fn capture_modes(&self) -> &'static [Option<u32>] {
+        &[None]
+    }
+
+    fn bind_mode(&self, mode: u32, args: &mut Arguments) {
+        args.scalars.push(mode);
+    }
 
     fn launch_lanes(&self) -> Option<usize> {
         None
@@ -512,7 +520,9 @@ impl<B> ResidentVector<B> {
         let blocks = (launch_lanes as u32).div_ceil(THREADS);
         let mut capture_output = |mode, slot: usize, previous: Option<&DeviceBuffer<f32>>| {
             let mut args = buffers.arguments(slot, previous, &outputs[slot], &status);
-            args.scalars.extend(mode);
+            if let Some(mode) = mode {
+                buffers.bind_mode(mode, &mut args);
+            }
             capture(&stream, || {
                 if B::CHECK_STATUS {
                     // SAFETY: status owns this many writable words on the stream.
@@ -555,8 +565,9 @@ impl<B> ResidentVector<B> {
         // instead selects the immutable initial state until the next successful frame.
         let initial = buffers.initial_current();
         let recurrent = initial.is_some() || B::TRACK_PUBLICATION;
-        let mut graphs = Vec::with_capacity(B::CAPTURE_MODES.len());
-        for &mode in B::CAPTURE_MODES {
+        let modes = buffers.capture_modes();
+        let mut graphs = Vec::with_capacity(modes.len());
+        for &mode in modes {
             graphs.push([
                 capture_output(mode, 0, recurrent.then_some(&outputs[1]))?,
                 capture_output(mode, 1, recurrent.then_some(&outputs[0]))?,
@@ -564,8 +575,8 @@ impl<B> ResidentVector<B> {
         }
         let initial_graphs = if recurrent {
             Some([
-                capture_output(B::CAPTURE_MODES[0], 0, initial)?,
-                capture_output(B::CAPTURE_MODES[0], 1, initial)?,
+                capture_output(modes[0], 0, initial)?,
+                capture_output(modes[0], 1, initial)?,
             ])
         } else {
             None
@@ -708,12 +719,11 @@ impl<B> ResidentVector<B> {
         self.ensure_healthy()?;
         let candidate = self.published.map_or(0, |slot| 1 - slot);
         let prepared = &*self.prepared;
-        let graphs = if self.use_initial_current {
+        let graphs = if self.use_initial_current
+            && let Some(initial) = &prepared.initial_graphs
+        {
             debug_assert_eq!(mode, 0);
-            prepared
-                .initial_graphs
-                .as_ref()
-                .unwrap_or(&prepared.graphs[0])
+            initial
         } else {
             &prepared.graphs[mode]
         };

@@ -5,8 +5,8 @@
 
 Rust numerical algorithms and Filter-Graph Native (FGN) plugins for adaptive optics.
 The workspace contains the numerical library, the OpenBLAS backend, the FGN
-adapter, the shared-library bundle, and an opt-in CUDA crate for detector processing
-and pyramid pupil reconstruction.
+adapter, the shared-library bundle, and an opt-in CUDA Oxide backend for
+[all 88 scientific declarations](#cpu-and-cuda-algorithm-coverage).
 
 ## Build and test
 
@@ -278,7 +278,8 @@ the column-major signal from `output_device_address()` after completion.
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Eighty-five have Rust CUDA execution paths with the scopes shown below.
+declarations. All 88 have CUDA Oxide execution paths through the Rust API.
+The released FGN bundle selects CPU implementations.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
@@ -314,6 +315,8 @@ declarations. Eighty-five have Rust CUDA execution paths with the scopes shown b
 | `CudaInteractionMatrixStability` | `interaction-matrix-stability-f32` | Ordered column and Frobenius diagnostics with replaceable relative-difference criteria |
 | `CudaCalibrationProbe` | `modal-push-pull-f32`, `zonal-push-pull-f32`, `hadamard-push-pull-f32` | Excitation, zero-based pattern index, polarity and cycle completion share one replay |
 | `CudaDocrimeExcitation` | `docrime-excitation-f32`, `docrime-binary-excitation-f32` | Continuous and binary DO-CRIME sources with deterministic resident SplitMix64 state |
+| `CudaDocrimeCovariance` | `docrime-covariance-f32` | Centered cross-covariance and corrector covariance sums, sample count and window completion |
+| `CudaDocrimeInteractionMatrix` | `docrime-open-loop-interaction-matrix-f32`, `docrime-closed-loop-interaction-matrix-f32` | Conditioned Cholesky solves from independently supplied sums or a shared CUDA accumulator |
 | `CudaChoppedImageDifference` | `chopped-image-difference-f32`, `chopped-detector-difference-f32` | Rolling fringed-minus-unfringed difference and pair status from adjacent admitted exposures. Labeled images have explicit validity ports. Detector differences use NaN for invalid pixels. |
 | `CudaSccPixelResidual` | `scc-pixel-residual-f32` | Complete-pair reference subtraction with ordered selected residuals, validity and valid fraction |
 | `CudaSccSpatialCarrierDemodulation` | `scc-spatial-carrier-demodulation-f32` | Separable FIR on column-major detector images, with selected real/imaginary measurements and support |
@@ -332,10 +335,6 @@ declarations. Eighty-five have Rust CUDA execution paths with the scopes shown b
 | `CudaClosedLoopIntegrator::with_hidden_modes` | `closed-loop-correction-f32` | Paired correction and state with resident bidirectional hidden-mode projections |
 | `CudaPseudoOpenLoopReconstruction` | `pseudo-open-loop-reconstruction-f32` | Paired pseudo-open-loop measurements and residual error from the exposure-associated corrector shape |
 | `CudaModalLqg` | `modal-lqg-f32` | Two-state modal estimation with resident predictor state, measurement validity and reacquisition |
-
-The other three declarations still require CUDA implementations. The released FGN
-bundle selects CPU implementations. These CUDA paths are available through
-the Rust API.
 
 Centroid and summary replays require no transfers once their inputs are on
 the device. The combined graph reads the same three centroid output buffers
@@ -378,6 +377,11 @@ rotates the accepted inputs into history. A producer must refresh both
 writable addresses after a successful replay. Stability sums each column
 in measurement order and combines the columns in coordinate order. Its
 Float32 products and additions round separately, as in the CPU reference.
+At an exact acceptance threshold, a one-ULP difference can change the
+decision. In the [3 × 3 regression](https://github.com/DarrylGamroth/filtergraph-rs/pull/71),
+both Rust backends and Julia CPU accept a maximum relative column difference
+of `0x3d47ce07` (Float32 bits). Julia CUDA at `2242406` computes `0x3d47ce08`
+and rejects the same pair.
 
 Calibration sources publish with one kernel and zero replay transfers.
 Push/pull calibration computes each command coordinate from its calibrated
@@ -385,6 +389,16 @@ modal bank, zonal amplitude or Hadamard sign. Its three scalar step ports
 share a 16-byte device record. DO-CRIME uses the CPU implementation's
 indexed SplitMix64 sequence. Source reset selects an initial graph, while
 amplitude or modal-command replacement preserves the next sequence step.
+
+DO-CRIME covariance accumulation and each interaction matrix solve use one
+kernel per replay. Construct the solvers with `open_loop_from` and
+`closed_loop_from`, then call `process_accumulated` on either solver when
+a matrix is needed. Both read the last published covariance sums and sample
+count directly from the accumulator. Each replay clears a four-byte device
+status and reads it back for publication. The matrices, running means and
+factorization workspace stay on the GPU. Conditioning failures publish a
+zero matrix with diagnostics. Invalid inputs and nonfinite arithmetic
+preserve the previous publication.
 
 Incremental dense reconstruction accepts a packed measurement vector, column
 indices and count. A producer can write directly to the three input device
@@ -395,6 +409,16 @@ A discarded resident packet reads its four-byte count so count errors retain
 precedence over sample loss. Passing host input uploads only the valid
 measurement and index prefixes plus the count. Terminal publication selects
 the completed device buffer.
+
+Corrector allocation runs two kernels per stage. The first stage reads
+and validates controller demand directly. Each stage computes its command
+and then updates the residual for the next stage. All commands and the
+final residual publish together after a single four-byte status readback.
+
+Finite and exponential array statistics update all six outputs in one
+kernel. Sliding statistics use a second kernel to commit the accepted
+sample to the ring. Each replay reads back a four-byte status. The ring
+and compensated Float64 moments stay on the device.
 
 Temporal replays retain their last published device buffers across numerical
 rejections and resets. A positive frame delay validates the complete input

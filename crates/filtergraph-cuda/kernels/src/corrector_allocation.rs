@@ -93,7 +93,11 @@ pub fn corrector_allocation_stage_f32(
     }
     if let Some(next) = next_counter.get_mut(thread::index_1d()) {
         let period = u64::from(period_lo) | (u64::from(period_hi) << 32);
-        *next = if counter == period - 1 { 0 } else { counter + 1 };
+        *next = if counter == period - 1 {
+            0
+        } else {
+            counter + 1
+        };
     }
 }
 

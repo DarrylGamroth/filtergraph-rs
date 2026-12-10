@@ -1,4 +1,4 @@
-//! Prepared CUDA graphs for detector and pyramid pupil processing.
+//! Prepared CUDA Oxide graphs for the public scientific filtergraph algorithms.
 #![cfg(feature = "cuda")]
 #![deny(unsafe_op_in_unsafe_fn)]
 
@@ -48,6 +48,7 @@ pub use resident_vector::chopped_difference::CudaChoppedImageDifference;
 pub use resident_vector::corrector_allocation::CudaCorrectorAllocation;
 pub use resident_vector::curvature::CudaCurvature;
 pub use resident_vector::differential_pupils::{CudaBiOEdgeImage, CudaPyramidImage};
+pub use resident_vector::docrime::{CudaDocrimeCovariance, CudaDocrimeInteractionMatrix};
 pub use resident_vector::exposure_mean::CudaExposureMean;
 pub use resident_vector::indexed_reconstruction::CudaIncrementalDenseReconstructor;
 pub use resident_vector::mirror_projection::CudaMirrorProjection;
@@ -115,6 +116,24 @@ pub enum Error {
     CalibrationProbe(#[from] filtergraph_algorithms::CalibrationProbePlanError),
     #[error(transparent)]
     ModalPushPull(#[from] filtergraph_algorithms::ModalPushPullPlanError),
+    #[error(transparent)]
+    DocrimeCovariance(#[from] filtergraph_algorithms::DocrimeCovarianceError),
+    #[error(transparent)]
+    DocrimeInteractionMatrix(#[from] filtergraph_algorithms::DocrimeInteractionMatrixError),
+    #[error(transparent)]
+    DocrimeOpenLoopProperty(
+        #[from]
+        filtergraph_algorithms::PropertyError<
+            filtergraph_algorithms::DocrimeConditioningCriteriaError,
+        >,
+    ),
+    #[error(transparent)]
+    DocrimeClosedLoopProperty(
+        #[from]
+        filtergraph_algorithms::PropertyError<
+            filtergraph_algorithms::DocrimeInteractionMatrixPreparationError,
+        >,
+    ),
     #[error(transparent)]
     DocrimeExcitation(#[from] filtergraph_algorithms::DocrimeExcitationPlanError),
     #[error(transparent)]

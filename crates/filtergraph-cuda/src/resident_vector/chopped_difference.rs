@@ -30,11 +30,14 @@ struct Buffers {
 
 impl Bindings for Buffers {
     const CHECK_STATUS: bool = false;
-    const CAPTURE_MODES: &'static [Option<u32>] = &[
-        Some(Pair::Priming as u32),
-        Some(Pair::CurrentFringed as u32),
-        Some(Pair::CurrentUnfringed as u32),
-    ];
+
+    fn capture_modes(&self) -> &'static [Option<u32>] {
+        &[
+            Some(Pair::Priming as u32),
+            Some(Pair::CurrentFringed as u32),
+            Some(Pair::CurrentUnfringed as u32),
+        ]
+    }
 
     fn arguments(
         &self,
