@@ -11,6 +11,7 @@ mod differential_pupils;
 mod exposure_mean;
 mod indexed_reconstruction;
 mod mirror_offset;
+mod mirror_projection;
 mod ml_llowfs;
 mod modal_correction;
 mod pyramid;

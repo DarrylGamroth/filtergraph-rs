@@ -11,6 +11,8 @@ pub(crate) mod differential_pupils;
 pub(crate) mod exposure_mean;
 pub(crate) mod indexed_reconstruction;
 #[forbid(unsafe_code)]
+pub(crate) mod mirror_projection;
+#[forbid(unsafe_code)]
 pub(crate) mod ml_llowfs;
 #[forbid(unsafe_code)]
 pub(crate) mod pyramid_reconstruction;
@@ -66,6 +68,16 @@ impl<T> PublishedParameter<T> {
     }
     pub(crate) fn adopted(&self) -> &T {
         &self.adopted
+    }
+    pub(crate) fn adopted_mut(&mut self) -> &mut T {
+        &mut self.adopted
+    }
+    pub(crate) fn published_mut(&mut self) -> Option<&mut T> {
+        if self.adopted_is_published {
+            Some(&mut self.adopted)
+        } else {
+            self.previous.as_mut()
+        }
     }
     pub(crate) fn adopt(&mut self, next: T) {
         let old = std::mem::replace(&mut self.adopted, next);
