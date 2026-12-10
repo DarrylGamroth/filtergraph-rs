@@ -59,7 +59,7 @@ pub fn command_conditioning_f32(
 }
 
 #[inline(always)]
-fn clamp(value: f32, lower: f32, upper: f32) -> f32 {
+pub(crate) fn clamp(value: f32, lower: f32, upper: f32) -> f32 {
     // Ordered comparisons preserve the value's sign when it equals a zero bound.
     if value < lower {
         lower
@@ -71,7 +71,7 @@ fn clamp(value: f32, lower: f32, upper: f32) -> f32 {
 }
 
 #[inline(always)]
-fn move_toward(current: f32, target: f32, limit: f32) -> f32 {
+pub(crate) fn move_toward(current: f32, target: f32, limit: f32) -> f32 {
     if limit == 0.0 {
         return current;
     }
