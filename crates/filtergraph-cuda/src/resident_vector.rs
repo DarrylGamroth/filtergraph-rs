@@ -27,6 +27,8 @@ pub(crate) mod ml_llowfs;
 #[forbid(unsafe_code)]
 pub(crate) mod modal_lqg;
 #[forbid(unsafe_code)]
+pub(crate) mod optical_gain;
+#[forbid(unsafe_code)]
 pub(crate) mod pdm_limits;
 #[forbid(unsafe_code)]
 pub(crate) mod pseudo_open_loop;
@@ -722,8 +724,8 @@ impl<B> ResidentVector<B> {
         }
         if result.is_complete() {
             self.published = Some(candidate);
-            self.use_initial_current = false;
         }
+        self.use_initial_current = false;
         Ok(result)
     }
     pub(crate) fn reset_current(&mut self) {
