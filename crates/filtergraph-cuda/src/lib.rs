@@ -40,6 +40,9 @@ pub use resident_vector::ml_llowfs::CudaMlLlowfs;
 pub use resident_vector::reconstruction::CudaDenseVectorReconstructor;
 pub use resident_vector::scc_correction::CudaSccCorrection;
 pub use resident_vector::shack_hartmann_summary::CudaShackHartmannSummary;
+pub use resident_vector::temporal::{
+    CudaClosedLoopIntegrator, CudaFrameDelay, CudaIntegrator, CudaLeakyIntegrator,
+};
 pub use resident_vector::zernike::CudaZernikePupilSignal;
 pub use signed_calibration::CudaPixelCalibrationF32;
 pub use vdm_shape_offset::CudaVdmShapeOffset;
@@ -156,6 +159,30 @@ pub enum Error {
     ),
     #[error(transparent)]
     PhysicalOffsetReferencePlan(#[from] filtergraph_algorithms::PhysicalOffsetReferencePlanError),
+    #[error(transparent)]
+    FrameDelayPreparation(
+        #[from] DeclarationPreparationError<filtergraph_algorithms::FrameDelayPreparationError>,
+    ),
+    #[error(transparent)]
+    FrameDelay(#[from] filtergraph_algorithms::FrameDelayError),
+    #[error(transparent)]
+    LeakyIntegratorPreparation(#[from] filtergraph_algorithms::LeakyIntegratorWorkspaceError),
+    #[error(transparent)]
+    LeakyIntegrator(#[from] filtergraph_algorithms::LeakyIntegratorError),
+    #[error(transparent)]
+    LeakyIntegratorProperty(
+        #[from]
+        filtergraph_algorithms::PropertyError<filtergraph_algorithms::LeakyIntegratorPlanError>,
+    ),
+    #[error(transparent)]
+    ClosedLoopIntegrator(#[from] filtergraph_algorithms::ClosedLoopCorrectionError),
+    #[error(transparent)]
+    ClosedLoopIntegratorProperty(
+        #[from]
+        filtergraph_algorithms::PropertyError<
+            filtergraph_algorithms::ClosedLoopCorrectionPlanError,
+        >,
+    ),
     #[error("missing CUDA library: {0}")]
     MissingLibrary(&'static str),
     #[error("incompatible CUDA driver or CUDA 13 library")]

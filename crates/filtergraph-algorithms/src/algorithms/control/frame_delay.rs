@@ -254,10 +254,7 @@ crate::filtergraph_algorithm! {
         inputs { input: f32 [extent] = "input", schema = configuration.input_schema.as_str(); }
         outputs { output: f32 [extent] = "output", schema = configuration.output_schema.as_str(), metadata_from = "input"; }
         prepare |configuration| {
-            if !same_pdm_command_units(&configuration.input_schema, &configuration.output_schema) {
-                return Err(FrameDelayPreparationError::MirrorCommandUnits);
-            }
-            validate_f32_configuration(configuration.extent, configuration.delay_frames)?;
+            configuration.validate()?;
             let plan = FrameDelayPlan::new(configuration.delay_frames);
             let workspace = FrameDelayWorkspace::filled(configuration.extent, configuration.initial_value, &plan)?;
             Ok((plan, workspace))
@@ -266,6 +263,20 @@ crate::filtergraph_algorithm! {
         process |plan, workspace| { plan.process(output, workspace, input) }
         process_error = FrameDelayError;
         reset |_plan, workspace| { workspace.reset(); }
+    }
+}
+
+impl FrameDelayF32Configuration {
+    /// Validate size, construction state, and scientific schemas before allocating history.
+    pub fn validate(&self) -> Result<(), FrameDelayPreparationError> {
+        if !same_pdm_command_units(&self.input_schema, &self.output_schema) {
+            return Err(FrameDelayPreparationError::MirrorCommandUnits);
+        }
+        validate_f32_configuration(self.extent, self.delay_frames)?;
+        if !self.initial_value.is_finite() {
+            return Err(FrameDelayPreparationError::NonFiniteInitialState);
+        }
+        Ok(())
     }
 }
 

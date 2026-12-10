@@ -131,6 +131,11 @@ where
         self.pole
     }
 
+    /// Returns whether integration is closed. An open integrator holds committed history.
+    pub const fn closed(&self) -> bool {
+        self.closed
+    }
+
     /// Returns the integrator gain `g`.
     pub const fn gain(&self) -> T {
         self.gain

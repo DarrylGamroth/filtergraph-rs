@@ -15,5 +15,6 @@ mod reconstruction;
 mod scc_correction;
 mod shack_hartmann_summary;
 mod signed_calibration;
+mod temporal;
 mod vector;
 mod zernike;

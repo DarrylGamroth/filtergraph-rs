@@ -256,7 +256,7 @@ the column-major signal from `output_device_address()` after completion.
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Thirty-five have Rust CUDA execution paths with the scopes shown below.
+declarations. Thirty-eight have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
@@ -278,8 +278,11 @@ declarations. Thirty-five have Rust CUDA execution paths with the scopes shown b
 | `CudaDenseVectorReconstructor` | `dense-vector-reconstructor-f32`, `scc-reconstructor-f32` | Resident ordered input and output, with replaceable row-major `fp32` matrices and cuBLAS |
 | `CudaMlLlowfs` | `ml-llowfs-f32` | Normalization and inference for the legacy preset or a prepared SimpleChains topology with resident model parameters |
 | `CudaSccCorrection` | `scc-correction-f32` | Rolling correction with explicit exposure metadata, resident exposure history, phase response, integration and command limits |
+| `CudaFrameDelay` | `frame-delay-f32` | Device-resident ring indexed by successful local adoptions |
+| `CudaLeakyIntegrator` | `leaky-integrator-f32` | Runtime properties with committed recurrence state retained on the device |
+| `CudaClosedLoopIntegrator` | `closed-loop-integrator-f32` | Paired device correction and controller state with preceding-frame constraint feedback |
 
-The other 53 declarations still require CUDA implementations. The released FGN
+The other 50 declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
 
@@ -297,6 +300,21 @@ For selected FP32 pixels `[16777216, 1, -16777216, 2]`, the ordered mean
 is 0.5 and the tree mean is 0.75. For `[MAX, MAX, -MAX, -MAX]`, ordered
 summation rejects the nonfinite normalization. The tree publishes an epsilon
 divisor and a zero signal.
+
+Temporal replays retain their last published device buffers across numerical
+rejections and resets. A positive frame delay validates the complete input
+before advancing history. Both integrators adopt state with their output
+only after numerical checks pass. The closed-loop integrator ignores the
+constraint-feedback port until it publishes the first correction after
+preparation or reset. The caller associates later feedback with the previous
+successful correction. Each replay reads back a four-byte status.
+
+Metadata follows the declaration on a completed replay. The frame-delay
+and leaky-integrator declarations propagate metadata from the current input.
+Both closed-loop outputs propagate metadata from the current residual error.
+Frame delay therefore aligns metadata with the current tick while delaying
+the data. After a driver failure, establish device quiescence before reusing
+addresses obtained from the affected graph.
 
 `CudaDenseVectorReconstructor` accepts the uncompressed `fp32` storage policy.
 The row-scaled `fp16` and `structured-fp32` policies still require CUDA paths
