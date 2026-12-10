@@ -256,7 +256,7 @@ the column-major signal from `output_device_address()` after completion.
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Thirty-eight have Rust CUDA execution paths with the scopes shown below.
+declarations. Thirty-nine have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
@@ -277,11 +277,12 @@ declarations. Thirty-eight have Rust CUDA execution paths with the scopes shown 
 | `CudaShackHartmannSummary` | `shack-hartmann-summary-f32` | Eight diagnostic fields from resident slopes, flux and validity. `CudaShackHartmannWeightedCentroid::with_summary` captures both stages in one graph |
 | `CudaPyramidImage` and `CudaBiOEdgeImage` | `pyramid-image-f32`, `bi-o-edge-image-f32` | Differential signals and normalization divisor with resident pupil geometry and live calibration |
 | `CudaZernikePupilSignal` | `zernike-pupil-signal-f32` | Signature-admitted reference-relative signal and normalization divisor |
+| `CudaIncrementalDenseReconstructor` | `incremental-dense-reconstructor-f32` | Indexed measurement packets with resident column coverage and FP32 or row-scaled binary16 calibration. Output rows accumulate in packet order |
 | `CudaFrameDelay` | `frame-delay-f32` | Device-resident ring indexed by successful local adoptions |
 | `CudaLeakyIntegrator` | `leaky-integrator-f32` | Runtime properties with committed recurrence state retained on the device |
 | `CudaClosedLoopIntegrator` | `closed-loop-integrator-f32` | Paired device correction and controller state with preceding-frame constraint feedback |
 
-The other 50 declarations still require CUDA implementations. The released FGN
+The other 49 declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
 
@@ -310,6 +311,16 @@ For selected FP32 pixels `[16777216, 1, -16777216, 2]`, the ordered mean
 is 0.5 and the tree mean is 0.75. For `[MAX, MAX, -MAX, -MAX]`, ordered
 summation rejects the nonfinite normalization. The tree publishes an epsilon
 divisor and a zero signal.
+
+Incremental dense reconstruction accepts a packed measurement vector, column
+indices and count. A producer can write directly to the three input device
+addresses. Up to 256 output coordinates share one workgroup for validation
+and reconstruction. Larger outputs use a validation kernel followed by
+parallel accumulation. Each admitted packet reads back a four-byte status.
+A discarded resident packet reads its four-byte count so count errors retain
+precedence over sample loss. Passing host input uploads only the valid
+measurement and index prefixes plus the count. Terminal publication selects
+the completed device buffer.
 
 Temporal replays retain their last published device buffers across numerical
 rejections and resets. A positive frame delay validates the complete input
