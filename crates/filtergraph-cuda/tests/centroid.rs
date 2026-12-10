@@ -1,6 +1,6 @@
 #![cfg(feature = "cuda")]
 
-use cuda_core::{Context, IntoResult};
+use cuda_core::{Context, IntoResult, PinnedHostBuffer};
 use filtergraph_algorithms::{
     AlgorithmPlan, AlgorithmProcessResult, CenterOfGravityOutput, CenterOfGravityPlan, NoWorkspace,
     ProcessError, PropertyAssignment, PropertyValue, RegionExtractionPlan, ShackHartmannImagePlan,
@@ -183,44 +183,56 @@ fn weighted_center_of_gravity_fuses_only_moments_and_exposes_device_ports() {
     let context = Context::new(0).unwrap();
     context.bind_to_thread().unwrap();
     let pixels = [4096.0f32, 4097.0];
-    let mut offset = [0.0f32; 2];
-    let mut flux = [0.0f32];
-    let mut validity = [0u8];
+    let external = context.new_stream().unwrap();
+    let input = PinnedHostBuffer::from_slice(&context, &pixels).unwrap();
+    let mut offset_host = PinnedHostBuffer::<f32>::zeroed(&context, 2).unwrap();
+    let mut flux_host = PinnedHostBuffer::<f32>::zeroed(&context, 1).unwrap();
+    let mut valid_host = PinnedHostBuffer::<u8>::zeroed(&context, 1).unwrap();
 
-    // SAFETY: The input address covers two writable FP32 values in this primary
-    // context. Synchronous transfer completes before the graph consumes them.
+    // SAFETY: The graph owns two writable FP32 input elements and preparation
+    // has completed. Keep the pinned source live until the external stream finishes.
     unsafe {
-        cuda_bindings::cuMemcpyHtoD_v2(
+        cuda_bindings::cuMemcpyHtoDAsync_v2(
             gpu.input_device_address(),
-            pixels.as_ptr().cast(),
+            input.as_ptr().cast(),
             size_of_val(&pixels),
+            external.cu_stream(),
         )
         .result()
         .unwrap();
     }
+    external.synchronize().unwrap();
     gpu.process().unwrap();
     let published = gpu.centroid_offset_device_address().unwrap();
-    // SAFETY: All three addresses cover the just-published port extents in the
-    // current context. The host arrays are live through each synchronous transfer.
+    // SAFETY: Replay has completed. The graph retains the three published
+    // allocations through the external stream fence, as do the pinned destinations.
     unsafe {
         for (host, device, bytes) in [
-            (offset.as_mut_ptr().cast(), published, size_of_val(&offset)),
             (
-                flux.as_mut_ptr().cast(),
-                gpu.flux_device_address().unwrap(),
-                size_of_val(&flux),
+                offset_host.as_mut_ptr().cast(),
+                published,
+                size_of_val(&*offset_host),
             ),
             (
-                validity.as_mut_ptr().cast(),
+                flux_host.as_mut_ptr().cast(),
+                gpu.flux_device_address().unwrap(),
+                size_of_val(&*flux_host),
+            ),
+            (
+                valid_host.as_mut_ptr().cast(),
                 gpu.validity_device_address().unwrap(),
-                size_of_val(&validity),
+                size_of_val(&*valid_host),
             ),
         ] {
-            cuda_bindings::cuMemcpyDtoH_v2(host, device, bytes)
+            cuda_bindings::cuMemcpyDtoHAsync_v2(host, device, bytes, external.cu_stream())
                 .result()
                 .unwrap();
         }
     }
+    external.synchronize().unwrap();
+    let mut offset: [f32; 2] = offset_host.as_slice().try_into().unwrap();
+    let mut flux = [flux_host[0]];
+    let mut validity = [valid_host[0]];
     record("weighted-cog-initial", &offset, &flux, &validity);
     let expected = weighted_center_of_gravity(&plan, &pixels);
     assert_f32(&offset, &expected.0);
