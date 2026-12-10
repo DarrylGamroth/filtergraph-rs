@@ -236,6 +236,19 @@ impl DenseVectorReconstructorPlan {
     pub fn columns(&self) -> usize {
         self.columns
     }
+
+    /// Borrow the plain FP32 GEMV when storage is fixed to an uncompressed matrix.
+    pub fn prepared_gemv(&self) -> Option<&PreparedGemv<f32>> {
+        match &self.coefficients {
+            Coefficients::DirectF32(dense)
+            | Coefficients::F32 {
+                dense,
+                detect_structure: false,
+                ..
+            } => Some(dense),
+            _ => None,
+        }
+    }
 }
 
 impl<'a> From<&'a DenseVectorReconstructorPlan> for AlgorithmOperationPlan<'a> {

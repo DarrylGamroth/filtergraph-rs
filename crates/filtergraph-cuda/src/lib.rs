@@ -37,6 +37,9 @@ pub use resident_vector::centroid::{
 };
 pub use resident_vector::curvature::CudaCurvature;
 pub use resident_vector::differential_pupils::{CudaBiOEdgeImage, CudaPyramidImage};
+pub use resident_vector::ml_llowfs::CudaMlLlowfs;
+pub use resident_vector::reconstruction::CudaDenseVectorReconstructor;
+pub use resident_vector::scc_correction::CudaSccCorrection;
 pub use resident_vector::shack_hartmann_block::CudaShackHartmannMeasurementBlock;
 pub use resident_vector::shack_hartmann_summary::CudaShackHartmannSummary;
 pub use resident_vector::temporal::{
@@ -110,6 +113,19 @@ pub enum Error {
     ShackHartmannSummary(#[from] filtergraph_algorithms::ShackHartmannSummaryError),
     #[error(transparent)]
     Curvature(#[from] filtergraph_algorithms::CurvaturePairedSignalError),
+    #[error(transparent)]
+    ReconstructorPreparation(#[from] filtergraph_algorithms::PreparedGemvError),
+    #[error(transparent)]
+    MlLlowfs(#[from] filtergraph_algorithms::MlLlowfsError),
+    #[error(transparent)]
+    Reconstruction(#[from] filtergraph_algorithms::GemvError),
+    #[error(transparent)]
+    SccCorrection(#[from] filtergraph_algorithms::SccCorrectionError),
+    #[error(transparent)]
+    SccCorrectionProperty(
+        #[from]
+        filtergraph_algorithms::PropertyError<filtergraph_algorithms::SccCorrectionPlanError>,
+    ),
     #[error(transparent)]
     RowCalibrationPreparation(
         #[from] DeclarationPreparationError<PixelCalibrationRowU16F32PreparationError>,

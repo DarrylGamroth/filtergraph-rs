@@ -140,7 +140,7 @@ fn prepare(
         2 * regions,
         "centroid_f32",
         companion,
-        |stream| {
+        |stream, _| {
             Ok(Buffers {
                 input: DeviceBuffer::zeroed(stream, input_len)?,
                 origins: parameter_buffer(stream, calibration.origins)?,

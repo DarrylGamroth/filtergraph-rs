@@ -58,9 +58,9 @@ fn capture_device(
             .pyramid
             .enqueue_device(&pipeline.gpu, device_ports, &mut pipeline.status)?;
         pipeline.reconstructor.multiply(
-            &pipeline.gpu,
+            &pipeline.gpu.blas,
             &pipeline.pyramid.pixels,
-            &mut pipeline.reconstructed,
+            &pipeline.reconstructed,
         )?;
         // The publication kernel validates every reconstructed element first.
         // It only writes the external FP32 outputs when both stages succeeded.

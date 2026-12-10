@@ -126,7 +126,7 @@ impl CudaPyramidImage {
             2 * plan.selected_count(),
             "pupil_differential_image_f32",
             prepass.map(super::Companion::Before),
-            |stream| {
+            |stream, _| {
                 Ok(Buffers {
                     input: DeviceBuffer::zeroed(stream, input_len)?,
                     origins: parameter_buffer(stream, &origin_offsets(plan))?,
