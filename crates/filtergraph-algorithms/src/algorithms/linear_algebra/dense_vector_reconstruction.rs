@@ -266,7 +266,9 @@ impl DenseVectorReconstructorPlan {
             .map(PreparedGemv::matrix)
             .or_else(|| match &self.coefficients {
                 Coefficients::RowMajorPupil(pupil) => Some(pupil.matrix()),
-                Coefficients::F32 { dense, .. } => Some(dense.matrix()),
+                Coefficients::PupilF32 { dense, .. } | Coefficients::F32 { dense, .. } => {
+                    Some(dense.matrix())
+                }
                 _ => None,
             })
     }
