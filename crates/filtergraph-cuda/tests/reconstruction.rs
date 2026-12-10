@@ -11,6 +11,29 @@ const ROWS: usize = 2;
 const COLUMNS: usize = 519;
 
 #[test]
+fn mixed_storage_plans_are_rejected_before_device_selection() {
+    for coefficient_storage in ["fp16", "structured-fp32"] {
+        let prepared =
+            DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
+                input_count: 3,
+                output_count: 2,
+                initial_reconstructor: Some(vec![1., 2., 3., 4., 5., 6.]),
+                input_schema: "test/reconstruction-input-f32/1".into(),
+                output_schema: "test/reconstruction-output-f32/1".into(),
+                reconstructor_schema: "test/reconstructor-f32/1".into(),
+                coefficient_storage: coefficient_storage.into(),
+            })
+            .unwrap();
+        assert!(matches!(
+            CudaDenseVectorReconstructor::new(usize::MAX, prepared.plan()),
+            Err(Error::ReconstructorPreparation(
+                PreparedGemvError::InvalidCoefficientStorage
+            ))
+        ));
+    }
+}
+
+#[test]
 #[ignore = "requires a CUDA device and cuBLAS 13"]
 fn dense_projection_retains_publication_and_metadata_after_rejection() {
     let mut matrix = vec![0.; ROWS * COLUMNS];

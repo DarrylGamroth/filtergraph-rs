@@ -8,8 +8,8 @@ use crate::{
     graph::byte_extent,
 };
 use filtergraph_algorithms::{
-    AlgorithmOperationPlan, AlgorithmProcessResult, DenseVectorReconstructorPlan, GemvError,
-    PreparedGemvError, SampleMetadata,
+    AlgorithmProcessResult, DenseVectorReconstructorPlan, GemvError, PreparedGemvError,
+    SampleMetadata,
 };
 
 struct Buffers {
@@ -56,9 +56,9 @@ pub struct CudaDenseVectorReconstructor {
 impl CudaDenseVectorReconstructor {
     /// Capture a prepared, uncompressed FP32 matrix with one column per ordered input.
     pub fn new(device: usize, plan: &DenseVectorReconstructorPlan) -> Result<Self, Error> {
-        let AlgorithmOperationPlan::DenseF32(matrix) = plan.into() else {
-            return Err(PreparedGemvError::InvalidCoefficientStorage.into());
-        };
+        let matrix = plan
+            .prepared_gemv()
+            .ok_or(PreparedGemvError::InvalidCoefficientStorage)?;
         byte_extent::<f32>(matrix.matrix().len())?;
         let replay = ResidentVector::prepare(
             device,

@@ -39,10 +39,11 @@ fn sample(sequence: u64, generation: u64, kind: Kind) -> SampleMetadata {
         .with_trigger_state(Some(SampleTriggerState::Low))
 }
 
-fn assert_command(gpu: &mut CudaSccCorrection, output: [f32; 2]) {
+fn assert_command(gpu: &mut CudaSccCorrection, output: [f32; 2]) -> [f32; 2] {
     let mut actual = [f32::NAN; 2];
     gpu.download_command(&mut actual).unwrap();
     assert_eq!(actual.map(f32::to_bits), output.map(f32::to_bits));
+    actual
 }
 
 #[test]
@@ -112,11 +113,13 @@ fn rolls_opposite_role_exposures_and_commits_only_the_matching_metadata() {
             let previous = gpu.command_device_address().ok();
             gpu.upload_input(&frame).unwrap();
             let result = gpu.process(metadata);
-            match plan.process(&mut expected, &mut workspace, (&frame, Some(metadata))) {
+            let reason = match plan.process(&mut expected, &mut workspace, (&frame, Some(metadata)))
+            {
                 Ok(()) => {
                     assert_eq!(result.unwrap().metadata(), Some(metadata));
                     assert_ne!(gpu.command_device_address().ok(), previous);
                     last_metadata = Some(metadata);
+                    "complete".to_owned()
                 }
                 Err(error) => {
                     assert!(
@@ -124,10 +127,18 @@ fn rolls_opposite_role_exposures_and_commits_only_the_matching_metadata() {
                         "{sign} exposure {i}: {result:?} vs {error:?}"
                     );
                     assert_eq!(gpu.command_device_address().ok(), previous);
+                    format!("{error:?}")
                 }
-            }
+            };
             assert_eq!(gpu.published_metadata(), last_metadata);
-            assert_command(&mut gpu, expected);
+            let actual = assert_command(&mut gpu, expected);
+            println!(
+                "ORACLE {sign},{i},{reason},{:08x};{:08x},{:08x};{:08x}",
+                expected[0].to_bits(),
+                expected[1].to_bits(),
+                actual[0].to_bits(),
+                actual[1].to_bits()
+            );
         }
         gpu.reset();
         assert_eq!(gpu.published_metadata(), last_metadata);
