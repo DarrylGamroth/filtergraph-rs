@@ -181,6 +181,10 @@ pub(super) struct RowMajorPupil {
 }
 
 impl RowMajorPupil {
+    pub(super) fn matrix(&self) -> &[f32] {
+        self.dense.matrix()
+    }
+
     pub(super) fn new(
         rows: usize,
         columns: usize,

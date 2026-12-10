@@ -15,6 +15,7 @@ mod modal_correction;
 #[forbid(unsafe_code)]
 mod pdm_offset;
 mod pyramid;
+mod pyramid_blocks;
 mod replay;
 mod resident_vector;
 mod signed_calibration;
@@ -28,6 +29,7 @@ pub use frame_assembler::{CudaCalibratedFrameAssembler, CudaDetectorFrameAssembl
 pub use graph::{CudaBlockCalibration, CudaGraph, CudaGraphBuilder, CudaPort};
 pub use modal_correction::CudaModalCorrection;
 pub use pdm_offset::CudaPdmOffsetGraph;
+pub use pyramid_blocks::CudaPyramidPupils;
 pub use replay::PyramidPupilReconstruction;
 #[cfg(feature = "device-buffers")]
 pub use replay::device::DevicePyramidPupilReconstruction;
@@ -37,6 +39,10 @@ pub use resident_vector::centroid::{
 };
 pub use resident_vector::curvature::CudaCurvature;
 pub use resident_vector::differential_pupils::{CudaBiOEdgeImage, CudaPyramidImage};
+pub use resident_vector::ml_llowfs::CudaMlLlowfs;
+pub use resident_vector::pyramid_reconstruction::CudaPyramidReconstructor;
+pub use resident_vector::reconstruction::CudaDenseVectorReconstructor;
+pub use resident_vector::scc_correction::CudaSccCorrection;
 pub use resident_vector::shack_hartmann_block::CudaShackHartmannMeasurementBlock;
 pub use resident_vector::shack_hartmann_summary::CudaShackHartmannSummary;
 pub use resident_vector::temporal::{
@@ -61,6 +67,10 @@ use gpu::{DeviceMatrix, Gpu};
 pub enum Error {
     #[error("{0}")]
     Invalid(&'static str),
+    #[error(transparent)]
+    PyramidPixels(#[from] filtergraph_algorithms::PyramidPixelError),
+    #[error(transparent)]
+    PyramidPixelParameters(#[from] filtergraph_algorithms::PyramidPixelImagePreparationError),
     #[error(transparent)]
     ZernikePupilSignal(#[from] filtergraph_algorithms::ZernikePupilSignalError),
     #[error(transparent)]
@@ -110,6 +120,19 @@ pub enum Error {
     ShackHartmannSummary(#[from] filtergraph_algorithms::ShackHartmannSummaryError),
     #[error(transparent)]
     Curvature(#[from] filtergraph_algorithms::CurvaturePairedSignalError),
+    #[error(transparent)]
+    ReconstructorPreparation(#[from] filtergraph_algorithms::PreparedGemvError),
+    #[error(transparent)]
+    MlLlowfs(#[from] filtergraph_algorithms::MlLlowfsError),
+    #[error(transparent)]
+    Reconstruction(#[from] filtergraph_algorithms::GemvError),
+    #[error(transparent)]
+    SccCorrection(#[from] filtergraph_algorithms::SccCorrectionError),
+    #[error(transparent)]
+    SccCorrectionProperty(
+        #[from]
+        filtergraph_algorithms::PropertyError<filtergraph_algorithms::SccCorrectionPlanError>,
+    ),
     #[error(transparent)]
     RowCalibrationPreparation(
         #[from] DeclarationPreparationError<PixelCalibrationRowU16F32PreparationError>,

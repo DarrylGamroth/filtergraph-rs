@@ -5,6 +5,14 @@ pub(crate) mod centroid;
 pub(crate) mod curvature;
 #[forbid(unsafe_code)]
 pub(crate) mod differential_pupils;
+#[forbid(unsafe_code)]
+pub(crate) mod ml_llowfs;
+#[forbid(unsafe_code)]
+pub(crate) mod pyramid_reconstruction;
+#[forbid(unsafe_code)]
+pub(crate) mod reconstruction;
+#[forbid(unsafe_code)]
+pub(crate) mod scc_correction;
 pub(crate) mod shack_hartmann_block;
 #[forbid(unsafe_code)]
 pub(crate) mod shack_hartmann_summary;
@@ -21,9 +29,9 @@ use filtergraph_algorithms::{AlgorithmProcessResult, PdmCommandPlan};
 use crate::{
     Error,
     driver::{
-        DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_arg, kernel_slice,
-        kernel_stream, load_kernels, memcpy_dtoh_async, memcpy_htod_async, memset_d8_async,
-        parameter_buffer, pinned,
+        DeviceBuffer, Function, Graph, Module, PinnedHostBuffer, Stream, capture, kernel_arg,
+        kernel_slice, kernel_stream, load_kernels, memcpy_dtoh_async, memcpy_htod_async,
+        memset_d8_async, parameter_buffer, pinned,
     },
     gpu::{GraphResources, lock_lifecycle},
     graph::{byte_extent, operations::THREADS},
@@ -97,9 +105,35 @@ pub(crate) struct VectorBuffers {
 
 // Every implementation pairs its argument order with one of the embedded kernel entries.
 // Slice packets precede the 32-bit scalar arguments. FP32 scalars retain their exact bits.
-struct Arguments {
+pub(crate) struct Arguments {
     slices: Vec<[u64; 2]>,
     scalars: Vec<u32>,
+}
+
+impl Arguments {
+    fn launch(&self, kernel: &Function, blocks: u32, stream: &Stream) -> Result<(), Error> {
+        let mut args: Vec<_> = self
+            .slices
+            .iter()
+            .flatten()
+            .map(kernel_arg)
+            .chain(self.scalars.iter().map(kernel_arg))
+            .collect();
+        // SAFETY: Each binding matches the selected PTX ABI and launch contract.
+        // Prepared retains the allocations and every writable view is disjoint
+        // from the other views of its kernel. Capture copies the argument values.
+        unsafe {
+            launch_kernel_on_stream(
+                kernel,
+                (blocks, 1, 1),
+                (THREADS, 1, 1),
+                0,
+                stream,
+                &mut args,
+            )?;
+        }
+        Ok(())
+    }
 }
 
 fn slice<T>(buffer: &DeviceBuffer<T>) -> [u64; 2] {
@@ -112,7 +146,21 @@ enum Companion<T> {
     After(T),
 }
 
-trait Bindings {
+pub(crate) trait Bindings {
+    fn warmup(&self, _output: &DeviceBuffer<f32>) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn enqueue_before(
+        &self,
+        _slot: usize,
+        _stream: &Stream,
+        _output: &DeviceBuffer<f32>,
+        _status: &DeviceBuffer<u32>,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
     const CHECK_STATUS: bool = true;
 
     fn launch_lanes(&self) -> Option<usize> {
@@ -250,7 +298,7 @@ impl ResidentVector {
         if parameters.iter().any(|p| p.len() != extent) {
             return Err(Error::Invalid("vector parameter extent differs from input"));
         }
-        Self::prepare(device, extent, extent, kernel, |stream| {
+        Self::prepare(device, extent, extent, kernel, |stream, _| {
             let mut operands = vec![DeviceBuffer::<f32>::zeroed(stream, extent)?];
             if scales.is_some() {
                 operands.push(DeviceBuffer::zeroed(stream, extent)?);
@@ -331,7 +379,7 @@ impl<B> ResidentVector<B> {
         input_len: usize,
         output_len: usize,
         kernel: &str,
-        prepare_buffers: impl FnOnce(&Arc<Stream>) -> Result<B, Error>,
+        prepare_buffers: impl FnOnce(&Arc<Stream>, &Arc<Module>) -> Result<B, Error>,
     ) -> Result<Self, Error>
     where
         B: Bindings,
@@ -345,7 +393,7 @@ impl<B> ResidentVector<B> {
         output_len: usize,
         kernel: &str,
         companion: Option<Companion<&str>>,
-        prepare_buffers: impl FnOnce(&Arc<Stream>) -> Result<B, Error>,
+        prepare_buffers: impl FnOnce(&Arc<Stream>, &Arc<Module>) -> Result<B, Error>,
     ) -> Result<Self, Error>
     where
         B: Bindings,
@@ -361,7 +409,7 @@ impl<B> ResidentVector<B> {
             Some(Companion::After(entry)) => Some(Companion::After(module.load_function(entry)?)),
             None => None,
         };
-        let buffers = prepare_buffers(&stream)?;
+        let buffers = prepare_buffers(&stream, &module)?;
         let outputs = [
             DeviceBuffer::zeroed(&stream, output_len)?,
             DeviceBuffer::zeroed(&stream, output_len)?,
@@ -371,7 +419,13 @@ impl<B> ResidentVector<B> {
         host_status[0] = u32::MAX;
         let staging_len = lanes.max(buffers.staging_bytes().div_ceil(size_of::<f32>()));
         let staging = pinned::<f32>(stream.context(), staging_len)?;
-        stream.synchronize()?;
+        let warmup = buffers.warmup(&outputs[0]);
+        if let Err(error) = stream.synchronize() {
+            // The warmup may still reference the operation's device allocations.
+            std::mem::forget((buffers, outputs));
+            return Err(error.into());
+        }
+        warmup?;
 
         let launch_lanes = buffers.launch_lanes().unwrap_or(lanes);
         if launch_lanes == 0 || launch_lanes > lanes {
@@ -383,29 +437,6 @@ impl<B> ResidentVector<B> {
         let mut capture_output = |slot: usize, previous: Option<&DeviceBuffer<f32>>| {
             let args = buffers.arguments(slot, previous, &outputs[slot], &status);
             capture(&stream, || {
-                let launch = |function: &Function, blocks, args: &Arguments| {
-                    let mut packet: Vec<_> = args
-                        .slices
-                        .iter()
-                        .flatten()
-                        .map(kernel_arg)
-                        .chain(args.scalars.iter().map(kernel_arg))
-                        .collect();
-                    // SAFETY: Each binding pairs its selected PTX entry with ordered
-                    // slice and scalar arguments. The 1D launch uses its declared
-                    // 256 threads per block. Prepared retains all disjoint writable
-                    // buffers and all inputs for the lifetime of the captured graph.
-                    unsafe {
-                        launch_kernel_on_stream(
-                            function,
-                            (blocks, 1, 1),
-                            (THREADS, 1, 1),
-                            0,
-                            &stream,
-                            &mut packet,
-                        )
-                    }
-                };
                 if B::CHECK_STATUS {
                     // SAFETY: status owns one writable u32 on this stream.
                     unsafe {
@@ -413,19 +444,16 @@ impl<B> ResidentVector<B> {
                     }
                 }
                 if let Some(Companion::Before(prepass)) = &companion {
-                    launch(
-                        prepass,
-                        buffers.companion_blocks(),
-                        &buffers.companion_arguments(slot, &outputs[slot], &status),
-                    )?;
+                    buffers
+                        .companion_arguments(slot, &outputs[slot], &status)
+                        .launch(prepass, buffers.companion_blocks(), &stream)?;
                 }
-                launch(&function, blocks, &args)?;
+                buffers.enqueue_before(slot, &stream, &outputs[slot], &status)?;
+                args.launch(&function, blocks, &stream)?;
                 if let Some(Companion::After(reduction)) = &companion {
-                    launch(
-                        reduction,
-                        buffers.companion_blocks(),
-                        &buffers.companion_arguments(slot, &outputs[slot], &status),
-                    )?;
+                    buffers
+                        .companion_arguments(slot, &outputs[slot], &status)
+                        .launch(reduction, buffers.companion_blocks(), &stream)?;
                 }
                 if B::CHECK_STATUS {
                     // SAFETY: Both status buffers hold one u32 and outlive capture and replay.
