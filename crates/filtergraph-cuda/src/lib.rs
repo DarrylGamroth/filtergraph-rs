@@ -38,6 +38,7 @@ pub use resident_vector::centroid::{
 pub use resident_vector::curvature::CudaCurvature;
 pub use resident_vector::differential_pupils::{CudaBiOEdgeImage, CudaPyramidImage};
 pub use resident_vector::ml_llowfs::CudaMlLlowfs;
+pub use resident_vector::pyramid_reconstruction::CudaPyramidReconstructor;
 pub use resident_vector::reconstruction::CudaDenseVectorReconstructor;
 pub use resident_vector::scc_correction::CudaSccCorrection;
 pub use resident_vector::shack_hartmann_block::CudaShackHartmannMeasurementBlock;
@@ -64,6 +65,10 @@ use gpu::{DeviceMatrix, Gpu};
 pub enum Error {
     #[error("{0}")]
     Invalid(&'static str),
+    #[error(transparent)]
+    ReconstructionPlan(#[from] filtergraph_algorithms::PreparedGemvError),
+    #[error(transparent)]
+    Reconstruction(#[from] filtergraph_algorithms::GemvError),
     #[error(transparent)]
     ZernikePupilSignal(#[from] filtergraph_algorithms::ZernikePupilSignalError),
     #[error(transparent)]

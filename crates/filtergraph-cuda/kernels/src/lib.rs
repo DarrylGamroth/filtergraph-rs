@@ -11,6 +11,7 @@ mod mirror_offset;
 mod ml_llowfs;
 mod modal_correction;
 mod pyramid;
+mod pyramid_reconstruction;
 mod reconstruction;
 mod scc_correction;
 mod shack_hartmann_summary;

@@ -80,6 +80,13 @@ vector. The addresses can rotate between frames. Each replay uploads a 32-byte
 address table and reads back a 4-byte status. The caller owns the buffers and
 their synchronization with external producers and consumers.
 
+Use `CudaPyramidReconstructor::differential` to reconstruct an I4Q signal
+with interleaved X/Y pairs and a matrix whose X columns precede its Y columns.
+Use `CudaPyramidReconstructor::pupil` for pupil-major reconstruction pixels.
+The pupil entry accepts the prepared `fp32`, `fp32-row-major`, and `fp16`
+coefficient storage modes. Both keep the last published output after a
+rejected frame or an adopted matrix replacement.
+
 ## Connect detector operations on CUDA
 
 Enable the `cuda` feature with the build prerequisites above.
