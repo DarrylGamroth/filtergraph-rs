@@ -12,5 +12,6 @@ mod modal_correction;
 mod pyramid;
 mod shack_hartmann_summary;
 mod signed_calibration;
+mod temporal;
 mod vector;
 mod zernike;
