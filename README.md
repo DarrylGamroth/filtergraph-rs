@@ -278,7 +278,7 @@ the column-major signal from `output_device_address()` after completion.
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Sixty-seven have Rust CUDA execution paths with the scopes shown below.
+declarations. Seventy-seven have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
@@ -293,6 +293,9 @@ declarations. Sixty-seven have Rust CUDA execution paths with the scopes shown b
 | `CudaPdmOffsetGraph` | `pdm-system-flat-f32`, `pdm-engineering-offset-f32` | Physical actuator commands, standalone or fused in system-flat then engineering-offset order |
 | `CudaVdmShapeOffset` | `vdm-shape-offset-f32` | Resident independent VDM commands with a prepared physical shape offset |
 | `CudaMirrorProjection` | `controller-to-vdm-f32`, `vdm-feedback-to-controller-f32`, `vdm-to-pdm-f32`, `pdm-feedback-to-vdm-f32` | Resident controller and mirror projections with identity, dense and sparse storage, active actuator roles and grouped extrapolation |
+| `CudaPdmLimit` | `pdm-command-power-limit-f32`, `inter-actuator-stroke-limit-f32` | Resident projection with a common gain and bounds enforced on the stored Float32 commands |
+| `CudaPdmStrokeOptimization` | `pdm-stroke-optimization-f32` | Affine null-mode removal and replaceable preferred command and projection calibrations |
+| `CudaCorrectorAllocation` | `corrector-allocation-f32` | Ordered residual projection, multirate conditioning and atomic publication across all stages |
 | `CudaCommandConditioning` | `pdm-command-f32`, `tip-tilt-command-f32`, `vector-conditioning-f32` | Range and optional slew conditioning with resident demanded command, feedback and history |
 | `CudaModalCorrection` | `optical-gain-correction-f32`, `physical-offset-reference-f32` | Standalone or fused modal correction with resident operands and matched physical-offset telemetry |
 | `CudaCurvature` | `curvature-paired-image-f32`, `curvature-paired-channel-f32` | Signature-admitted, complete-frame curvature signal with resident calibration and direct GPU input and output |
@@ -303,23 +306,27 @@ declarations. Sixty-seven have Rust CUDA execution paths with the scopes shown b
 | `CudaShackHartmannSummary` | `shack-hartmann-summary-f32` | Eight diagnostic fields from resident slopes, flux and validity. `CudaShackHartmannWeightedCentroid::with_summary` captures both stages in one graph |
 | `CudaPyramidImage` and `CudaBiOEdgeImage` | `pyramid-image-f32`, `bi-o-edge-image-f32` | Differential signals and normalization divisor with resident pupil geometry and live calibration |
 | `CudaZernikePupilSignal` | `zernike-pupil-signal-f32` | Signature-admitted reference-relative signal and normalization divisor |
-| `CudaDenseVectorReconstructor` | `dense-vector-reconstructor-f32`, `scc-reconstructor-f32` | Resident ordered input and output, with replaceable row-major `fp32` matrices and cuBLAS |
+| `CudaDenseVectorReconstructor` | `dense-vector-reconstructor-f32`, `shwfs-reconstructor-f32`, `scc-reconstructor-f32` | Resident ordered input and output with FP32 or row-scaled FP16 coefficients. The generic declaration also supports structured FP32. |
 | `CudaMlLlowfs` | `ml-llowfs-f32` | Normalization and inference for the legacy preset or a prepared SimpleChains topology with resident model parameters |
 | `CudaSccCorrection` | `scc-correction-f32` | Rolling correction with explicit exposure metadata, resident exposure history, phase response, integration and command limits |
 | `CudaCalibrationProbe` | `modal-push-pull-f32`, `zonal-push-pull-f32`, `hadamard-push-pull-f32` | Excitation, zero-based pattern index, polarity and cycle completion share one replay |
 | `CudaDocrimeExcitation` | `docrime-excitation-f32`, `docrime-binary-excitation-f32` | Continuous and binary DO-CRIME sources with deterministic resident SplitMix64 state |
+| `CudaChoppedImageDifference` | `chopped-image-difference-f32`, `chopped-detector-difference-f32` | Rolling fringed-minus-unfringed difference and pair status from adjacent admitted exposures. Labeled images have explicit validity ports. Detector differences use NaN for invalid pixels. |
 | `CudaSccPixelResidual` | `scc-pixel-residual-f32` | Complete-pair reference subtraction with ordered selected residuals, validity and valid fraction |
 | `CudaSccSpatialCarrierDemodulation` | `scc-spatial-carrier-demodulation-f32` | Separable FIR on column-major detector images, with selected real/imaginary measurements and support |
 | `CudaSccPushPullResponse` | `scc-push-pull-response-f32` | Full four-image double difference with ordered finite-input and arithmetic checks |
-| `CudaSccWeightedRegularizedReconstructor` | `scc-weighted-regularized-reconstructor-f32` | Bounded matrix-free FP32 PCG with live calibration and per-measurement weights |
+| `CudaSccWeightedRegularizedReconstructor` | `scc-weighted-regularized-reconstructor-f32` | Bounded matrix-free FP32 PCG with live calibration and per-measurement weights, solved and published in one workgroup |
 | `CudaIncrementalDenseReconstructor` | `incremental-dense-reconstructor-f32` | Indexed measurement packets with resident column coverage and FP32 or row-scaled binary16 calibration. Output rows accumulate in packet order |
 | `CudaFrameDelay` | `frame-delay-f32` | Device-resident ring indexed by successful local adoptions |
 | `CudaBiquadCascade` | `biquad-cascade-f32` | Ordered Float32 sections with resident per-mode history and broadcast or per-mode coefficients |
 | `CudaExposureMean` | `exposure-mean-f32` | Resident Float64 accumulation over timestamped fast samples with conditional slow-exposure publication |
 | `CudaLeakyIntegrator` | `leaky-integrator-f32` | Runtime properties with committed recurrence state retained on the device |
 | `CudaClosedLoopIntegrator` | `closed-loop-integrator-f32`, `validity-gated-closed-loop-integrator-f32` | Paired device correction and controller state with preceding-frame constraint feedback. The gated form also reads device measurement validity |
+| `CudaClosedLoopIntegrator::with_hidden_modes` | `closed-loop-correction-f32` | Paired correction and state with resident bidirectional hidden-mode projections |
+| `CudaPseudoOpenLoopReconstruction` | `pseudo-open-loop-reconstruction-f32` | Paired pseudo-open-loop measurements and residual error from the exposure-associated corrector shape |
+| `CudaModalLqg` | `modal-lqg-f32` | Two-state modal estimation with resident predictor state, measurement validity and reacquisition |
 
-The other 21 declarations still require CUDA implementations. The released FGN
+The other 11 declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
 
@@ -402,6 +409,15 @@ operations. With fast ticks of 2⁵³ + 3 ns and two symmetric input samples
 ±(1 + 2⁻²³) spanning one exposure, both CPU paths and Rust CUDA publish
 positive zero. Julia CUDA publishes −2⁻⁷⁵.
 
+Hidden-mode closed-loop correction projects the realized preceding shape
+into the configured hidden modes and subtracts the back-projection before
+integration. Pseudo-open-loop reconstruction publishes both the ordered
+measurement-space sum and residualized estimate with the residual metadata.
+Modal LQG uses the applied command associated with the residual acquisition.
+An invalid measurement advances only the prediction. The next successful
+valid measurement corrects from a zero prior. These replays retain candidate
+state and results on the device and read back a four-byte status.
+
 Metadata follows the declaration on a completed replay. The frame-delay
 and leaky-integrator declarations propagate metadata from the current input,
 as does the biquad cascade.
@@ -410,17 +426,21 @@ Frame delay therefore aligns metadata with the current tick while delaying
 the data. After a driver failure, establish device quiescence before reusing
 addresses obtained from the affected graph.
 
-`CudaDenseVectorReconstructor` accepts the uncompressed `fp32` storage policy.
-The row-scaled `fp16` and `structured-fp32` policies still require CUDA paths
-for the generic declaration. ML LLOWFS retains the Rust legacy preset's
+`CudaDenseVectorReconstructor` uses cuBLAS for `fp32` and reads the prepared
+row-scaled binary16 coefficients for `fp16`. The generic `structured-fp32` policy
+stores one scalar, a diagonal, or selection indices when the matrix admits
+that structure. Other matrices use the full FP32 product. Calibration rebinds
+that change the representation prepare a new graph on the same stream and
+retain the input address and the last published output. Storage for a previous
+graph is reclaimed on the parameter path or at destruction. ML LLOWFS retains the Rust legacy preset's
 ordered Float32 normalization and uses the compensated normalization for
 structured topologies. Its convolution and dense layers use device FP32 FMA
 and the CUDA hyperbolic tangent instruction. SCC correction accepts the frame's
 acquisition identity, exposure duration and chopped image kind through
 `SampleMetadata`. A successful replay commits the command, retained exposure,
 and integrator correction together. The three APIs read back a four-byte
-status per replay. SCC correction also uploads a four-byte exposure mode
-after host admission.
+status per replay. SCC correction selects a captured route from the admitted
+exposure pair. Frames that hold the current command skip the projection.
 
 For each additional CUDA declaration, use its existing CPU schemas, parameter
 semantics, state and rejection behavior. Exercise both backends on the same

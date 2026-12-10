@@ -109,13 +109,36 @@ impl fmt::Display for CorrectorAllocationError {
 }
 impl core::error::Error for CorrectorAllocationError {}
 
+/// Prepared configuration for one stage in the ordered allocation.
 #[derive(Clone, Debug)]
-struct CorrectorStagePlan {
+pub struct CorrectorStagePlan {
     to_command: Box<[f32]>,
     to_controller: Box<[f32]>,
     filter: BiquadCascadePlan<f32>,
     conditioner: PdmCommandPlan<f32>,
     update_period: usize,
+}
+impl CorrectorStagePlan {
+    /// Row-major projection from the controller residual to this stage's request.
+    pub fn command_projection(&self) -> &[f32] {
+        &self.to_command
+    }
+    /// Row-major projection from this stage's command to the controller coordinates.
+    pub fn realization_projection(&self) -> &[f32] {
+        &self.to_controller
+    }
+    /// Base-rate filter for this stage.
+    pub const fn filter(&self) -> &BiquadCascadePlan<f32> {
+        &self.filter
+    }
+    /// Bounds and optional slew limit for the stage's physical command.
+    pub const fn conditioner(&self) -> &PdmCommandPlan<f32> {
+        &self.conditioner
+    }
+    /// Number of base-rate samples in one conditioner update period.
+    pub const fn update_period(&self) -> usize {
+        self.update_period
+    }
 }
 /// Prepared ordered correctors sharing controller coordinates.
 #[derive(Clone, Debug)]
@@ -125,6 +148,10 @@ pub struct CorrectorAllocationPlan {
     command_count: usize,
 }
 impl CorrectorAllocationPlan {
+    /// Borrow corrector stages in allocation order.
+    pub fn stages(&self) -> &[CorrectorStagePlan] {
+        &self.stages
+    }
     /// Return the common controller-coordinate extent.
     pub const fn controller_command_count(&self) -> usize {
         self.controller_command_count

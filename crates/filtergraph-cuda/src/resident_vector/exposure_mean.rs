@@ -33,6 +33,7 @@ impl Bindings for Buffers {
     fn companion_arguments(
         &self,
         _slot: usize,
+        _previous: Option<&DeviceBuffer<f32>>,
         _output: &DeviceBuffer<f32>,
         status: &DeviceBuffer<u32>,
     ) -> Arguments {

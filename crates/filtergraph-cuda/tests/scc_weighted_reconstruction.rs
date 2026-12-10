@@ -162,3 +162,34 @@ fn bounded_weighted_pcg_handles_iteration_exhaustion_and_float32_range() {
         Err(Disposition::SingularSystem)
     );
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn converged_rescaling_failure_after_the_first_lane_stride_withholds_output() {
+    const N: usize = 273;
+    let mut interaction = vec![0.; N * N];
+    for i in 0..N {
+        interaction[i * N + i] = 1.;
+    }
+    interaction[N * N - 1] = 0.5;
+    let plan = Plan::new(N, N, 1, interaction, vec![0.; N], 0., 4, 1e-6, 1e-8).unwrap();
+    let mut gpu = CudaSccWeightedRegularizedReconstructor::new(0, &plan).unwrap();
+    let mut y = vec![0.; N];
+    y[N - 1] = 0.5;
+    let weights = vec![1.; N];
+    let metadata = SampleMetadata::new(12, 0);
+    let expected = compare(&plan, &mut gpu, &y, &weights, Some(metadata)).unwrap();
+    let address = gpu.output_device_address().unwrap();
+    y[N - 1] = f32::MAX;
+    assert_eq!(
+        compare(&plan, &mut gpu, &y, &weights, None),
+        Err(Disposition::SingularSystem)
+    );
+    assert_eq!(gpu.output_device_address().unwrap(), address);
+    assert_eq!(gpu.published_metadata(), Some(metadata));
+    let mut retained = vec![0.; N];
+    gpu.download_output(&mut retained).unwrap();
+    assert_eq!(retained, expected);
+    y.fill(0.);
+    assert_eq!(compare(&plan, &mut gpu, &y, &weights, None).unwrap(), y);
+}

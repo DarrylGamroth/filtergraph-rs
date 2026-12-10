@@ -1,30 +1,146 @@
-//! FP32 projection from a resident ordered vector and reconstructor.
-use super::{Arguments, Bindings, ResidentVector, slice};
+//! Projection from a resident ordered vector and prepared reconstruction coefficients.
+use super::{Arguments, Bindings, PublishedParameter, ResidentVector, kernel_slice, slice};
 use crate::{
     Error,
     cublas::Blas,
-    driver::{DeviceBuffer, Stream},
+    driver::{DeviceBuffer, Stream, parameter_buffer, write_parameter},
     gpu::DeviceMatrix,
     graph::byte_extent,
 };
 use filtergraph_algorithms::{
-    AlgorithmProcessResult, DenseVectorReconstructorPlan, GemvError, PreparedGemvError,
-    SampleMetadata,
+    AlgorithmProcessResult, DenseVectorReconstructorPlan, GemvError, SampleMetadata,
+    ScaledHalfCoefficients, StructuredF32Coefficients,
 };
+use std::sync::Arc;
+
+pub(super) struct ScaledHalfMatrix {
+    pub(super) values: DeviceBuffer<u16>,
+    pub(super) scales: DeviceBuffer<f32>,
+}
+
+fn half_bits(values: &ScaledHalfCoefficients<'_>) -> Vec<u16> {
+    values.values.iter().map(|value| value.to_bits()).collect()
+}
+
+impl ScaledHalfMatrix {
+    pub(super) fn new(
+        stream: &Arc<Stream>,
+        values: ScaledHalfCoefficients<'_>,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            values: parameter_buffer(stream, &half_bits(&values))?,
+            scales: parameter_buffer(stream, values.row_scales)?,
+        })
+    }
+
+    pub(super) fn replace(&self, values: ScaledHalfCoefficients<'_>) -> Result<(), Error> {
+        write_parameter(&self.scales, values.row_scales)?;
+        write_parameter(&self.values, &half_bits(&values))
+    }
+}
+
+enum StructuredMatrix {
+    Uniform(DeviceBuffer<f32>),
+    Diagonal(DeviceBuffer<f32>),
+    Selection(DeviceBuffer<u32>),
+}
+
+fn columns_as_u32(columns: &[usize]) -> Vec<u32> {
+    columns.iter().map(|&column| column as u32).collect()
+}
+
+impl StructuredMatrix {
+    fn new(stream: &Arc<Stream>, values: StructuredF32Coefficients<'_>) -> Result<Self, Error> {
+        use StructuredF32Coefficients as C;
+        Ok(match values {
+            C::Uniform(scale) => Self::Uniform(parameter_buffer(stream, &[scale])?),
+            C::Diagonal(scales) => Self::Diagonal(parameter_buffer(stream, scales)?),
+            C::Selection(columns) => {
+                Self::Selection(parameter_buffer(stream, &columns_as_u32(columns))?)
+            }
+        })
+    }
+
+    fn replace(&self, values: StructuredF32Coefficients<'_>) -> Result<bool, Error> {
+        use StructuredF32Coefficients as C;
+        match (self, values) {
+            (Self::Uniform(buffer), C::Uniform(scale)) => write_parameter(buffer, &[scale])?,
+            (Self::Diagonal(buffer), C::Diagonal(scales)) => write_parameter(buffer, scales)?,
+            (Self::Selection(buffer), C::Selection(columns)) => {
+                write_parameter(buffer, &columns_as_u32(columns))?
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn slices(&self) -> [[u64; 2]; 2] {
+        match self {
+            Self::Uniform(scales) | Self::Diagonal(scales) => {
+                [kernel_slice::<u32>(0, 0), slice(scales)]
+            }
+            Self::Selection(columns) => [slice(columns), kernel_slice::<f32>(0, 0)],
+        }
+    }
+}
+
+enum Coefficients<'a> {
+    F32(&'a [f32]),
+    ScaledHalf(ScaledHalfCoefficients<'a>),
+    Structured(StructuredF32Coefficients<'a>),
+}
+
+impl<'a> From<&'a DenseVectorReconstructorPlan> for Coefficients<'a> {
+    fn from(plan: &'a DenseVectorReconstructorPlan) -> Self {
+        if let Some(values) = plan.matrix() {
+            Self::F32(values)
+        } else if let Some(values) = plan.scaled_half_coefficients() {
+            Self::ScaledHalf(values)
+        } else {
+            Self::Structured(
+                plan.structured_coefficients()
+                    .expect("every prepared matrix exposes its storage"),
+            )
+        }
+    }
+}
+
+enum Matrix {
+    F32 { blas: Blas, values: DeviceMatrix },
+    ScaledHalf(ScaledHalfMatrix),
+    Structured(StructuredMatrix),
+}
+
+impl Matrix {
+    fn replace(&self, coefficients: Coefficients<'_>) -> Result<bool, Error> {
+        match (self, coefficients) {
+            (Self::F32 { values, .. }, Coefficients::F32(next)) => values.replace(next)?,
+            (Self::ScaledHalf(values), Coefficients::ScaledHalf(next)) => values.replace(next)?,
+            (Self::Structured(values), Coefficients::Structured(next)) => {
+                return values.replace(next);
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}
 
 struct Buffers {
-    blas: Blas,
-    matrix: DeviceMatrix,
-    input: DeviceBuffer<f32>,
+    matrix: Matrix,
+    input: Arc<DeviceBuffer<f32>>,
 }
 
 impl Bindings for Buffers {
     fn warmup(&self, output: &DeviceBuffer<f32>) -> Result<(), Error> {
-        self.matrix.multiply(&self.blas, &self.input, output)
+        if let Matrix::F32 { blas, values } = &self.matrix {
+            values.multiply(blas, &self.input, output)?;
+        }
+        Ok(())
     }
 
     fn enqueue_before(
         &self,
+        _: Option<u32>,
         _: usize,
         _: &Stream,
         output: &DeviceBuffer<f32>,
@@ -35,61 +151,108 @@ impl Bindings for Buffers {
 
     fn arguments(
         &self,
-        _slot: usize,
-        _previous: Option<&DeviceBuffer<f32>>,
+        _: usize,
+        _: Option<&DeviceBuffer<f32>>,
         output: &DeviceBuffer<f32>,
         status: &DeviceBuffer<u32>,
     ) -> Arguments {
+        let mut slices = vec![slice(self.input.as_ref())];
+        match &self.matrix {
+            Matrix::F32 { .. } => {}
+            Matrix::ScaledHalf(matrix) => {
+                slices.extend([slice(&matrix.values), slice(&matrix.scales)]);
+            }
+            Matrix::Structured(matrix) => {
+                slices.extend(matrix.slices());
+            }
+        }
+        slices.extend([slice(output), slice(status)]);
         Arguments {
-            slices: vec![slice(&self.input), slice(output), slice(status)],
+            slices,
             scalars: vec![],
         }
     }
 }
 
-/// Device-resident FP32 dense-vector or SCC selected-pixel reconstruction.
+/// Device-resident ordered dense-vector, Shack–Hartmann or SCC reconstruction.
 pub struct CudaDenseVectorReconstructor {
-    replay: ResidentVector<Buffers>,
+    replay: PublishedParameter<ResidentVector<Buffers>>,
+    plan: DenseVectorReconstructorPlan,
+    device: usize,
     metadata: Option<SampleMetadata>,
 }
 
 impl CudaDenseVectorReconstructor {
-    /// Capture a prepared, uncompressed FP32 matrix with one column per ordered input.
+    /// Capture the CPU plan's validated coefficient storage and ordered input vector.
     pub fn new(device: usize, plan: &DenseVectorReconstructorPlan) -> Result<Self, Error> {
-        let matrix = plan
-            .prepared_gemv()
-            .ok_or(PreparedGemvError::InvalidCoefficientStorage)?;
-        byte_extent::<f32>(matrix.matrix().len())?;
-        let replay = ResidentVector::prepare(
-            device,
-            matrix.columns(),
-            matrix.rows(),
-            "validate_dense_reconstruction_f32",
-            |stream, _| {
-                Ok(Buffers {
-                    blas: Blas::new(stream)?,
-                    matrix: DeviceMatrix::new(stream, matrix)?,
-                    input: DeviceBuffer::zeroed(stream, matrix.columns())?,
-                })
-            },
-        )?;
+        let replay = Self::prepare(device, plan, None)?;
         Ok(Self {
-            replay,
+            replay: PublishedParameter::new(replay),
+            plan: plan.clone(),
+            device,
             metadata: None,
         })
     }
 
+    fn prepare(
+        device: usize,
+        plan: &DenseVectorReconstructorPlan,
+        previous: Option<&ResidentVector<Buffers>>,
+    ) -> Result<ResidentVector<Buffers>, Error> {
+        let coefficients = Coefficients::from(plan);
+        let kernel = match coefficients {
+            Coefficients::F32(matrix) => {
+                byte_extent::<f32>(matrix.len())?;
+                "validate_dense_reconstruction_f32"
+            }
+            Coefficients::ScaledHalf(_) => "dense_reconstruction_scaled_f16",
+            Coefficients::Structured(_) => "structured_reconstruction_f32",
+        };
+        let (rows, columns) = (plan.rows(), plan.columns());
+        ResidentVector::capture(
+            device,
+            columns,
+            rows,
+            kernel,
+            None,
+            previous.map(|p| Arc::clone(&p.prepared.stream)),
+            |stream, _| {
+                let matrix = match coefficients {
+                    Coefficients::F32(values) => Matrix::F32 {
+                        blas: Blas::new(stream)?,
+                        values: DeviceMatrix::from_row_major(stream, rows, columns, values)?,
+                    },
+                    Coefficients::ScaledHalf(values) => {
+                        Matrix::ScaledHalf(ScaledHalfMatrix::new(stream, values)?)
+                    }
+                    Coefficients::Structured(values) => {
+                        Matrix::Structured(StructuredMatrix::new(stream, values)?)
+                    }
+                };
+                let input = if let Some(previous) = previous {
+                    Arc::clone(&previous.prepared.buffers.input)
+                } else {
+                    Arc::new(DeviceBuffer::zeroed(stream, columns)?)
+                };
+                Ok(Buffers { matrix, input })
+            },
+        )
+    }
+
     /// Writable device address of the ordered input, in the prepared primary context.
-    /// Finish external writes before replay, host upload or destruction. After a
-    /// driver error, establish quiescence before reusing an address from this graph.
+    /// Finish external writes before replay, host upload, calibration replacement or
+    /// destruction. After a driver error, establish quiescence before reusing an address.
     pub fn input_device_address(&self) -> u64 {
-        self.replay.prepared.buffers.input.cu_deviceptr()
+        self.replay.adopted().prepared.buffers.input.cu_deviceptr()
     }
 
     /// Upload a complete ordered Float32 input vector.
     pub fn upload_input(&mut self, input: &[f32]) -> Result<(), Error> {
-        self.replay
-            .upload_operand(|b| &b.input, input, GemvError::InputExtent.into())
+        self.replay.adopted_mut().upload_operand(
+            |b| b.input.as_ref(),
+            input,
+            GemvError::InputExtent.into(),
+        )
     }
 
     /// Validate the input and calculated output before publishing the projection.
@@ -102,11 +265,12 @@ impl CudaDenseVectorReconstructor {
         &mut self,
         metadata: Option<SampleMetadata>,
     ) -> Result<AlgorithmProcessResult, Error> {
-        let result = self.replay.process(|rank| match rank {
+        let result = self.replay.adopted_mut().process(|rank| match rank {
             1 => Some(GemvError::NonFiniteInput.into()),
             2 => Some(GemvError::NonFiniteOutput.into()),
             _ => None,
         })?;
+        self.replay.publish();
         self.metadata = metadata;
         Ok(metadata.map_or(result, AlgorithmProcessResult::complete_with_metadata))
     }
@@ -119,21 +283,41 @@ impl CudaDenseVectorReconstructor {
     /// Read-only address of the last successful projection, in the primary context.
     /// Fetch after successful replay and finish reads before replay or destruction.
     pub fn output_device_address(&self) -> Result<u64, Error> {
-        self.replay.output_device_address()
+        self.replay.adopted().ensure_healthy()?;
+        self.replay
+            .published()
+            .ok_or(Error::Invalid("no vector has been published"))?
+            .output_device_address()
     }
 
     /// Download the last successful reconstruction in matrix row order.
     pub fn download_output(&mut self, output: &mut [f32]) -> Result<(), Error> {
+        self.replay.adopted().ensure_healthy()?;
         self.replay
+            .published_mut()
+            .ok_or(Error::Invalid("no vector has been published"))?
             .download_output(output, GemvError::OutputExtent.into())
     }
 
-    /// Adopt one finite, row-major FP32 reconstructor without changing its shape.
+    /// Adopt one finite row-major calibration in the configured coefficient storage.
+    /// A storage representation change keeps the input address and last publication live.
     pub fn replace_reconstructor(&mut self, values: &[f32]) -> Result<(), Error> {
-        self.replay.ensure_healthy()?;
-        let update = self.replay.prepared.buffers.matrix.replace(values);
-        self.replay.faulted = matches!(update, Err(Error::Driver(_)));
-        update
+        let current = self.replay.adopted_mut();
+        current.ensure_healthy()?;
+        let next = self.plan.replace(values)?;
+        let update = current
+            .prepared
+            .buffers
+            .matrix
+            .replace(Coefficients::from(&next));
+        current.faulted = matches!(update, Err(Error::Driver(_)));
+        if !update? {
+            let replay = Self::prepare(self.device, &next, Some(current));
+            current.faulted = matches!(replay, Err(Error::Driver(_)));
+            self.replay.adopt(replay?);
+        }
+        self.plan = next;
+        Ok(())
     }
 
     /// Retain the adopted matrix and last publication. Reconstruction is stateless.

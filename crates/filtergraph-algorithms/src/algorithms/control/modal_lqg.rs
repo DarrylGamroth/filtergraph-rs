@@ -129,7 +129,8 @@ impl ModalLqgPlan {
         }
     }
 
-    fn replace_coefficients(&self, values: &[f32]) -> Result<Self, ModalLqgPlanError> {
+    /// Prepare a replacement from the declared row-major `[mode_count, 11]` parameter.
+    pub fn with_row_major_coefficients(&self, values: &[f32]) -> Result<Self, ModalLqgPlanError> {
         if values.len() != self.coefficients.len() {
             return Err(ModalLqgPlanError::CoefficientExtent);
         }
@@ -298,7 +299,7 @@ crate::filtergraph_algorithm! {
         }
         parameters {
             coefficients: f32 [mode_count, COEFFICIENT_COUNT] = "coefficients", schema = crate::schemas::MODAL_LQG_COEFFICIENTS_V1,
-                replace |plan, values| { plan.replace_coefficients(values) };
+                replace |plan, values| { plan.with_row_major_coefficients(values) };
         }
         parameter_error = ModalLqgPlanError;
         prepare |configuration| {

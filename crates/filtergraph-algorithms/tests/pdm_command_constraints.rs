@@ -64,7 +64,7 @@ fn selected_limits_condition_state_output_and_feedback() {
 }
 
 #[test]
-fn roundoff_distinguishes_committed_current_from_demanded_command() {
+fn rounded_power_projection_satisfies_the_bound_in_both_passes() {
     let plan = PdmCommandPlan::new(Arc::from([-10.0_f32; 2]), Arc::from([10.0; 2]), None)
         .unwrap()
         .with_inter_actuator_stroke_limit(
@@ -93,10 +93,14 @@ fn roundoff_distinguishes_committed_current_from_demanded_command() {
     )
     .unwrap();
 
-    // The first projection rounds just beyond the power bound. The second
-    // projection changes demand without advancing the committed slew state.
+    // The stored current satisfies the bound, so the second pass preserves it.
     let current: [f32; 2] = workspace.current().try_into().unwrap();
-    assert_eq!(current.map(f32::to_bits), [0xbe44_6928, 0xbe28_e9cb]);
+    let power = current
+        .iter()
+        .map(|&value| f64::from(value).powi(2))
+        .sum::<f64>();
+    assert!(power <= f64::from(0.064f32));
+    assert_eq!(current.map(f32::to_bits), demanded.map(f32::to_bits));
     assert_eq!(demanded.map(f32::to_bits), [0xbe44_6926, 0xbe28_e9ca]);
     assert_eq!(feedback.map(f32::to_bits), [0xc0c6_a984, 0xc0aa_d977]);
 }

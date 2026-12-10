@@ -43,12 +43,17 @@ pub use resident_vector::centroid::{
     CudaCenterOfGravity, CudaShackHartmannImage, CudaShackHartmannWeightedCentroid,
     CudaWeightedCenterOfGravity,
 };
+pub use resident_vector::chopped_difference::CudaChoppedImageDifference;
+pub use resident_vector::corrector_allocation::CudaCorrectorAllocation;
 pub use resident_vector::curvature::CudaCurvature;
 pub use resident_vector::differential_pupils::{CudaBiOEdgeImage, CudaPyramidImage};
 pub use resident_vector::exposure_mean::CudaExposureMean;
 pub use resident_vector::indexed_reconstruction::CudaIncrementalDenseReconstructor;
 pub use resident_vector::mirror_projection::CudaMirrorProjection;
 pub use resident_vector::ml_llowfs::CudaMlLlowfs;
+pub use resident_vector::modal_lqg::CudaModalLqg;
+pub use resident_vector::pdm_limits::CudaPdmLimit;
+pub use resident_vector::pseudo_open_loop::CudaPseudoOpenLoopReconstruction;
 pub use resident_vector::pyramid_reconstruction::CudaPyramidReconstructor;
 pub use resident_vector::reconstruction::CudaDenseVectorReconstructor;
 pub use resident_vector::scc_correction::CudaSccCorrection;
@@ -60,6 +65,7 @@ pub use resident_vector::shack_hartmann_block::{
     CudaShackHartmannMeasurementBlock, CudaShackHartmannReconstruction,
 };
 pub use resident_vector::shack_hartmann_summary::CudaShackHartmannSummary;
+pub use resident_vector::stroke_optimization::CudaPdmStrokeOptimization;
 pub use resident_vector::temporal::{
     CudaClosedLoopIntegrator, CudaFrameDelay, CudaIntegrator, CudaLeakyIntegrator,
 };
@@ -119,6 +125,23 @@ pub enum Error {
     VdmToPdm(#[from] filtergraph_algorithms::VdmToPdmError),
     #[error(transparent)]
     PdmFeedbackToVdm(#[from] filtergraph_algorithms::PdmFeedbackToVdmError),
+    #[error(transparent)]
+    InterActuatorStrokeLimitPlan(#[from] filtergraph_algorithms::InterActuatorStrokeLimitPlanError),
+    #[error(transparent)]
+    InterActuatorStrokeLimit(#[from] filtergraph_algorithms::InterActuatorStrokeLimitError),
+    #[error(transparent)]
+    PdmCommandPowerLimit(#[from] filtergraph_algorithms::PdmCommandPowerLimitError),
+    #[error(transparent)]
+    CorrectorAllocationPreparation(
+        #[from]
+        DeclarationPreparationError<filtergraph_algorithms::CorrectorAllocationPreparationError>,
+    ),
+    #[error(transparent)]
+    CorrectorAllocation(#[from] filtergraph_algorithms::CorrectorAllocationError),
+    #[error(transparent)]
+    PdmStrokeOptimizationPlan(#[from] filtergraph_algorithms::PdmStrokeOptimizationPlanError),
+    #[error(transparent)]
+    PdmStrokeOptimization(#[from] filtergraph_algorithms::PdmStrokeOptimizationError),
     #[error(transparent)]
     PyramidPixels(#[from] filtergraph_algorithms::PyramidPixelError),
     #[error(transparent)]
@@ -187,6 +210,8 @@ pub enum Error {
     #[error(transparent)]
     ShackHartmannSummary(#[from] filtergraph_algorithms::ShackHartmannSummaryError),
     #[error(transparent)]
+    ChoppedImageDifference(#[from] filtergraph_algorithms::ChoppedImageDifferenceError),
+    #[error(transparent)]
     Curvature(#[from] filtergraph_algorithms::CurvaturePairedSignalError),
     #[error(transparent)]
     SccPixelResidual(#[from] filtergraph_algorithms::SccPixelResidualError),
@@ -214,6 +239,14 @@ pub enum Error {
     ReconstructorPreparation(#[from] filtergraph_algorithms::PreparedGemvError),
     #[error(transparent)]
     MlLlowfs(#[from] filtergraph_algorithms::MlLlowfsError),
+    #[error(transparent)]
+    ModalLqg(#[from] filtergraph_algorithms::ModalLqgError),
+    #[error(transparent)]
+    ModalLqgPlan(#[from] filtergraph_algorithms::ModalLqgPlanError),
+    #[error(transparent)]
+    PseudoOpenLoop(#[from] filtergraph_algorithms::PseudoOpenLoopReconstructionError),
+    #[error(transparent)]
+    PseudoOpenLoopPlan(#[from] filtergraph_algorithms::PseudoOpenLoopReconstructionPlanError),
     #[error(transparent)]
     Reconstruction(#[from] filtergraph_algorithms::GemvError),
     #[error(transparent)]
@@ -301,6 +334,8 @@ pub enum Error {
     ),
     #[error(transparent)]
     ClosedLoopIntegrator(#[from] filtergraph_algorithms::ClosedLoopCorrectionError),
+    #[error(transparent)]
+    ClosedLoopCorrectionPlan(#[from] filtergraph_algorithms::ClosedLoopCorrectionPlanError),
     #[error(transparent)]
     ClosedLoopIntegratorProperty(
         #[from]

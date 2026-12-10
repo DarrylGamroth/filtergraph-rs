@@ -37,6 +37,7 @@ impl Bindings for Buffers {
 
     fn enqueue_before(
         &self,
+        _: Option<u32>,
         _: usize,
         stream: &Stream,
         _: &DeviceBuffer<f32>,
@@ -84,6 +85,7 @@ impl Bindings for Buffers {
     fn companion_arguments(
         &self,
         slot: usize,
+        _previous: Option<&DeviceBuffer<f32>>,
         _: &DeviceBuffer<f32>,
         status: &DeviceBuffer<u32>,
     ) -> Arguments {
