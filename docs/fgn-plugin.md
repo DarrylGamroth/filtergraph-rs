@@ -118,6 +118,12 @@ prepared CUDA graph, waits for completion and downloads the outputs before
 returning success. The host can then read or reuse its buffers without an
 additional GPU fence. Neighboring CUDA nodes still exchange host data.
 Device allocations, calibration and recurrent state persist across frames.
+Graph capture is per FGN instance. The four detector and array operations in
+the table capture the upload, device work and download together using
+`CudaGraphBuilder::build_host`. Other nodes may submit transfers separately.
+A chain of separate FGN nodes still needs separate graph replays. A single
+replay across several operations requires grouping them behind one callback
+with device-resident internal links and a common completion boundary.
 The plugin does not import DMA-BUFs or use GPUDirect RDMA.
 
 **Updates and faults.** The control thread validates replacements using the

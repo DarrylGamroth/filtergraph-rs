@@ -52,7 +52,7 @@ macro_rules! detector {
     ($declaration:ty, $element:ty, $output:ty, $input:ident, $plan:ident, $builder:ident, $raw:ident,
         $length:expr, $operation:expr) => {
         impl Execution for $declaration {
-            type Device = (CudaGraph, CudaPort<$element>, CudaPort<$output>);
+            type Device = CudaHostGraph<$element, $output>;
 
             fn capture(
                 $plan: &Self::Plan,
@@ -61,11 +61,11 @@ macro_rules! detector {
                 let mut $builder = CudaGraphBuilder::new(DEVICE)?;
                 let $raw = $builder.$input($length)?;
                 let result = $operation?;
-                Ok(($builder.build()?, $raw, result))
+                $builder.build_host($raw, result)
             }
 
             fn execute(
-                (graph, raw, result): &mut Self::Device,
+                graph: &mut Self::Device,
                 mut inputs: AlgorithmInputs<'_, '_>,
                 mut outputs: AlgorithmOutputs<'_, '_>,
             ) -> Result<AlgorithmProcessResult, Failure> {
@@ -73,9 +73,7 @@ macro_rules! detector {
                 let output = outputs.take()?;
                 inputs.finish()?;
                 outputs.finish()?;
-                graph.upload(raw, input)?;
-                graph.process()?;
-                graph.download(result, output)?;
+                graph.process(input, output)?;
                 Ok(AlgorithmProcessResult::complete())
             }
         }

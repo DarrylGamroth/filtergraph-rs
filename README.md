@@ -145,6 +145,29 @@ Use `pyramid_pupil_flux_u16_f64` to sum each raw pupil directly from the same
 UInt16 input that feeds calibration. Its four Float64 results follow the
 configured pupil order.
 
+For a chain with one host input and one host output, use `build_host`.
+This captures the upload, connected operations and download as a single
+CUDA Graph. Each `process` uses one launch and waits once for completion.
+Only the boundary arrays use pinned host staging. The caller can rotate
+host buffers without recapture. Keep `build` for multiple inputs or outputs
+and in-place parameter updates.
+
+```rust
+use filtergraph_algorithms::{PixelCalibrationPlan, PixelSelectionPlan};
+use filtergraph_cuda::CudaGraphBuilder;
+
+let plan = PixelCalibrationPlan::new([1.0_f32; 4], [2.0_f32; 4])?;
+let selection = PixelSelectionPlan::new((2, 2), [true, false, true, false])?;
+let mut builder = CudaGraphBuilder::new(0)?;
+let raw = builder.input_u16(4)?;
+let calibrated = builder.pixel_calibration_u16_f32(&raw, &plan)?;
+let selected = builder.pixel_selection_f32(&calibrated, &selection)?;
+let mut graph = builder.build_host(raw, selected)?;
+let mut pixels = [0.0; 2];
+graph.process(&[0, 2, 3, 65535], &mut pixels)?;
+assert_eq!(pixels, [-2.0, 1.0]);
+```
+
 ## Calibrate and assemble detector readout blocks on CUDA
 
 Use `CudaBlockCalibration::row` with `PixelCalibrationRowU16F32Configuration`
