@@ -108,7 +108,7 @@ impl Progress {
     fn reset(&mut self) {
         match self {
             Self::Rows(s) => s.reset(),
-            Self::Readout(s) => *s = Default::default(),
+            Self::Readout(s) => s.abandon(),
         }
     }
     fn admit(&mut self, plan: &Plan, sample: SampleMetadata) -> Option<(usize, SampleMetadata)> {
@@ -286,9 +286,9 @@ impl Generation {
             _origins: origins,
             _acquisition_indices: acquisition_indices,
             coordinates: coords,
-            calibration: calibration,
-            weights: weights,
-            active: active,
+            calibration,
+            weights,
+            active,
             host_columns,
             ranges,
             plan,
@@ -410,10 +410,6 @@ impl CudaShackHartmannMeasurementBlock {
     ) -> Result<AlgorithmProcessResult, Error> {
         self.healthy()?;
         let plan = &self.gpu.generations.adopted().plan;
-        let Some(sample) = sample else {
-            self.progress.abandon();
-            return Err(plan.missing_metadata());
-        };
         if let Some(block) = block
             && block.len() != self.block_elements
         {
@@ -423,6 +419,10 @@ impl CudaShackHartmannMeasurementBlock {
             }
             .into());
         }
+        let Some(sample) = sample else {
+            self.progress.abandon();
+            return Err(plan.missing_metadata());
+        };
         let Some((ordinal, metadata)) = self.progress.admit(plan, sample) else {
             return Ok(AlgorithmProcessResult::deferred());
         };

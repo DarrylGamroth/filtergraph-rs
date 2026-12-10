@@ -24,11 +24,14 @@ fn sensing() -> ShackHartmannImagePlan<f32> {
     .unwrap()
 }
 
-fn compare(
+fn compare<W>(
     graph: &mut CudaShackHartmannMeasurementBlock,
     blocks: &[Vec<f32>],
     row_height: usize,
+    workspace: &mut W,
+    reset: impl Fn(&mut W),
     mut cpu: impl FnMut(
+        &mut W,
         &[f32],
         SampleMetadata,
         &mut [f32],
@@ -59,7 +62,14 @@ fn compare(
             .with_corrupted(corrupt)
             .with_timestamp_nanoseconds(Some(1357 + seq as i64));
         let (mut slopes, mut cols, mut count) = ([97.; 8], [u32::MAX; 8], [99u32]);
-        let expected = cpu(&blocks[ordinal], sample, &mut slopes, &mut cols, &mut count);
+        let expected = cpu(
+            workspace,
+            &blocks[ordinal],
+            sample,
+            &mut slopes,
+            &mut cols,
+            &mut count,
+        );
         let old = graph.published_metadata();
         let actual = graph.process(&blocks[ordinal], Some(sample)).unwrap();
         assert_eq!(actual, expected);
@@ -88,16 +98,30 @@ fn compare(
             .is_err()
     );
     graph.reset();
+    reset(workspace);
     assert_eq!(graph.published_metadata(), last);
     // The prior complete frame remains in acquisition storage. Replay these
     // already-written device inputs without uploading a block for the new frame.
     for (ordinal, _) in blocks.iter().enumerate() {
         let sample = SampleMetadata::new(80, (ordinal * row_height) as u32)
             .with_terminal(ordinal + 1 == blocks.len());
-        assert_eq!(
-            graph.process_device(Some(sample)).unwrap(),
-            AlgorithmProcessResult::complete_with_metadata(sample)
+        if ordinal == 1 {
+            // Extent validation precedes missing metadata. This bad call must
+            // leave the admitted first block available to the ongoing frame.
+            assert!(matches!(
+                graph.process(&[], None),
+                Err(filtergraph_cuda::Error::BlockExtent(_))
+            ));
+        }
+        let expected = cpu(
+            workspace,
+            &blocks[ordinal],
+            sample,
+            &mut [0.; 8],
+            &mut [0; 8],
+            &mut [0],
         );
+        assert_eq!(graph.process_device(Some(sample)).unwrap(), expected);
     }
 }
 
@@ -121,36 +145,40 @@ fn complete_scientific_prefix_and_weighted_rows_match_cpu_through_frame_loss() {
     let plan = ShackHartmannMeasurementBlockPlan::new(s.clone(), 1).unwrap();
     let mut g = CudaShackHartmannMeasurementBlock::rows(0, &plan).unwrap();
     let mut ws = plan.workspace();
-    compare(&mut g, &blocks, 1, |block, m, out, c, n| {
-        match plan
-            .process_block(out, c, n, &mut ws, block, rows(m))
-            .unwrap()
-        {
+    compare(
+        &mut g,
+        &blocks,
+        1,
+        &mut ws,
+        |ws| ws.reset(),
+        |ws, block, m, out, c, n| match plan.process_block(out, c, n, ws, block, rows(m)).unwrap() {
             ShackHartmannMeasurementBlockResult::Dropped(_) => AlgorithmProcessResult::deferred(),
             ShackHartmannMeasurementBlockResult::Published { discontinuity } => {
                 AlgorithmProcessResult::complete_with_metadata(m.with_discontinuity(discontinuity))
             }
-        }
-    });
+        },
+    );
     assert!(g.replace_weights(&[1.; 8]).is_err());
     let weighted =
         ShackHartmannWeightedCentroidPlan::new(s, vec![1., 2., 3., 0., 1., 1., 0.25, 1.]).unwrap();
     let plan = ShackHartmannWeightedMeasurementBlockPlan::new(weighted, 1).unwrap();
     let mut g = CudaShackHartmannMeasurementBlock::weighted_rows(0, &plan).unwrap();
     let mut ws = plan.workspace();
-    compare(&mut g, &blocks, 1, |block, m, out, c, n| {
-        match plan
-            .process_block(out, c, n, &mut ws, block, rows(m))
-            .unwrap()
-        {
+    compare(
+        &mut g,
+        &blocks,
+        1,
+        &mut ws,
+        |ws| ws.reset(),
+        |ws, block, m, out, c, n| match plan.process_block(out, c, n, ws, block, rows(m)).unwrap() {
             ShackHartmannWeightedMeasurementBlockResult::Dropped(_) => {
                 AlgorithmProcessResult::deferred()
             }
             ShackHartmannWeightedMeasurementBlockResult::Published { discontinuity } => {
                 AlgorithmProcessResult::complete_with_metadata(m.with_discontinuity(discontinuity))
             }
-        }
-    });
+        },
+    );
     let old = g.output_device_addresses().unwrap();
     g.replace_subaperture_origins(&[0, 0, 1, 1, 2, 1, 0, 2])
         .unwrap();
@@ -199,21 +227,30 @@ fn opposed_readout_publishes_noncontiguous_columns_in_scientific_order() {
     let plan = ShackHartmannReadoutMeasurementBlockPlan::new(sensing(), readout).unwrap();
     let mut ws = plan.workspace();
     let mut g = CudaShackHartmannMeasurementBlock::readout(0, &plan).unwrap();
-    compare(&mut g, &blocks, 1, |block, m, out, c, n| {
-        let info = DetectorReadoutBlockInfo {
-            sequence: m.sequence(),
-            ordinal: m.offset() as usize,
-            terminal: m.is_terminal(),
-            discontinuity: m.is_discontinuous(),
-            corrupted: m.is_corrupted(),
-        };
-        match plan.process_block(out, c, n, &mut ws, block, info).unwrap() {
-            ShackHartmannReadoutMeasurementBlockResult::Dropped(_) => {
-                AlgorithmProcessResult::deferred()
+    compare(
+        &mut g,
+        &blocks,
+        1,
+        &mut ws,
+        |ws| ws.reset(),
+        |ws, block, m, out, c, n| {
+            let info = DetectorReadoutBlockInfo {
+                sequence: m.sequence(),
+                ordinal: m.offset() as usize,
+                terminal: m.is_terminal(),
+                discontinuity: m.is_discontinuous(),
+                corrupted: m.is_corrupted(),
+            };
+            match plan.process_block(out, c, n, ws, block, info).unwrap() {
+                ShackHartmannReadoutMeasurementBlockResult::Dropped(_) => {
+                    AlgorithmProcessResult::deferred()
+                }
+                ShackHartmannReadoutMeasurementBlockResult::Published { discontinuity } => {
+                    AlgorithmProcessResult::complete_with_metadata(
+                        m.with_discontinuity(discontinuity),
+                    )
+                }
             }
-            ShackHartmannReadoutMeasurementBlockResult::Published { discontinuity } => {
-                AlgorithmProcessResult::complete_with_metadata(m.with_discontinuity(discontinuity))
-            }
-        }
-    });
+        },
+    );
 }
