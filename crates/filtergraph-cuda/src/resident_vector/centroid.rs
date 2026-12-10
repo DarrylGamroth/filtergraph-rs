@@ -203,7 +203,7 @@ fn output_extent(expected: usize, actual: usize) -> Error {
     ProcessError::OutputExtent { expected, actual }.into()
 }
 
-fn coordinates(x: &[f32], y: &[f32]) -> Vec<[f32; 2]> {
+pub(super) fn coordinates(x: &[f32], y: &[f32]) -> Vec<[f32; 2]> {
     x.iter().zip(y).map(|(&x, &y)| [x, y]).collect()
 }
 
@@ -226,7 +226,7 @@ fn origins(regions: &RegionExtractionPlan<f32>) -> Vec<u32> {
         .collect()
 }
 
-fn region_calibration(plan: &ShackHartmannImagePlan<f32>) -> Vec<[f32; 4]> {
+pub(super) fn region_calibration(plan: &ShackHartmannImagePlan<f32>) -> Vec<[f32; 4]> {
     let measurement = plan.measurement();
     measurement
         .reference_slopes()
@@ -358,7 +358,7 @@ impl CudaWeightedCenterOfGravity {
 }
 
 // Both declarations use the same detector geometry and five calibration ports.
-trait ImagePlan: Clone {
+pub(super) trait ImagePlan: Clone {
     fn image_plan(&self) -> &ShackHartmannImagePlan<f32>;
     fn weights_for_upload(&self) -> Result<Vec<f32>, Error> {
         Ok(Vec::new())

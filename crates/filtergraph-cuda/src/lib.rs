@@ -37,6 +37,7 @@ pub use resident_vector::centroid::{
 };
 pub use resident_vector::curvature::CudaCurvature;
 pub use resident_vector::differential_pupils::{CudaBiOEdgeImage, CudaPyramidImage};
+pub use resident_vector::shack_hartmann_block::CudaShackHartmannMeasurementBlock;
 pub use resident_vector::shack_hartmann_summary::CudaShackHartmannSummary;
 pub use resident_vector::zernike::CudaZernikePupilSignal;
 pub use signed_calibration::CudaPixelCalibrationF32;
@@ -63,6 +64,30 @@ pub enum Error {
     CenterOfGravity(#[from] filtergraph_algorithms::CenterOfGravityPlanError),
     #[error(transparent)]
     WeightedCenterOfGravity(#[from] filtergraph_algorithms::WeightedCenterOfGravityPlanError),
+    #[error(transparent)]
+    ShackHartmannRows(
+        #[from] filtergraph_algorithms::ShackHartmannMeasurementBlockPreparationError,
+    ),
+    #[error(transparent)]
+    ShackHartmannReadout(
+        #[from] filtergraph_algorithms::ShackHartmannReadoutMeasurementBlockPreparationError,
+    ),
+    #[error(transparent)]
+    ShackHartmannWeightedRows(
+        #[from] filtergraph_algorithms::ShackHartmannWeightedMeasurementBlockPreparationError,
+    ),
+    #[error(transparent)]
+    ShackHartmannRowSample(
+        #[from] filtergraph_algorithms::ShackHartmannMeasurementBlockProcessError,
+    ),
+    #[error(transparent)]
+    ShackHartmannReadoutSample(
+        #[from] filtergraph_algorithms::ShackHartmannReadoutMeasurementBlockProcessError,
+    ),
+    #[error(transparent)]
+    ShackHartmannWeightedRowSample(
+        #[from] filtergraph_algorithms::ShackHartmannWeightedMeasurementBlockProcessError,
+    ),
     #[error(transparent)]
     ShackHartmannImage(#[from] filtergraph_algorithms::ShackHartmannImagePreparationError),
     #[error(transparent)]
