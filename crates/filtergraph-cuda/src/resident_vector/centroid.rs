@@ -102,20 +102,24 @@ impl Bindings for Buffers {
     }
 }
 
+struct Calibration<'a> {
+    origins: &'a [u32],
+    coordinates: &'a [[f32; 2]],
+    reference_and_thresholds: &'a [[f32; 4]],
+    weights: &'a [f32],
+    active: &'a [u8],
+}
+
 fn prepare(
     device: usize,
     input_len: usize,
     geometry: Geometry,
-    origins: &[u32],
-    coordinates: &[[f32; 2]],
-    calibration: &[[f32; 4]],
-    weights: &[f32],
-    active: &[u8],
+    calibration: Calibration<'_>,
     with_summary: bool,
 ) -> Result<ResidentVector<Buffers>, Error> {
-    let regions = origins.len();
+    let regions = calibration.origins.len();
     byte_extent::<[f32; 4]>(regions)?;
-    byte_extent::<[f32; 2]>(coordinates.len())?;
+    byte_extent::<[f32; 2]>(calibration.coordinates.len())?;
     let (largest_input_or_auxiliary_port, companion) = if with_summary {
         filtergraph_algorithms::ShackHartmannSummaryPlan::new(regions)?;
         (
@@ -136,11 +140,11 @@ fn prepare(
         |stream| {
             Ok(Buffers {
                 input: DeviceBuffer::zeroed(stream, input_len)?,
-                origins: parameter_buffer(stream, origins)?,
-                coordinates: parameter_buffer(stream, coordinates)?,
-                calibration: parameter_buffer(stream, calibration)?,
-                weights: parameter_buffer(stream, weights)?,
-                active: parameter_buffer(stream, active)?,
+                origins: parameter_buffer(stream, calibration.origins)?,
+                coordinates: parameter_buffer(stream, calibration.coordinates)?,
+                calibration: parameter_buffer(stream, calibration.reference_and_thresholds)?,
+                weights: parameter_buffer(stream, calibration.weights)?,
+                active: parameter_buffer(stream, calibration.active)?,
                 flux: [
                     DeviceBuffer::zeroed(stream, regions)?,
                     DeviceBuffer::zeroed(stream, regions)?,
@@ -181,11 +185,13 @@ fn prepare_selected_region(
         device,
         count,
         geometry,
-        &[0],
-        coordinates,
-        &[calibration],
-        weights,
-        &[1],
+        Calibration {
+            origins: &[0],
+            coordinates,
+            reference_and_thresholds: &[calibration],
+            weights,
+            active: &[1],
+        },
         false,
     )
 }
@@ -221,7 +227,9 @@ fn region_calibration(plan: &ShackHartmannWeightedCentroidPlan) -> Vec<[f32; 4]>
     let measurement = plan.sensing().measurement();
     measurement
         .reference_slopes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .zip(measurement.pixel_thresholds())
         .zip(measurement.flux_thresholds())
         .map(|((reference, &pixel), &flux)| {
@@ -396,11 +404,13 @@ impl CudaShackHartmannWeightedCentroid {
             device,
             input_len,
             geometry,
-            &origins(regions),
-            &coordinates(measurement.x_coordinates(), measurement.y_coordinates()),
-            &region_calibration(plan),
-            &weights,
-            cast_slice(measurement.active()),
+            Calibration {
+                origins: &origins(regions),
+                coordinates: &coordinates(measurement.x_coordinates(), measurement.y_coordinates()),
+                reference_and_thresholds: &region_calibration(plan),
+                weights: &weights,
+                active: cast_slice(measurement.active()),
+            },
             with_summary,
         )?;
         Ok(Self {
