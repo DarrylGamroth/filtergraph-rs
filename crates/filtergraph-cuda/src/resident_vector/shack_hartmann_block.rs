@@ -9,7 +9,7 @@ use crate::{
     block_input::{FrameInput, acquisition_indices},
     driver::{
         DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_arg, kernel_slice,
-        kernel_stream, load_kernels, memcpy_dtoh_async, parameter_buffer, pinned,
+        kernel_stream, load_kernels, memcpy_dtoh_async, parameter_buffer, pinned, write_parameter,
     },
     gpu::{GraphResources, lock_lifecycle},
     graph::operations::THREADS,
@@ -23,6 +23,14 @@ use filtergraph_algorithms::{
     ShackHartmannWeightedMeasurementBlockProcessError,
 };
 use std::{ops::Range, sync::Arc};
+
+enum Change<'a> {
+    Origins,
+    Coordinates(&'a [f32]),
+    ReferenceOrThresholds,
+    Active(&'a [bool]),
+    Weights(&'a [f32]),
+}
 
 enum Plan {
     Rows(ShackHartmannMeasurementBlockPlan<f32>),
@@ -158,10 +166,10 @@ struct Generation {
     _region_order: DeviceBuffer<u32>,
     _origins: DeviceBuffer<u32>,
     _acquisition_indices: DeviceBuffer<u32>,
-    _coordinates: DeviceBuffer<[f32; 2]>,
-    _calibration: DeviceBuffer<[f32; 4]>,
-    _weights: DeviceBuffer<f32>,
-    _active: DeviceBuffer<u8>,
+    coordinates: DeviceBuffer<[f32; 2]>,
+    calibration: DeviceBuffer<[f32; 4]>,
+    weights: DeviceBuffer<f32>,
+    active: DeviceBuffer<u8>,
     host_columns: Vec<u32>,
     ranges: Vec<Range<usize>>,
     plan: Plan,
@@ -277,10 +285,10 @@ impl Generation {
             _region_order: region_order,
             _origins: origins,
             _acquisition_indices: acquisition_indices,
-            _coordinates: coords,
-            _calibration: calibration,
-            _weights: weights,
-            _active: active,
+            coordinates: coords,
+            calibration: calibration,
+            weights: weights,
+            active: active,
             host_columns,
             ranges,
             plan,
@@ -501,15 +509,32 @@ impl CudaShackHartmannMeasurementBlock {
         Ok(entries)
     }
 
-    fn adopt(&mut self, plan: Plan) -> Result<(), Error> {
+    fn adopt(&mut self, plan: Plan, change: Change<'_>) -> Result<(), Error> {
         self.healthy()?;
-        let _lifecycle = lock_lifecycle();
         let p = &mut *self.gpu;
-        let next = Generation::new(&p.stream, &p.function, &p.input, &p.output, plan);
-        if matches!(next, Err(Error::Driver(_))) {
-            self.faulted = true;
-        }
-        p.generations.adopt(next?);
+        let generation = &mut p.generations.adopted;
+        let updated = match change {
+            Change::Origins => {
+                // Origins can move a region to another block and change publication order.
+                let _lifecycle = lock_lifecycle();
+                let next = Generation::new(&p.stream, &p.function, &p.input, &p.output, plan);
+                self.faulted = matches!(next, Err(Error::Driver(_)));
+                p.generations.adopt(next?);
+                self.progress.abandon();
+                return Ok(());
+            }
+            Change::Coordinates(values) => {
+                write_parameter(&generation.coordinates, cast_slice(values))
+            }
+            Change::ReferenceOrThresholds => {
+                write_parameter(&generation.calibration, &region_calibration(plan.image()))
+            }
+            Change::Active(values) => write_parameter(&generation.active, cast_slice(values)),
+            Change::Weights(values) => write_parameter(&generation.weights, values),
+        };
+        self.faulted = matches!(updated, Err(Error::Driver(_)));
+        updated?;
+        generation.plan = plan;
         self.progress.abandon();
         Ok(())
     }
@@ -519,12 +544,15 @@ impl CudaShackHartmannMeasurementBlock {
         let Plan::Weighted(p) = &self.gpu.generations.adopted().plan else {
             return Err(Error::Invalid("measurement plan has no weights"));
         };
-        self.adopt(Plan::Weighted(p.with_weights(values)?))
+        self.adopt(
+            Plan::Weighted(p.with_weights(values)?),
+            Change::Weights(values),
+        )
     }
 }
 
 macro_rules! calibration_port {
-    ($method:ident,$plan_method:ident,$element:ty,$doc:literal) => {
+    ($method:ident,$plan_method:ident,$element:ty,$change:expr,$doc:literal) => {
         impl CudaShackHartmannMeasurementBlock {
             #[doc=$doc]
             pub fn $method(&mut self, values: &[$element]) -> Result<(), Error> {
@@ -534,7 +562,7 @@ macro_rules! calibration_port {
                     Plan::Weighted(p) => Plan::Weighted(p.$plan_method(values)?),
                     Plan::Readout(p) => Plan::Readout(p.$plan_method(values)?),
                 };
-                self.adopt(next)
+                self.adopt(next, ($change)(values))
             }
         }
     };
@@ -543,29 +571,34 @@ calibration_port!(
     replace_subaperture_origins,
     with_u32_subaperture_origins,
     u32,
+    |_| Change::Origins,
     "Adopt zero-based detector row and column origins."
 );
 calibration_port!(
     replace_coordinates,
     with_pair_interleaved_coordinates,
     f32,
+    Change::Coordinates,
     "Adopt X/Y pixel coordinate pairs."
 );
 calibration_port!(
     replace_reference_slopes,
     with_reference_slopes,
     f32,
+    |_| Change::ReferenceOrThresholds,
     "Adopt the pair-interleaved reference slopes."
 );
 calibration_port!(
     replace_thresholds,
     with_pair_interleaved_thresholds,
     f32,
+    |_| Change::ReferenceOrThresholds,
     "Adopt per-region pixel and flux thresholds."
 );
 calibration_port!(
     replace_active,
     with_active,
     bool,
+    Change::Active,
     "Adopt the active subaperture mask."
 );

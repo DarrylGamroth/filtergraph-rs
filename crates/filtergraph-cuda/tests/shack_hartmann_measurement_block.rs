@@ -89,6 +89,16 @@ fn compare(
     );
     graph.reset();
     assert_eq!(graph.published_metadata(), last);
+    // The prior complete frame remains in acquisition storage. Replay these
+    // already-written device inputs without uploading a block for the new frame.
+    for (ordinal, _) in blocks.iter().enumerate() {
+        let sample = SampleMetadata::new(80, (ordinal * row_height) as u32)
+            .with_terminal(ordinal + 1 == blocks.len());
+        assert_eq!(
+            graph.process_device(Some(sample)).unwrap(),
+            AlgorithmProcessResult::complete_with_metadata(sample)
+        );
+    }
 }
 
 fn rows(m: SampleMetadata) -> RowBlockInfo {
