@@ -36,6 +36,7 @@ pub use resident_vector::centroid::{
 };
 pub use resident_vector::curvature::CudaCurvature;
 pub use resident_vector::differential_pupils::{CudaBiOEdgeImage, CudaPyramidImage};
+pub use resident_vector::scc_pixel_residual::CudaSccPixelResidual;
 pub use resident_vector::shack_hartmann_summary::CudaShackHartmannSummary;
 pub use resident_vector::temporal::{
     CudaClosedLoopIntegrator, CudaFrameDelay, CudaIntegrator, CudaLeakyIntegrator,
@@ -82,6 +83,10 @@ pub enum Error {
     ShackHartmannSummary(#[from] filtergraph_algorithms::ShackHartmannSummaryError),
     #[error(transparent)]
     Curvature(#[from] filtergraph_algorithms::CurvaturePairedSignalError),
+    #[error(transparent)]
+    SccPixelResidual(#[from] filtergraph_algorithms::SccPixelResidualError),
+    #[error(transparent)]
+    SccPixelResidualParameter(#[from] filtergraph_algorithms::SccPixelResidualPlanError),
     #[error(transparent)]
     RowCalibrationPreparation(
         #[from] DeclarationPreparationError<PixelCalibrationRowU16F32PreparationError>,

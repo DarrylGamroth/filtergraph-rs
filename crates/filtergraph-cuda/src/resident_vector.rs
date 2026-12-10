@@ -6,6 +6,8 @@ pub(crate) mod curvature;
 #[forbid(unsafe_code)]
 pub(crate) mod differential_pupils;
 #[forbid(unsafe_code)]
+pub(crate) mod scc_pixel_residual;
+#[forbid(unsafe_code)]
 pub(crate) mod shack_hartmann_summary;
 #[forbid(unsafe_code)]
 pub(crate) mod temporal;

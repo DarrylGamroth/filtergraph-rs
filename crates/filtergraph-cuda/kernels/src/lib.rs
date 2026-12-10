@@ -10,6 +10,7 @@ mod differential_pupils;
 mod mirror_offset;
 mod modal_correction;
 mod pyramid;
+mod scc_pixel_residual;
 mod shack_hartmann_summary;
 mod signed_calibration;
 mod temporal;
