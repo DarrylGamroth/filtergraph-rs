@@ -1,16 +1,15 @@
 //! Sample-aware progressive projection from device-resident indexed measurement ports.
-use super::slice;
+use super::{Arguments, slice};
 use crate::{
     Error,
     driver::{
-        DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_arg,
-        kernel_stream, load_kernels, memcpy_dtoh_async, memcpy_htod_async, memset_d8_async,
-        parameter_buffer, pinned, write_parameter,
+        DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_stream,
+        load_kernels, memcpy_dtoh_async, memcpy_htod_async, memset_d8_async, parameter_buffer,
+        pinned, write_parameter,
     },
     gpu::{GraphResources, lock_lifecycle},
     graph::operations::THREADS,
 };
-use cuda_core::launch_kernel_on_stream;
 use filtergraph_algorithms::{
     AlgorithmProcessResult, IncrementalDenseReconstructionError as E,
     IncrementalDenseReconstructionProcessError, IncrementalDenseReconstructorF32Plan,
@@ -155,28 +154,9 @@ impl Prepared {
             slice(&self.outputs[slot]),
         ];
         let blocks = (self.outputs[slot].len() as u32).div_ceil(THREADS);
-        let launch =
-            |function: &Function, grid, slices: &[[u64; 2]], flags: &[u32]| -> Result<(), Error> {
-                let mut args: Vec<_> = slices
-                    .iter()
-                    .flatten()
-                    .map(kernel_arg)
-                    .chain(flags.iter().map(kernel_arg))
-                    .collect();
-                // SAFETY: The argument lists below follow the respective PTX entry ABIs.
-                // All buffers have the plan's extents and remain owned by this Prepared.
-                unsafe {
-                    launch_kernel_on_stream(
-                        function,
-                        (grid, 1, 1),
-                        (THREADS, 1, 1),
-                        0,
-                        stream,
-                        &mut args,
-                    )?;
-                }
-                Ok(())
-            };
+        let launch = |function, grid, slices, scalars| {
+            Arguments { slices, scalars }.launch(function, grid, stream)
+        };
         capture(stream, || {
             if first {
                 // SAFETY: Both addresses name live device allocations on this stream.
@@ -189,8 +169,8 @@ impl Prepared {
                 Kernels::Fused(f) => launch(
                     f,
                     1,
-                    &[input.as_slice(), &validation, &output].concat(),
-                    &[u32::from(first), u32::from(terminal)],
+                    [input.as_slice(), &validation, &output].concat(),
+                    vec![u32::from(first), u32::from(terminal)],
                 )?,
                 Kernels::Separate {
                     validate,
@@ -199,14 +179,14 @@ impl Prepared {
                     launch(
                         validate,
                         1,
-                        &[input.as_slice(), &validation].concat(),
-                        &[u32::from(terminal)],
+                        [input.as_slice(), &validation].concat(),
+                        vec![u32::from(terminal)],
                     )?;
                     launch(
                         accumulate,
                         blocks,
-                        &[input.as_slice(), &output, &[slice(&self.status)]].concat(),
-                        &[u32::from(first)],
+                        [input.as_slice(), &output, &[slice(&self.status)]].concat(),
+                        vec![u32::from(first)],
                     )?;
                 }
             }
@@ -258,6 +238,7 @@ impl Prepared {
 /// Incremental dense reconstruction from packed measurements, column indices and count.
 /// Complete external writes in the prepared device's primary context before
 /// admission. Consume a published output before the next replay or destruction.
+/// Establish device quiescence after a driver failure before reusing external addresses.
 pub struct CudaIncrementalDenseReconstructor {
     gpu: GraphResources<Prepared>,
     plan: IncrementalDenseReconstructorF32Plan,

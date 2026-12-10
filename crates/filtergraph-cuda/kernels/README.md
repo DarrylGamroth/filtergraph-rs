@@ -48,6 +48,11 @@ Float32 bit patterns. Reset clears the cursors to reprime from the construction
 value. Integration kernels use separate candidate and committed buffers and
 record the highest-priority numerical failure in the shared status word.
 
+The validity-gated integrator records an accepted hold in the status word
+when any measurement-validity byte is zero. A second kernel reads that
+status after all validity workgroups finish. A hold copies the previous
+correction and state to the candidate publication.
+
 The kernel crate denies `unsafe_code` and implicit unsafe operations in
 unsafe functions. Each exception has a scoped `#[expect(unsafe_code, reason = ...)]`.
 The build rejects an exception once its operation no longer needs it.

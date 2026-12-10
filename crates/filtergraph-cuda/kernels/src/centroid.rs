@@ -148,3 +148,31 @@ pub fn shack_hartmann_measurement_block_f32(
     )
     .0;
 }
+
+/// Add the slopes completed by one acquisition group in their scientific order.
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+pub fn accumulate_shack_hartmann_f32(
+    slopes: &[f32],
+    coefficients: &[f32],
+    mut candidate: DisjointSlice<f32>,
+    status: &[cuda_device::atomic::DeviceAtomicU32],
+    first: u32,
+) {
+    let index = thread::index_1d();
+    let row = index.get();
+    let rows = candidate.len();
+    let Some(output) = candidate.get_mut(index) else {
+        return;
+    };
+    let mut sum = if first != 0 { 0.0 } else { *output };
+    for (column, &slope) in slopes.iter().enumerate() {
+        let coefficient = coefficients[column * rows + row];
+        sum = fma_rn_f32(coefficient, slope, sum);
+    }
+    if sum.is_finite() {
+        *output = sum;
+    } else {
+        status[0].store(1, cuda_device::atomic::AtomicOrdering::Relaxed);
+    }
+}

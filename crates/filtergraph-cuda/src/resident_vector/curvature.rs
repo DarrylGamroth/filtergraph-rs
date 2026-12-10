@@ -110,7 +110,7 @@ impl CudaCurvature {
             input_len,
             calibration.support().len(),
             kernel,
-            |stream| {
+            |stream, _| {
                 let channel_offsets = channel_offsets
                     .map(|map| {
                         let offsets: Vec<_> = map.iter().map(|&i| i as u32).collect();
