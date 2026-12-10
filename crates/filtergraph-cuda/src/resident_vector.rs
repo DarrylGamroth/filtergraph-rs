@@ -1,5 +1,7 @@
 //! Captured CUDA replay with failure-atomic vector publication.
 #[forbid(unsafe_code)]
+pub(crate) mod calibration_probe;
+#[forbid(unsafe_code)]
 pub(crate) mod centroid;
 #[forbid(unsafe_code)]
 pub(crate) mod curvature;
@@ -160,6 +162,8 @@ trait Bindings {
     }
 
     const CHECK_STATUS: bool = true;
+    /// The operation retains recurrence in a port other than its primary Float32 output.
+    const TRACK_PUBLICATION: bool = false;
 
     fn launch_lanes(&self) -> Option<usize> {
         None
@@ -461,15 +465,13 @@ impl<B> ResidentVector<B> {
         // Each candidate reads the last publication in the opposite slot. A reset
         // instead selects the immutable initial state until the next successful frame.
         let initial = buffers.initial_current();
+        let recurrent = initial.is_some() || B::TRACK_PUBLICATION;
         let graphs = [
-            capture_output(0, initial.map(|_| &outputs[1]))?,
-            capture_output(1, initial.map(|_| &outputs[0]))?,
+            capture_output(0, recurrent.then_some(&outputs[1]))?,
+            capture_output(1, recurrent.then_some(&outputs[0]))?,
         ];
-        let initial_graphs = if let Some(initial) = initial {
-            Some([
-                capture_output(0, Some(initial))?,
-                capture_output(1, Some(initial))?,
-            ])
+        let initial_graphs = if recurrent {
+            Some([capture_output(0, initial)?, capture_output(1, initial)?])
         } else {
             None
         };
