@@ -8,6 +8,8 @@ pub(crate) mod differential_pupils;
 #[forbid(unsafe_code)]
 pub(crate) mod shack_hartmann_summary;
 #[forbid(unsafe_code)]
+pub(crate) mod temporal;
+#[forbid(unsafe_code)]
 pub(crate) mod zernike;
 
 use std::sync::Arc;
@@ -103,7 +105,7 @@ fn slice<T>(buffer: &DeviceBuffer<T>) -> [u64; 2] {
     kernel_slice::<T>(buffer.cu_deviceptr(), buffer.len() as u64)
 }
 
-// A global reduction may supply an input to the main kernel or consume its results.
+// A companion validates or transforms the input, or consumes the main kernel results.
 enum Companion<T> {
     Before(T),
     After(T),
@@ -114,6 +116,10 @@ trait Bindings {
 
     fn launch_lanes(&self) -> Option<usize> {
         None
+    }
+
+    fn companion_blocks(&self) -> u32 {
+        1
     }
 
     fn companion_arguments(
@@ -399,7 +405,7 @@ impl<B> ResidentVector<B> {
                 if let Some(Companion::Before(prepass)) = &companion {
                     launch(
                         prepass,
-                        1,
+                        buffers.companion_blocks(),
                         &buffers.companion_arguments(slot, &outputs[slot], &status),
                     )?;
                 }
@@ -407,7 +413,7 @@ impl<B> ResidentVector<B> {
                 if let Some(Companion::After(reduction)) = &companion {
                     launch(
                         reduction,
-                        1,
+                        buffers.companion_blocks(),
                         &buffers.companion_arguments(slot, &outputs[slot], &status),
                     )?;
                 }

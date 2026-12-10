@@ -256,7 +256,7 @@ the column-major signal from `output_device_address()` after completion.
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Thirty-one have Rust CUDA execution paths with the scopes shown below.
+declarations. Thirty-four have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
@@ -275,8 +275,11 @@ declarations. Thirty-one have Rust CUDA execution paths with the scopes shown be
 | `CudaShackHartmannSummary` | `shack-hartmann-summary-f32` | Eight diagnostic fields from resident slopes, flux and validity. `CudaShackHartmannWeightedCentroid::with_summary` captures both stages in one graph |
 | `CudaPyramidImage` and `CudaBiOEdgeImage` | `pyramid-image-f32`, `bi-o-edge-image-f32` | Differential signals and normalization divisor with resident pupil geometry and live calibration |
 | `CudaZernikePupilSignal` | `zernike-pupil-signal-f32` | Signature-admitted reference-relative signal and normalization divisor |
+| `CudaFrameDelay` | `frame-delay-f32` | Device-resident ring indexed by successful local adoptions |
+| `CudaLeakyIntegrator` | `leaky-integrator-f32` | Runtime properties with committed recurrence state retained on the device |
+| `CudaClosedLoopIntegrator` | `closed-loop-integrator-f32` | Paired device correction and controller state with preceding-frame constraint feedback |
 
-The other 57 declarations still require CUDA implementations. The released FGN
+The other 54 declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
 
@@ -294,6 +297,14 @@ For selected FP32 pixels `[16777216, 1, -16777216, 2]`, the ordered mean
 is 0.5 and the tree mean is 0.75. For `[MAX, MAX, -MAX, -MAX]`, ordered
 summation rejects the nonfinite normalization. The tree publishes an epsilon
 divisor and a zero signal.
+
+Temporal replays retain their last published device buffers across numerical
+rejections and resets. A positive frame delay validates the complete input
+before advancing history. Both integrators adopt state with their output
+only after numerical checks pass. The closed-loop integrator ignores the
+constraint-feedback port until it publishes the first correction after
+preparation or reset. The caller associates later feedback with the previous
+successful correction. Each replay reads back a four-byte status.
 
 For each additional CUDA declaration, use its existing CPU schemas, parameter
 semantics, state and rejection behavior. Exercise both backends on the same
