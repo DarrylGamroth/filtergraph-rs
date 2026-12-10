@@ -17,6 +17,15 @@ fn exact(actual: &[f32], expected: &[f32]) {
 }
 
 #[test]
+fn covariance_rejects_unaddressable_means_before_opening_a_device() {
+    let plan = DocrimeCovariancePlan::new(usize::MAX, 1).unwrap();
+    assert!(matches!(
+        CudaDocrimeCovariance::new(usize::MAX, &plan),
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[test]
 #[ignore = "requires CUDA"]
 fn covariance_fan_out_uses_only_committed_device_slots() {
     let plan = DocrimeCovariancePlan::with_sample_limit(257, 2, 4).unwrap();

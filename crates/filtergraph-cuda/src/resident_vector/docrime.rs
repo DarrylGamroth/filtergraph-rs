@@ -104,6 +104,7 @@ impl CudaDocrimeCovariance {
         let n = plan.corrector_sample_count();
         let limit = plan.sample_limit();
         let lanes = (m * n).max(n * n);
+        // Bound both dimensions before adding the two mean extents.
         byte_extent::<f32>(lanes)?;
         let replay = ResidentVector::prepare(
             device,

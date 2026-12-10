@@ -215,10 +215,8 @@ pub(crate) trait Bindings {
     const STATUS_WORDS: usize = 1;
     // Each entry selects a set of captured operands. The first mode also
     // supplies the initial-state graphs for a recurrent operation.
-    const CAPTURE_MODES: &'static [Option<u32>] = &[None];
-
     fn capture_modes(&self) -> &'static [Option<u32>] {
-        Self::CAPTURE_MODES
+        &[None]
     }
 
     fn bind_mode(&self, mode: u32, args: &mut Arguments) {
