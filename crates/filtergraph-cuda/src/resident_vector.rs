@@ -1,6 +1,8 @@
 //! Captured single-kernel replay with failure-atomic vector publication.
 #[forbid(unsafe_code)]
 pub(crate) mod curvature;
+#[forbid(unsafe_code)]
+pub(crate) mod reconstruction;
 
 use std::sync::Arc;
 
@@ -10,9 +12,9 @@ use filtergraph_algorithms::{AlgorithmProcessResult, PdmCommandPlan};
 use crate::{
     Error,
     driver::{
-        DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_arg, kernel_slice,
-        kernel_stream, load_kernels, memcpy_dtoh_async, memcpy_htod_async, memset_d8_async,
-        parameter_buffer, pinned,
+        DeviceBuffer, Function, Graph, Module, PinnedHostBuffer, Stream, capture, kernel_arg,
+        kernel_slice, kernel_stream, load_kernels, memcpy_dtoh_async, memcpy_htod_async,
+        memset_d8_async, parameter_buffer, pinned,
     },
     gpu::{GraphResources, lock_lifecycle},
     graph::{byte_extent, operations::THREADS},
@@ -91,11 +93,50 @@ struct Arguments {
     scalars: Vec<u32>,
 }
 
+impl Arguments {
+    fn launch(&self, kernel: &Function, blocks: u32, stream: &Stream) -> Result<(), Error> {
+        let mut args: Vec<_> = self
+            .slices
+            .iter()
+            .flatten()
+            .map(kernel_arg)
+            .chain(self.scalars.iter().map(kernel_arg))
+            .collect();
+        // SAFETY: Each binding matches the selected PTX ABI and launch contract.
+        // Prepared retains the allocations and every writable view is disjoint
+        // from the other views of its kernel. Capture copies the argument values.
+        unsafe {
+            launch_kernel_on_stream(
+                kernel,
+                (blocks, 1, 1),
+                (THREADS, 1, 1),
+                0,
+                stream,
+                &mut args,
+            )?;
+        }
+        Ok(())
+    }
+}
+
 fn slice<T>(buffer: &DeviceBuffer<T>) -> [u64; 2] {
     kernel_slice::<T>(buffer.cu_deviceptr(), buffer.len() as u64)
 }
 
 trait Bindings {
+    fn warmup(&self, _output: &DeviceBuffer<f32>) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn enqueue_before(
+        &self,
+        _stream: &Stream,
+        _output: &DeviceBuffer<f32>,
+        _status: &DeviceBuffer<u32>,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
     fn arguments(
         &self,
         slot: usize,
@@ -290,12 +331,28 @@ impl<B> ResidentVector<B> {
     where
         B: Bindings,
     {
+        Self::prepare_with_module(device, input_len, output_len, kernel, |stream, _| {
+            prepare_buffers(stream)
+        })
+    }
+
+    fn prepare_with_module(
+        device: usize,
+        input_len: usize,
+        output_len: usize,
+        kernel: &str,
+        prepare_buffers: impl FnOnce(&Arc<Stream>, &Module) -> Result<B, Error>,
+    ) -> Result<Self, Error>
+    where
+        B: Bindings,
+    {
         let lanes = input_len.max(output_len);
         byte_extent::<f32>(lanes)?;
         let lifecycle = lock_lifecycle();
         let stream = kernel_stream(device)?;
-        let function = load_kernels(&stream)?.load_function(kernel)?;
-        let buffers = prepare_buffers(&stream)?;
+        let module = load_kernels(&stream)?;
+        let function = module.load_function(kernel)?;
+        let buffers = prepare_buffers(&stream, &module)?;
         let outputs = [
             DeviceBuffer::zeroed(&stream, output_len)?,
             DeviceBuffer::zeroed(&stream, output_len)?,
@@ -303,34 +360,26 @@ impl<B> ResidentVector<B> {
         let status = DeviceBuffer::<u32>::zeroed(&stream, 1)?;
         let mut host_status = pinned::<u32>(stream.context(), 1)?;
         let staging = pinned::<f32>(stream.context(), lanes)?;
-        stream.synchronize()?;
+        let warmup = buffers.warmup(&outputs[0]);
+        if let Err(error) = stream.synchronize() {
+            // The warmup may still reference the operation's device allocations.
+            std::mem::forget((buffers, outputs));
+            return Err(error.into());
+        }
+        warmup?;
 
         let blocks = (lanes as u32).div_ceil(THREADS);
         let mut capture_output = |slot: usize, previous: Option<&DeviceBuffer<f32>>| {
             let args = buffers.arguments(slot, previous, &outputs[slot], &status);
             capture(&stream, || {
-                let mut args: Vec<_> = args
-                    .slices
-                    .iter()
-                    .flatten()
-                    .map(kernel_arg)
-                    .chain(args.scalars.iter().map(kernel_arg))
-                    .collect();
-                // SAFETY: The selected entry and slice order match the embedded PTX.
-                // Launch one 256-thread block per chunk, satisfying its 1D contract.
-                // The candidate and atomic status are disjoint from every input.
-                // Capture copies the arguments, and Prepared retains every buffer
-                // (including pinned status) until all graph work completes.
+                // SAFETY: status owns one writable u32 on this stream.
                 unsafe {
                     memset_d8_async(status.cu_deviceptr(), 0xff, size_of::<u32>(), &stream)?;
-                    launch_kernel_on_stream(
-                        &function,
-                        (blocks, 1, 1),
-                        (THREADS, 1, 1),
-                        0,
-                        &stream,
-                        &mut args,
-                    )?;
+                }
+                buffers.enqueue_before(&stream, &outputs[slot], &status)?;
+                args.launch(&function, blocks, &stream)?;
+                // SAFETY: Each status buffer holds one u32 and outlives replay.
+                unsafe {
                     memcpy_dtoh_async(host_status.as_mut_ptr(), status.cu_deviceptr(), 1, &stream)?;
                 }
                 Ok(())

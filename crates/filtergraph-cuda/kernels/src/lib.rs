@@ -8,5 +8,6 @@ mod detector;
 mod mirror_offset;
 mod modal_correction;
 mod pyramid;
+mod reconstruction;
 mod signed_calibration;
 mod vector;

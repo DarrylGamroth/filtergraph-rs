@@ -32,6 +32,7 @@ pub use replay::PyramidPupilReconstruction;
 #[cfg(feature = "device-buffers")]
 pub use replay::device::DevicePyramidPupilReconstruction;
 pub use resident_vector::curvature::CudaCurvature;
+pub use resident_vector::reconstruction::CudaDenseVectorReconstructor;
 pub use signed_calibration::CudaPixelCalibrationF32;
 pub use vdm_shape_offset::CudaVdmShapeOffset;
 pub use vector::CudaVectorGraph;
@@ -52,6 +53,10 @@ pub enum Error {
     Invalid(&'static str),
     #[error(transparent)]
     Curvature(#[from] filtergraph_algorithms::CurvaturePairedSignalError),
+    #[error(transparent)]
+    ReconstructorPreparation(#[from] filtergraph_algorithms::PreparedGemvError),
+    #[error(transparent)]
+    Reconstruction(#[from] filtergraph_algorithms::GemvError),
     #[error(transparent)]
     RowCalibrationPreparation(
         #[from] DeclarationPreparationError<PixelCalibrationRowU16F32PreparationError>,

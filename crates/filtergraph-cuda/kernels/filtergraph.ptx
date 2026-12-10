@@ -918,1586 +918,73 @@ $L__BB5_35:                             // %bb60
 	trap; exit;
                                         // -- End function
 }
-	// .globl	normalize_pyramid_pupils // -- Begin function normalize_pyramid_pupils
-.visible .entry normalize_pyramid_pupils(
-	.param .u64 .ptr .align 4 normalize_pyramid_pupils_param_0,
-	.param .u64 normalize_pyramid_pupils_param_1,
-	.param .u64 .ptr .align 4 normalize_pyramid_pupils_param_2,
-	.param .u64 normalize_pyramid_pupils_param_3,
-	.param .u64 .ptr .align 4 normalize_pyramid_pupils_param_4,
-	.param .u64 normalize_pyramid_pupils_param_5,
-	.param .f32 normalize_pyramid_pupils_param_6,
-	.param .u64 .ptr .align 4 normalize_pyramid_pupils_param_7,
-	.param .u64 normalize_pyramid_pupils_param_8,
-	.param .u64 .ptr .align 4 normalize_pyramid_pupils_param_9,
-	.param .u64 normalize_pyramid_pupils_param_10,
-	.param .u64 .ptr .align 4 normalize_pyramid_pupils_param_11,
-	.param .u64 normalize_pyramid_pupils_param_12,
-	.param .u64 .ptr .align 4 normalize_pyramid_pupils_param_13,
-	.param .u64 normalize_pyramid_pupils_param_14
+	// .globl	validate_dense_reconstruction_f32 // -- Begin function validate_dense_reconstruction_f32
+.visible .entry validate_dense_reconstruction_f32(
+	.param .u64 .ptr .align 4 validate_dense_reconstruction_f32_param_0,
+	.param .u64 validate_dense_reconstruction_f32_param_1,
+	.param .u64 .ptr .align 4 validate_dense_reconstruction_f32_param_2,
+	.param .u64 validate_dense_reconstruction_f32_param_3,
+	.param .u64 .ptr .align 4 validate_dense_reconstruction_f32_param_4,
+	.param .u64 validate_dense_reconstruction_f32_param_5
 )
-.reqntid 256, 1, 1                      // @normalize_pyramid_pupils
+.reqntid 256, 1, 1                      // @validate_dense_reconstruction_f32
 {
-	.reg .pred 	%p<23>;
-	.reg .b32 	%r<25>;
-	.reg .b64 	%rd<43>;
+	.reg .pred 	%p<6>;
+	.reg .b32 	%r<10>;
+	.reg .b64 	%rd<17>;
 
 // %bb.0:                               // %entry
-	ld.param.b64 	%rd21, [normalize_pyramid_pupils_param_0];
-	ld.param.b64 	%rd22, [normalize_pyramid_pupils_param_4];
-	cvta.to.global.u64 	%rd1, %rd22;
-	cvta.to.global.u64 	%rd2, %rd21;
-	ld.param.b64 	%rd23, [normalize_pyramid_pupils_param_2];
-	cvta.to.global.u64 	%rd40, %rd23;
-	ld.param.b64 	%rd24, [normalize_pyramid_pupils_param_9];
-	cvta.to.global.u64 	%rd3, %rd24;
-	mov.u32 	%r3, %ctaid.x;
-	setp.ne.b32 	%p1, %r3, 0;
-	@%p1 bra 	$L__BB6_36;
+	ld.param.b64 	%rd7, [validate_dense_reconstruction_f32_param_0];
+	ld.param.b64 	%rd8, [validate_dense_reconstruction_f32_param_4];
+	cvta.to.global.u64 	%rd1, %rd8;
+	cvta.to.global.u64 	%rd2, %rd7;
+	ld.param.b64 	%rd9, [validate_dense_reconstruction_f32_param_2];
+	cvta.to.global.u64 	%rd3, %rd9;
+	ld.param.b64 	%rd10, [validate_dense_reconstruction_f32_param_5];
+	setp.eq.b64 	%p1, %rd10, 0;
+	@%p1 bra 	$L__BB6_8;
 	bra.uni 	$L__BB6_1;
 $L__BB6_1:                              // %bb5
-	ld.param.b64 	%rd17, [normalize_pyramid_pupils_param_8];
-	setp.eq.b64 	%p2, %rd17, 0;
-	@%p2 bra 	$L__BB6_28;
-	bra.uni 	$L__BB6_2;
-$L__BB6_2:                              // %bb4.i
-	ld.param.b64 	%rd16, [normalize_pyramid_pupils_param_7];
-	ld.param.b64 	%rd15, [normalize_pyramid_pupils_param_5];
-	ld.param.b64 	%rd13, [normalize_pyramid_pupils_param_1];
-	mov.u32 	%r4, %tid.x;
-	cvt.u64.u32 	%rd42, %r4;
-	mov.u32 	%r5, %ntid.x;
-	cvt.u64.u32 	%rd4, %r5;
-	// begin inline asm
-	ld.relaxed.gpu.b32 %r6, [%rd16];
-	// end inline asm
-	setp.le.u64 	%p3, %rd15, %rd42;
-	mov.b32 	%r21, 0;
-	@%p3 bra 	$L__BB6_7;
+	ld.param.b64 	%rd5, [validate_dense_reconstruction_f32_param_1];
+	mov.u32 	%r1, %ctaid.x;
+	mov.u32 	%r2, %ntid.x;
+	mov.u32 	%r3, %tid.x;
+	mul.wide.u32 	%rd11, %r1, %r2;
+	cvt.u64.u32 	%rd12, %r3;
+	add.s64 	%rd4, %rd11, %rd12;
+	setp.lt.u64 	%p2, %rd4, %rd5;
+	@%p2 bra 	$L__BB6_6;
 	bra.uni 	$L__BB6_3;
-$L__BB6_3:                              // %bb12.i.preheader
-	shl.b64 	%rd25, %rd42, 2;
-	add.s64 	%rd38, %rd1, %rd25;
-	shl.b64 	%rd5, %rd4, 2;
-	mov.pred 	%p22, 0;
-	mov.b64 	%rd39, %rd42;
-$L__BB6_4:                              // %bb12.i
-                                        // =>This Inner Loop Header: Depth=1
-	ld.global.nc.b32 	%rd6, [%rd38];
-	setp.le.u64 	%p4, %rd13, %rd6;
-	@%p4 bra 	$L__BB6_29;
+$L__BB6_2:                              // %bb6
+	atom.relaxed.gpu.global.min.u32 	%r9, [%rd1], 1;
 	bra.uni 	$L__BB6_5;
-$L__BB6_5:                              // %bb14.i
-                                        //   in Loop: Header=BB6_4 Depth=1
-	shl.b64 	%rd26, %rd6, 2;
-	add.s64 	%rd27, %rd2, %rd26;
-	ld.global.nc.b32 	%r7, [%rd27];
-	mul.rn.f32 	%r8, %r6, %r7;
-	shl.b32 	%r9, %r8, 1;
-	setp.gt.u32 	%p5, %r9, -16777217;
-	or.pred 	%p22, %p22, %p5;
-	add.s64 	%rd39, %rd39, %rd4;
-	add.s64 	%rd38, %rd38, %rd5;
-	setp.lt.u64 	%p6, %rd39, %rd15;
-	@%p6 bra 	$L__BB6_4;
-	bra.uni 	$L__BB6_6;
-$L__BB6_6:                              // %bb15.i.loopexit
-	selp.b32 	%r21, 1, 0, %p22;
-$L__BB6_7:                              // %bb15.i
-	cvt.u32.u64 	%r1, %rd42;
-	setp.ne.b32 	%p7, %r1, 0;
-	mov.b32 	%r23, 0f00000000;
-	mov.b32 	%r24, %r23;
-	@%p7 bra 	$L__BB6_13;
-	bra.uni 	$L__BB6_8;
-$L__BB6_8:                              // %bb16.i
-	ld.param.b32 	%r2, [normalize_pyramid_pupils_param_6];
-	ld.param.b64 	%rd14, [normalize_pyramid_pupils_param_3];
-	shl.b64 	%rd28, %rd14, 2;
-	add.s64 	%rd7, %rd40, %rd28;
-	mov.b32 	%r22, 0f00000000;
-$L__BB6_9:                              // %bb17.i
-                                        // =>This Inner Loop Header: Depth=1
-	setp.eq.b64 	%p8, %rd40, %rd7;
-	@%p8 bra 	$L__BB6_11;
-	bra.uni 	$L__BB6_27;
-$L__BB6_10:                             // %bb21.i
-                                        //   in Loop: Header=BB6_9 Depth=1
-	selp.b64 	%rd29, 0, 4, %p8;
-	add.s64 	%rd40, %rd40, %rd29;
-	shl.b64 	%rd30, %rd12, 2;
-	add.s64 	%rd31, %rd2, %rd30;
-	ld.global.nc.b32 	%r10, [%rd31];
-	add.rn.f32 	%r22, %r22, %r10;
-	shl.b32 	%r11, %r22, 1;
-	setp.lt.u32 	%p10, %r11, -16777216;
-	@%p10 bra 	$L__BB6_9;
-	bra.uni 	$L__BB6_11;
-$L__BB6_11:                             // %bb24.i
-	mul.rn.f32 	%r23, %r2, %r22;
-	setp.leu.f32 	%p11, %r23, 0f00000000;
-	mov.b32 	%r24, 0f00000000;
-	@%p11 bra 	$L__BB6_13;
-	bra.uni 	$L__BB6_12;
-$L__BB6_12:                             // %bb25.i
-	mov.b32 	%r12, 0f3F800000;
-	div.rn.f32 	%r24, %r12, %r23;
-$L__BB6_13:                             // %bb29.i
-	ld.param.b64 	%rd20, [normalize_pyramid_pupils_param_14];
-	ld.param.b64 	%rd33, [normalize_pyramid_pupils_param_13];
-	// begin inline asm
-	{ .reg .pred p; setp.ne.u32 p, %r21, 0; bar.red.or.pred p, 0, p; selp.u32 %r13, 1, 0, p; }
-	// end inline asm
-	setp.eq.b64 	%p21, %rd20, 0;
-	@%p7 bra 	$L__BB6_21;
-	bra.uni 	$L__BB6_14;
-$L__BB6_14:                             // %bb30.i
-	shl.b32 	%r14, %r23, 1;
-	setp.gt.u32 	%p12, %r14, -16777217;
-	@%p12 bra 	$L__BB6_17;
-	bra.uni 	$L__BB6_15;
-$L__BB6_15:                             // %bb31.i
-	setp.ne.b32 	%p13, %r13, 0;
-	abs.f32 	%r15, %r24;
-	setp.equ.f32 	%p14, %r15, 0f7F800000;
-	or.pred 	%p15, %p14, %p13;
-	@%p15 bra 	$L__BB6_17;
-	bra.uni 	$L__BB6_16;
-$L__BB6_16:                             // %bb35.i
-	@%p21 bra 	$L__BB6_31;
-	bra.uni 	$L__BB6_19;
-$L__BB6_17:                             // %bb37.i
-	@%p21 bra 	$L__BB6_32;
-	bra.uni 	$L__BB6_18;
-$L__BB6_18:                             // %bb39.i
-	mov.b32 	%r17, 1;
-	// begin inline asm
-	st.relaxed.gpu.b32 [%rd33], %r17;
-	// end inline asm
-	bra.uni 	$L__BB6_21;
-$L__BB6_19:                             // %bb44.i
-	ld.param.b64 	%rd19, [normalize_pyramid_pupils_param_12];
-	mov.b32 	%r16, 0;
-	// begin inline asm
-	st.relaxed.gpu.b32 [%rd33], %r16;
-	// end inline asm
-	setp.eq.b64 	%p16, %rd19, 0;
-	@%p16 bra 	$L__BB6_33;
-	bra.uni 	$L__BB6_20;
-$L__BB6_20:                             // %bb50.i
-	ld.param.b64 	%rd32, [normalize_pyramid_pupils_param_11];
-	// begin inline asm
-	st.relaxed.gpu.b32 [%rd32], %r23;
-	// end inline asm
-	// begin inline asm
-	st.relaxed.gpu.b32 [%rd16], %r24;
-	// end inline asm
-$L__BB6_21:                             // %bb62.i
-	bar.sync 	0;
-	@%p21 bra 	$L__BB6_34;
-	bra.uni 	$L__BB6_22;
-$L__BB6_22:                             // %bb65.i
-	// begin inline asm
-	ld.relaxed.gpu.b32 %r18, [%rd33];
-	// end inline asm
-	setp.ne.b32 	%p17, %r18, 0;
-	@%p17 bra 	$L__BB6_36;
-	bra.uni 	$L__BB6_23;
-$L__BB6_23:                             // %bb71.i.preheader
-	ld.param.b64 	%rd18, [normalize_pyramid_pupils_param_10];
-	min.u64 	%rd8, %rd15, %rd18;
-	setp.le.u64 	%p18, %rd8, %rd42;
-	@%p18 bra 	$L__BB6_36;
-	bra.uni 	$L__BB6_24;
-$L__BB6_24:                             // %bb75.i.preheader
-	shl.b64 	%rd41, %rd42, 2;
-	shl.b64 	%rd9, %rd4, 2;
-$L__BB6_25:                             // %bb75.i
-                                        // =>This Inner Loop Header: Depth=1
-	add.s64 	%rd34, %rd3, %rd41;
-	cvta.global.u64 	%rd10, %rd34;
-	add.s64 	%rd35, %rd1, %rd41;
-	ld.global.nc.b32 	%rd11, [%rd35];
-	setp.le.u64 	%p19, %rd13, %rd11;
-	@%p19 bra 	$L__BB6_35;
-	bra.uni 	$L__BB6_26;
-$L__BB6_26:                             // %bb79.i
-                                        //   in Loop: Header=BB6_25 Depth=1
-	shl.b64 	%rd36, %rd11, 2;
-	add.s64 	%rd37, %rd2, %rd36;
-	ld.global.nc.b32 	%r20, [%rd37];
-	mul.rn.f32 	%r19, %r6, %r20;
-	// begin inline asm
-	st.relaxed.gpu.b32 [%rd10], %r19;
-	// end inline asm
-	add.s64 	%rd42, %rd42, %rd4;
-	add.s64 	%rd41, %rd41, %rd9;
-	setp.lt.u64 	%p20, %rd42, %rd8;
-	@%p20 bra 	$L__BB6_25;
-	bra.uni 	$L__BB6_36;
-$L__BB6_27:                             // %bb91.i
-                                        //   in Loop: Header=BB6_9 Depth=1
-	ld.global.nc.b32 	%rd12, [%rd40];
-	setp.gt.u64 	%p9, %rd13, %rd12;
-	@%p9 bra 	$L__BB6_10;
-	bra.uni 	$L__BB6_30;
-$L__BB6_28:                             // %bb98.i
-	trap; exit;
-$L__BB6_29:                             // %bb100.i
-	trap; exit;
-$L__BB6_30:                             // %bb101.i
-	trap; exit;
-$L__BB6_31:                             // %bb102.i
-	trap; exit;
-$L__BB6_32:                             // %bb103.i
-	trap; exit;
-$L__BB6_33:                             // %bb104.i
-	trap; exit;
-$L__BB6_34:                             // %bb106.i
-	trap; exit;
-$L__BB6_35:                             // %bb109.i
-	trap; exit;
-$L__BB6_36:                             // %bb6
+$L__BB6_3:                              // %bb11
+	ld.param.b64 	%rd6, [validate_dense_reconstruction_f32_param_3];
+	setp.lt.u64 	%p4, %rd4, %rd6;
+	@%p4 bra 	$L__BB6_7;
+	bra.uni 	$L__BB6_5;
+$L__BB6_4:                              // %bb12
+	atom.relaxed.gpu.global.min.u32 	%r8, [%rd1], 2;
+$L__BB6_5:                              // %bb19
 	ret;
-                                        // -- End function
-}
-	// .globl	normalize_device_pyramid_pupils // -- Begin function normalize_device_pyramid_pupils
-.visible .entry normalize_device_pyramid_pupils(
-	.param .u64 normalize_device_pyramid_pupils_param_0,
-	.param .u64 .ptr .align 8 normalize_device_pyramid_pupils_param_1,
-	.param .u64 normalize_device_pyramid_pupils_param_2,
-	.param .u64 .ptr .align 4 normalize_device_pyramid_pupils_param_3,
-	.param .u64 normalize_device_pyramid_pupils_param_4,
-	.param .u64 .ptr .align 4 normalize_device_pyramid_pupils_param_5,
-	.param .u64 normalize_device_pyramid_pupils_param_6,
-	.param .f32 normalize_device_pyramid_pupils_param_7,
-	.param .u64 .ptr .align 4 normalize_device_pyramid_pupils_param_8,
-	.param .u64 normalize_device_pyramid_pupils_param_9,
-	.param .u64 .ptr .align 4 normalize_device_pyramid_pupils_param_10,
-	.param .u64 normalize_device_pyramid_pupils_param_11,
-	.param .u64 .ptr .align 4 normalize_device_pyramid_pupils_param_12,
-	.param .u64 normalize_device_pyramid_pupils_param_13,
-	.param .u64 .ptr .align 4 normalize_device_pyramid_pupils_param_14,
-	.param .u64 normalize_device_pyramid_pupils_param_15
-)
-.reqntid 256, 1, 1                      // @normalize_device_pyramid_pupils
-{
-	.reg .pred 	%p<24>;
-	.reg .b32 	%r<25>;
-	.reg .b64 	%rd<45>;
-
-// %bb.0:                               // %entry
-	ld.param.b64 	%rd23, [normalize_device_pyramid_pupils_param_1];
-	cvta.to.global.u64 	%rd1, %rd23;
-	ld.param.b64 	%rd24, [normalize_device_pyramid_pupils_param_5];
-	cvta.to.global.u64 	%rd2, %rd24;
-	ld.param.b64 	%rd25, [normalize_device_pyramid_pupils_param_3];
-	cvta.to.global.u64 	%rd42, %rd25;
-	ld.param.b64 	%rd26, [normalize_device_pyramid_pupils_param_10];
-	cvta.to.global.u64 	%rd3, %rd26;
-	mov.u32 	%r3, %ctaid.x;
-	setp.ne.b32 	%p1, %r3, 0;
-	@%p1 bra 	$L__BB7_37;
-	bra.uni 	$L__BB7_1;
-$L__BB7_1:                              // %bb5
-	ld.param.b64 	%rd15, [normalize_device_pyramid_pupils_param_2];
-	setp.eq.b64 	%p2, %rd15, 0;
-	@%p2 bra 	$L__BB7_38;
-	bra.uni 	$L__BB7_2;
-$L__BB7_2:                              // %bb7
-	ld.param.b64 	%rd19, [normalize_device_pyramid_pupils_param_9];
-	ld.global.nc.b64 	%rd4, [%rd1];
-	setp.eq.b64 	%p3, %rd19, 0;
-	@%p3 bra 	$L__BB7_29;
-	bra.uni 	$L__BB7_3;
-$L__BB7_3:                              // %bb4.i
-	ld.param.b64 	%rd18, [normalize_device_pyramid_pupils_param_8];
-	ld.param.b64 	%rd17, [normalize_device_pyramid_pupils_param_6];
-	ld.param.b64 	%rd14, [normalize_device_pyramid_pupils_param_0];
-	mov.u32 	%r4, %tid.x;
-	cvt.u64.u32 	%rd44, %r4;
-	mov.u32 	%r5, %ntid.x;
-	cvt.u64.u32 	%rd5, %r5;
-	// begin inline asm
-	ld.relaxed.gpu.b32 %r6, [%rd18];
-	// end inline asm
-	setp.le.u64 	%p4, %rd17, %rd44;
-	mov.b32 	%r21, 0;
-	@%p4 bra 	$L__BB7_8;
-	bra.uni 	$L__BB7_4;
-$L__BB7_4:                              // %bb12.i.preheader
-	shl.b64 	%rd27, %rd44, 2;
-	add.s64 	%rd40, %rd2, %rd27;
-	shl.b64 	%rd6, %rd5, 2;
-	mov.pred 	%p23, 0;
-	mov.b64 	%rd41, %rd44;
-$L__BB7_5:                              // %bb12.i
-                                        // =>This Inner Loop Header: Depth=1
-	ld.global.nc.b32 	%rd7, [%rd40];
-	setp.le.u64 	%p5, %rd14, %rd7;
-	@%p5 bra 	$L__BB7_30;
-	bra.uni 	$L__BB7_6;
-$L__BB7_6:                              // %bb14.i
-                                        //   in Loop: Header=BB7_5 Depth=1
-	shl.b64 	%rd28, %rd7, 2;
-	add.s64 	%rd29, %rd4, %rd28;
-	ld.b32 	%r7, [%rd29];
-	mul.rn.f32 	%r8, %r6, %r7;
-	shl.b32 	%r9, %r8, 1;
-	setp.gt.u32 	%p6, %r9, -16777217;
-	or.pred 	%p23, %p23, %p6;
-	add.s64 	%rd41, %rd41, %rd5;
-	add.s64 	%rd40, %rd40, %rd6;
-	setp.lt.u64 	%p7, %rd41, %rd17;
-	@%p7 bra 	$L__BB7_5;
-	bra.uni 	$L__BB7_7;
-$L__BB7_7:                              // %bb15.i.loopexit
-	selp.b32 	%r21, 1, 0, %p23;
-$L__BB7_8:                              // %bb15.i
-	cvt.u32.u64 	%r1, %rd44;
-	setp.ne.b32 	%p8, %r1, 0;
-	mov.b32 	%r23, 0f00000000;
-	mov.b32 	%r24, %r23;
-	@%p8 bra 	$L__BB7_14;
-	bra.uni 	$L__BB7_9;
-$L__BB7_9:                              // %bb16.i
-	ld.param.b32 	%r2, [normalize_device_pyramid_pupils_param_7];
-	ld.param.b64 	%rd16, [normalize_device_pyramid_pupils_param_4];
-	shl.b64 	%rd30, %rd16, 2;
-	add.s64 	%rd8, %rd42, %rd30;
-	mov.b32 	%r22, 0f00000000;
-$L__BB7_10:                             // %bb17.i
-                                        // =>This Inner Loop Header: Depth=1
-	setp.eq.b64 	%p9, %rd42, %rd8;
-	@%p9 bra 	$L__BB7_12;
-	bra.uni 	$L__BB7_28;
-$L__BB7_11:                             // %bb21.i
-                                        //   in Loop: Header=BB7_10 Depth=1
-	selp.b64 	%rd31, 0, 4, %p9;
-	add.s64 	%rd42, %rd42, %rd31;
-	shl.b64 	%rd32, %rd13, 2;
-	add.s64 	%rd33, %rd4, %rd32;
-	ld.b32 	%r10, [%rd33];
-	add.rn.f32 	%r22, %r22, %r10;
-	shl.b32 	%r11, %r22, 1;
-	setp.lt.u32 	%p11, %r11, -16777216;
-	@%p11 bra 	$L__BB7_10;
-	bra.uni 	$L__BB7_12;
-$L__BB7_12:                             // %bb24.i
-	mul.rn.f32 	%r23, %r2, %r22;
-	setp.leu.f32 	%p12, %r23, 0f00000000;
-	mov.b32 	%r24, 0f00000000;
-	@%p12 bra 	$L__BB7_14;
-	bra.uni 	$L__BB7_13;
-$L__BB7_13:                             // %bb25.i
-	mov.b32 	%r12, 0f3F800000;
-	div.rn.f32 	%r24, %r12, %r23;
-$L__BB7_14:                             // %bb29.i
-	ld.param.b64 	%rd22, [normalize_device_pyramid_pupils_param_15];
-	ld.param.b64 	%rd35, [normalize_device_pyramid_pupils_param_14];
-	// begin inline asm
-	{ .reg .pred p; setp.ne.u32 p, %r21, 0; bar.red.or.pred p, 0, p; selp.u32 %r13, 1, 0, p; }
-	// end inline asm
-	setp.eq.b64 	%p22, %rd22, 0;
-	@%p8 bra 	$L__BB7_22;
-	bra.uni 	$L__BB7_15;
-$L__BB7_15:                             // %bb30.i
-	shl.b32 	%r14, %r23, 1;
-	setp.gt.u32 	%p13, %r14, -16777217;
-	@%p13 bra 	$L__BB7_18;
-	bra.uni 	$L__BB7_16;
-$L__BB7_16:                             // %bb31.i
-	setp.ne.b32 	%p14, %r13, 0;
-	abs.f32 	%r15, %r24;
-	setp.equ.f32 	%p15, %r15, 0f7F800000;
-	or.pred 	%p16, %p15, %p14;
-	@%p16 bra 	$L__BB7_18;
-	bra.uni 	$L__BB7_17;
-$L__BB7_17:                             // %bb35.i
-	@%p22 bra 	$L__BB7_32;
-	bra.uni 	$L__BB7_20;
-$L__BB7_18:                             // %bb37.i
-	@%p22 bra 	$L__BB7_33;
-	bra.uni 	$L__BB7_19;
-$L__BB7_19:                             // %bb39.i
-	mov.b32 	%r17, 1;
-	// begin inline asm
-	st.relaxed.gpu.b32 [%rd35], %r17;
-	// end inline asm
-	bra.uni 	$L__BB7_22;
-$L__BB7_20:                             // %bb44.i
-	ld.param.b64 	%rd21, [normalize_device_pyramid_pupils_param_13];
-	mov.b32 	%r16, 0;
-	// begin inline asm
-	st.relaxed.gpu.b32 [%rd35], %r16;
-	// end inline asm
-	setp.eq.b64 	%p17, %rd21, 0;
-	@%p17 bra 	$L__BB7_34;
-	bra.uni 	$L__BB7_21;
-$L__BB7_21:                             // %bb50.i
-	ld.param.b64 	%rd34, [normalize_device_pyramid_pupils_param_12];
-	// begin inline asm
-	st.relaxed.gpu.b32 [%rd34], %r23;
-	// end inline asm
-	// begin inline asm
-	st.relaxed.gpu.b32 [%rd18], %r24;
-	// end inline asm
-$L__BB7_22:                             // %bb62.i
-	bar.sync 	0;
-	@%p22 bra 	$L__BB7_35;
-	bra.uni 	$L__BB7_23;
-$L__BB7_23:                             // %bb65.i
-	// begin inline asm
-	ld.relaxed.gpu.b32 %r18, [%rd35];
-	// end inline asm
-	setp.ne.b32 	%p18, %r18, 0;
-	@%p18 bra 	$L__BB7_37;
-	bra.uni 	$L__BB7_24;
-$L__BB7_24:                             // %bb71.i.preheader
-	ld.param.b64 	%rd20, [normalize_device_pyramid_pupils_param_11];
-	min.u64 	%rd9, %rd17, %rd20;
-	setp.le.u64 	%p19, %rd9, %rd44;
-	@%p19 bra 	$L__BB7_37;
-	bra.uni 	$L__BB7_25;
-$L__BB7_25:                             // %bb75.i.preheader
-	shl.b64 	%rd43, %rd44, 2;
-	shl.b64 	%rd10, %rd5, 2;
-$L__BB7_26:                             // %bb75.i
-                                        // =>This Inner Loop Header: Depth=1
-	add.s64 	%rd36, %rd3, %rd43;
-	cvta.global.u64 	%rd11, %rd36;
-	add.s64 	%rd37, %rd2, %rd43;
-	ld.global.nc.b32 	%rd12, [%rd37];
-	setp.le.u64 	%p20, %rd14, %rd12;
-	@%p20 bra 	$L__BB7_36;
-	bra.uni 	$L__BB7_27;
-$L__BB7_27:                             // %bb79.i
-                                        //   in Loop: Header=BB7_26 Depth=1
-	shl.b64 	%rd38, %rd12, 2;
-	add.s64 	%rd39, %rd4, %rd38;
-	ld.b32 	%r20, [%rd39];
-	mul.rn.f32 	%r19, %r6, %r20;
-	// begin inline asm
-	st.relaxed.gpu.b32 [%rd11], %r19;
-	// end inline asm
-	add.s64 	%rd44, %rd44, %rd5;
-	add.s64 	%rd43, %rd43, %rd10;
-	setp.lt.u64 	%p21, %rd44, %rd9;
-	@%p21 bra 	$L__BB7_26;
-	bra.uni 	$L__BB7_37;
-$L__BB7_28:                             // %bb91.i
-                                        //   in Loop: Header=BB7_10 Depth=1
-	ld.global.nc.b32 	%rd13, [%rd42];
-	setp.gt.u64 	%p10, %rd14, %rd13;
-	@%p10 bra 	$L__BB7_11;
-	bra.uni 	$L__BB7_31;
-$L__BB7_29:                             // %bb98.i
-	trap; exit;
-$L__BB7_30:                             // %bb100.i
-	trap; exit;
-$L__BB7_31:                             // %bb101.i
-	trap; exit;
-$L__BB7_32:                             // %bb102.i
-	trap; exit;
-$L__BB7_33:                             // %bb103.i
-	trap; exit;
-$L__BB7_34:                             // %bb104.i
-	trap; exit;
-$L__BB7_35:                             // %bb106.i
-	trap; exit;
-$L__BB7_36:                             // %bb109.i
-	trap; exit;
-$L__BB7_37:                             // %bb9
-	ret;
-$L__BB7_38:                             // %bb10
-	trap; exit;
-                                        // -- End function
-}
-	// .globl	publish_pyramid_outputs // -- Begin function publish_pyramid_outputs
-.visible .entry publish_pyramid_outputs(
-	.param .u64 .ptr .align 8 publish_pyramid_outputs_param_0,
-	.param .u64 publish_pyramid_outputs_param_1,
-	.param .u64 .ptr .align 4 publish_pyramid_outputs_param_2,
-	.param .u64 publish_pyramid_outputs_param_3,
-	.param .u64 .ptr .align 4 publish_pyramid_outputs_param_4,
-	.param .u64 publish_pyramid_outputs_param_5,
-	.param .u64 .ptr .align 4 publish_pyramid_outputs_param_6,
-	.param .u64 publish_pyramid_outputs_param_7,
-	.param .u64 .ptr .align 4 publish_pyramid_outputs_param_8,
-	.param .u64 publish_pyramid_outputs_param_9
-)
-.reqntid 256, 1, 1                      // @publish_pyramid_outputs
-{
-	.reg .pred 	%p<24>;
-	.reg .b32 	%r<13>;
-	.reg .b64 	%rd<33>;
-
-// %bb.0:                               // %entry
-	ld.param.b64 	%rd14, [publish_pyramid_outputs_param_6];
-	ld.param.b64 	%rd12, [publish_pyramid_outputs_param_4];
-	ld.param.b64 	%rd10, [publish_pyramid_outputs_param_2];
-	ld.param.b64 	%rd17, [publish_pyramid_outputs_param_0];
-	cvta.to.global.u64 	%rd1, %rd14;
-	cvta.to.global.u64 	%rd2, %rd17;
-	cvta.to.global.u64 	%rd3, %rd10;
-	cvta.to.global.u64 	%rd4, %rd12;
-	mov.u32 	%r1, %ctaid.x;
-	setp.ne.b32 	%p1, %r1, 0;
-	@%p1 bra 	$L__BB8_13;
-	bra.uni 	$L__BB8_1;
-$L__BB8_1:                              // %bb5
-	ld.param.b64 	%rd16, [publish_pyramid_outputs_param_9];
-	setp.eq.b64 	%p2, %rd16, 0;
-	@%p2 bra 	$L__BB8_23;
-	bra.uni 	$L__BB8_2;
-$L__BB8_2:                              // %bb7
-	ld.param.b64 	%rd19, [publish_pyramid_outputs_param_8];
-	// begin inline asm
-	ld.relaxed.gpu.b32 %r2, [%rd19];
-	// end inline asm
-	setp.ne.b32 	%p3, %r2, 0;
-	@%p3 bra 	$L__BB8_13;
-	bra.uni 	$L__BB8_3;
-$L__BB8_3:                              // %bb13
-	ld.param.b64 	%rd15, [publish_pyramid_outputs_param_7];
-	mov.u32 	%r3, %tid.x;
-	cvt.u64.u32 	%rd5, %r3;
-	setp.le.u64 	%p4, %rd15, %rd5;
-	mov.b32 	%r12, 0;
-	@%p4 bra 	$L__BB8_7;
-	bra.uni 	$L__BB8_4;
-$L__BB8_4:                              // %bb19.preheader
-	shl.b64 	%rd18, %rd5, 2;
-	add.s64 	%rd23, %rd1, %rd18;
-	mov.pred 	%p23, 0;
-	mov.b64 	%rd24, %rd5;
-$L__BB8_5:                              // %bb19
-                                        // =>This Inner Loop Header: Depth=1
-	ld.global.nc.b32 	%r4, [%rd23];
+$L__BB6_6:                              // %bb26
+	shl.b64 	%rd13, %rd4, 2;
+	add.s64 	%rd14, %rd2, %rd13;
+	ld.global.nc.b32 	%r4, [%rd14];
 	shl.b32 	%r5, %r4, 1;
-	setp.gt.u32 	%p5, %r5, -16777217;
-	or.pred 	%p23, %p23, %p5;
-	add.s64 	%rd24, %rd24, 256;
-	add.s64 	%rd23, %rd23, 1024;
-	setp.lt.u64 	%p6, %rd24, %rd15;
-	@%p6 bra 	$L__BB8_5;
-	bra.uni 	$L__BB8_6;
-$L__BB8_6:                              // %bb20.loopexit
-	selp.b32 	%r12, 1, 0, %p23;
-$L__BB8_7:                              // %bb20
-	// begin inline asm
-	{ .reg .pred p; setp.ne.u32 p, %r12, 0; bar.red.or.pred p, 0, p; selp.u32 %r6, 1, 0, p; }
-	// end inline asm
-	setp.eq.b32 	%p7, %r6, 0;
-	@%p7 bra 	$L__BB8_10;
-	bra.uni 	$L__BB8_8;
-$L__BB8_8:                              // %bb21
-	cvt.u32.u64 	%r7, %rd5;
-	setp.ne.b32 	%p8, %r7, 0;
-	@%p8 bra 	$L__BB8_13;
-	bra.uni 	$L__BB8_9;
-$L__BB8_9:                              // %bb24
-	mov.b32 	%r8, 2;
-	// begin inline asm
-	st.relaxed.gpu.b32 [%rd19], %r8;
-	// end inline asm
-	bra.uni 	$L__BB8_13;
-$L__BB8_10:                             // %bb30
-	ld.param.b64 	%rd9, [publish_pyramid_outputs_param_1];
-	setp.lt.u64 	%p9, %rd9, 2;
-	@%p9 bra 	$L__BB8_24;
-	bra.uni 	$L__BB8_11;
-$L__BB8_11:                             // %bb32
-	ld.param.b64 	%rd11, [publish_pyramid_outputs_param_3];
-	ld.global.nc.b64 	%rd6, [%rd2+8];
-	setp.eq.b64 	%p10, %rd10, %rd6;
-	setp.le.u64 	%p11, %rd11, %rd5;
-	or.pred 	%p12, %p10, %p11;
-	@%p12 bra 	$L__BB8_14;
-	bra.uni 	$L__BB8_12;
-$L__BB8_12:                             // %bb43.preheader
-	shl.b64 	%rd20, %rd5, 2;
-	add.s64 	%rd26, %rd3, %rd20;
-	add.s64 	%rd25, %rd6, %rd20;
-	mov.b64 	%rd27, %rd5;
-	bra.uni 	$L__BB8_17;
-$L__BB8_13:                             // %bb35
-	ret;
-$L__BB8_14:                             // %bb38
-	setp.eq.b64 	%p14, %rd9, 2;
-	@%p14 bra 	$L__BB8_25;
-	bra.uni 	$L__BB8_15;
-$L__BB8_15:                             // %bb39
-	ld.param.b64 	%rd13, [publish_pyramid_outputs_param_5];
-	ld.global.nc.b64 	%rd7, [%rd2+16];
-	setp.eq.b64 	%p15, %rd12, %rd7;
-	setp.le.u64 	%p16, %rd13, %rd5;
-	or.pred 	%p17, %p15, %p16;
-	@%p17 bra 	$L__BB8_18;
-	bra.uni 	$L__BB8_16;
-$L__BB8_16:                             // %bb52.preheader
-	shl.b64 	%rd21, %rd5, 2;
-	add.s64 	%rd29, %rd4, %rd21;
-	add.s64 	%rd28, %rd7, %rd21;
-	mov.b64 	%rd30, %rd5;
-	bra.uni 	$L__BB8_21;
-$L__BB8_17:                             // %bb43
-                                        // =>This Inner Loop Header: Depth=1
-	ld.global.nc.b32 	%r9, [%rd26];
-	st.b32 	[%rd25], %r9;
-	add.s64 	%rd27, %rd27, 256;
-	add.s64 	%rd26, %rd26, 1024;
-	add.s64 	%rd25, %rd25, 1024;
-	setp.lt.u64 	%p13, %rd27, %rd11;
-	@%p13 bra 	$L__BB8_17;
-	bra.uni 	$L__BB8_14;
-$L__BB8_18:                             // %bb47
-	setp.lt.u64 	%p19, %rd9, 4;
-	@%p19 bra 	$L__BB8_26;
-	bra.uni 	$L__BB8_19;
-$L__BB8_19:                             // %bb48
-	ld.global.nc.b64 	%rd8, [%rd2+24];
-	setp.eq.b64 	%p20, %rd14, %rd8;
-	or.pred 	%p21, %p20, %p4;
-	@%p21 bra 	$L__BB8_13;
-	bra.uni 	$L__BB8_20;
-$L__BB8_20:                             // %bb60.preheader
-	shl.b64 	%rd22, %rd5, 2;
-	add.s64 	%rd32, %rd1, %rd22;
-	add.s64 	%rd31, %rd8, %rd22;
-	bra.uni 	$L__BB8_22;
-$L__BB8_21:                             // %bb52
-                                        // =>This Inner Loop Header: Depth=1
-	ld.global.nc.b32 	%r10, [%rd29];
-	st.b32 	[%rd28], %r10;
-	add.s64 	%rd30, %rd30, 256;
-	add.s64 	%rd29, %rd29, 1024;
-	add.s64 	%rd28, %rd28, 1024;
-	setp.lt.u64 	%p18, %rd30, %rd13;
-	@%p18 bra 	$L__BB8_21;
-	bra.uni 	$L__BB8_18;
-$L__BB8_22:                             // %bb60
-                                        // =>This Inner Loop Header: Depth=1
-	ld.global.nc.b32 	%r11, [%rd32];
-	st.b32 	[%rd31], %r11;
-	add.s64 	%rd5, %rd5, 256;
-	add.s64 	%rd32, %rd32, 1024;
-	add.s64 	%rd31, %rd31, 1024;
-	setp.lt.u64 	%p22, %rd5, %rd15;
-	@%p22 bra 	$L__BB8_22;
-	bra.uni 	$L__BB8_13;
-$L__BB8_23:                             // %bb64
+	setp.gt.u32 	%p3, %r5, -16777217;
+	@%p3 bra 	$L__BB6_2;
+	bra.uni 	$L__BB6_3;
+$L__BB6_7:                              // %bb32
+	shl.b64 	%rd15, %rd4, 2;
+	add.s64 	%rd16, %rd3, %rd15;
+	ld.global.nc.b32 	%r6, [%rd16];
+	shl.b32 	%r7, %r6, 1;
+	setp.gt.u32 	%p5, %r7, -16777217;
+	@%p5 bra 	$L__BB6_4;
+	bra.uni 	$L__BB6_5;
+$L__BB6_8:                              // %bb37
 	trap; exit;
-$L__BB8_24:                             // %bb67
-	trap; exit;
-$L__BB8_25:                             // %bb68
-	trap; exit;
-$L__BB8_26:                             // %bb70
-	trap; exit;
-                                        // -- End function
-}
-	// .globl	physical_offset_reference_f32 // -- Begin function physical_offset_reference_f32
-.visible .entry physical_offset_reference_f32(
-	.param .u64 .ptr .align 4 physical_offset_reference_f32_param_0,
-	.param .u64 physical_offset_reference_f32_param_1,
-	.param .u64 .ptr .align 4 physical_offset_reference_f32_param_2,
-	.param .u64 physical_offset_reference_f32_param_3,
-	.param .u64 .ptr .align 1 physical_offset_reference_f32_param_4,
-	.param .u64 physical_offset_reference_f32_param_5,
-	.param .u64 .ptr .align 4 physical_offset_reference_f32_param_6,
-	.param .u64 physical_offset_reference_f32_param_7
-)
-.reqntid 256, 1, 1                      // @physical_offset_reference_f32
-{
-	.reg .pred 	%p<10>;
-	.reg .b32 	%r<11>;
-	.reg .b64 	%rd<23>;
-
-// %bb.0:                               // %entry
-	ld.param.b64 	%rd5, [physical_offset_reference_f32_param_0];
-	ld.param.b64 	%rd6, [physical_offset_reference_f32_param_1];
-	ld.param.b64 	%rd7, [physical_offset_reference_f32_param_4];
-	cvta.to.global.u64 	%rd8, %rd7;
-	cvta.to.global.u64 	%rd1, %rd5;
-	ld.param.b64 	%rd9, [physical_offset_reference_f32_param_2];
-	ld.param.b64 	%rd10, [physical_offset_reference_f32_param_6];
-	cvta.to.global.u64 	%rd2, %rd10;
-	ld.param.b64 	%rd11, [physical_offset_reference_f32_param_3];
-	cvta.to.global.u64 	%rd3, %rd9;
-	ld.param.b64 	%rd12, [physical_offset_reference_f32_param_5];
-	mov.u32 	%r3, %ctaid.x;
-	mov.u32 	%r4, %ntid.x;
-	ld.param.b64 	%rd13, [physical_offset_reference_f32_param_7];
-	mov.u32 	%r5, %tid.x;
-	mul.wide.u32 	%rd14, %r3, %r4;
-	cvt.u64.u32 	%rd15, %r5;
-	add.s64 	%rd16, %rd14, %rd15;
-	mov.b64 	%rd18, 0;
-	cvta.to.global.u64 	%rd19, %rd18;
-	setp.eq.b64 	%p1, %rd8, %rd19;
-	min.u64 	%rd20, %rd12, %rd6;
-	setp.le.u64 	%p2, %rd20, %rd16;
-	or.pred 	%p3, %p2, %p1;
-	setp.ge.u64 	%p4, %rd16, %rd11;
-	or.pred 	%p5, %p3, %p4;
-	setp.eq.b64 	%p6, %rd13, 0;
-	or.pred 	%p7, %p5, %p6;
-	@%p7 bra 	$L__BB9_6;
-	bra.uni 	$L__BB9_1;
-$L__BB9_1:                              // %bb11
-	shl.b64 	%rd17, %rd16, 2;
-	add.s64 	%rd21, %rd1, %rd17;
-	ld.global.nc.b32 	%r1, [%rd21];
-	shl.b32 	%r6, %r1, 1;
-	setp.lt.u32 	%p8, %r6, -16777216;
-	@%p8 bra 	$L__BB9_3;
-	bra.uni 	$L__BB9_2;
-$L__BB9_2:                              // %bb16
-	atom.relaxed.gpu.global.exch.b32 	%r10, [%rd2], 0;
-	bra.uni 	$L__BB9_6;
-$L__BB9_3:                              // %bb21
-	add.s64 	%rd22, %rd3, %rd17;
-	ld.global.nc.b32 	%r7, [%rd22];
-	add.rn.f32 	%r2, %r1, %r7;
-	shl.b32 	%r8, %r2, 1;
-	setp.gt.u32 	%p9, %r8, -16777217;
-	@%p9 bra 	$L__BB9_5;
-	bra.uni 	$L__BB9_4;
-$L__BB9_4:                              // %bb23
-	add.s64 	%rd4, %rd8, %rd17;
-	st.global.b32 	[%rd4], %r2;
-	bra.uni 	$L__BB9_6;
-$L__BB9_5:                              // %bb26
-	atom.relaxed.gpu.global.min.u32 	%r9, [%rd2], 1;
-$L__BB9_6:                              // %bb34
-	ret;
-                                        // -- End function
-}
-	// .globl	optical_gain_physical_offset_reference_f32 // -- Begin function optical_gain_physical_offset_reference_f32
-.visible .entry optical_gain_physical_offset_reference_f32(
-	.param .u64 .ptr .align 4 optical_gain_physical_offset_reference_f32_param_0,
-	.param .u64 optical_gain_physical_offset_reference_f32_param_1,
-	.param .u64 .ptr .align 4 optical_gain_physical_offset_reference_f32_param_2,
-	.param .u64 optical_gain_physical_offset_reference_f32_param_3,
-	.param .u64 .ptr .align 4 optical_gain_physical_offset_reference_f32_param_4,
-	.param .u64 optical_gain_physical_offset_reference_f32_param_5,
-	.param .u64 .ptr .align 1 optical_gain_physical_offset_reference_f32_param_6,
-	.param .u64 optical_gain_physical_offset_reference_f32_param_7,
-	.param .u64 .ptr .align 4 optical_gain_physical_offset_reference_f32_param_8,
-	.param .u64 optical_gain_physical_offset_reference_f32_param_9
-)
-.reqntid 256, 1, 1                      // @optical_gain_physical_offset_reference_f32
-{
-	.reg .pred 	%p<11>;
-	.reg .b32 	%r<16>;
-	.reg .b64 	%rd<28>;
-
-// %bb.0:                               // %entry
-	ld.param.b64 	%rd11, [optical_gain_physical_offset_reference_f32_param_0];
-	ld.param.b64 	%rd12, [optical_gain_physical_offset_reference_f32_param_6];
-	cvta.to.global.u64 	%rd13, %rd12;
-	cvta.to.global.u64 	%rd1, %rd11;
-	ld.param.b64 	%rd14, [optical_gain_physical_offset_reference_f32_param_2];
-	ld.param.b64 	%rd15, [optical_gain_physical_offset_reference_f32_param_8];
-	cvta.to.global.u64 	%rd2, %rd15;
-	ld.param.b64 	%rd16, [optical_gain_physical_offset_reference_f32_param_4];
-	cvta.to.global.u64 	%rd3, %rd16;
-	cvta.to.global.u64 	%rd4, %rd14;
-	mov.u32 	%r3, %ctaid.x;
-	ld.param.b64 	%rd17, [optical_gain_physical_offset_reference_f32_param_7];
-	mov.u32 	%r4, %ntid.x;
-	mov.u32 	%r5, %tid.x;
-	mul.wide.u32 	%rd18, %r3, %r4;
-	cvt.u64.u32 	%rd19, %r5;
-	add.s64 	%rd5, %rd18, %rd19;
-	setp.ge.u64 	%p1, %rd5, %rd17;
-	mov.b64 	%rd21, 0;
-	cvta.to.global.u64 	%rd22, %rd21;
-	setp.eq.b64 	%p2, %rd13, %rd22;
-	or.pred 	%p3, %p1, %p2;
-	@%p3 bra 	$L__BB10_6;
-	bra.uni 	$L__BB10_1;
-$L__BB10_1:                             // %bb4
-	ld.param.b64 	%rd10, [optical_gain_physical_offset_reference_f32_param_9];
-	ld.param.b64 	%rd9, [optical_gain_physical_offset_reference_f32_param_5];
-	ld.param.b64 	%rd8, [optical_gain_physical_offset_reference_f32_param_3];
-	ld.param.b64 	%rd7, [optical_gain_physical_offset_reference_f32_param_1];
-	min.u64 	%rd23, %rd7, %rd8;
-	min.u64 	%rd24, %rd23, %rd9;
-	setp.le.u64 	%p4, %rd24, %rd5;
-	setp.eq.b64 	%p5, %rd10, 0;
-	or.pred 	%p6, %p4, %p5;
-	@%p6 bra 	$L__BB10_6;
-	bra.uni 	$L__BB10_2;
-$L__BB10_2:                             // %bb12
-	shl.b64 	%rd20, %rd5, 2;
-	add.s64 	%rd25, %rd1, %rd20;
-	ld.global.nc.b32 	%r1, [%rd25];
-	cvt.u32.u64 	%r6, %rd5;
-	shl.b32 	%r15, %r6, 1;
-	shl.b32 	%r7, %r1, 1;
-	setp.gt.u32 	%p7, %r7, -16777217;
-	@%p7 bra 	$L__BB10_11;
-	bra.uni 	$L__BB10_9;
-$L__BB10_3:                             // %bb25
-	add.s64 	%rd27, %rd3, %rd20;
-	ld.global.nc.b32 	%r11, [%rd27];
-	add.rn.f32 	%r2, %r14, %r11;
-	shl.b32 	%r12, %r2, 1;
-	setp.gt.u32 	%p9, %r12, -16777217;
-	@%p9 bra 	$L__BB10_5;
-	bra.uni 	$L__BB10_4;
-$L__BB10_4:                             // %bb27
-	add.s64 	%rd6, %rd13, %rd20;
-	st.global.b32 	[%rd6], %r2;
-	bra.uni 	$L__BB10_6;
-$L__BB10_5:                             // %bb30
-	atom.relaxed.gpu.global.min.u32 	%r13, [%rd2], -2147483648;
-$L__BB10_6:                             // %bb38
-	ret;
-$L__BB10_7:                             // %bb45
-	@%p10 bra 	$L__BB10_3;
-	bra.uni 	$L__BB10_8;
-$L__BB10_8:                             // %bb46
-	atom.relaxed.gpu.global.min.u32 	%r10, [%rd2], %r14;
-	bra.uni 	$L__BB10_6;
-$L__BB10_9:                             // %bb47
-	add.s64 	%rd26, %rd4, %rd20;
-	ld.global.nc.b32 	%r8, [%rd26];
-	mul.rn.f32 	%r14, %r1, %r8;
-	shl.b32 	%r9, %r14, 1;
-	setp.lt.u32 	%p8, %r9, -16777216;
-	mov.pred 	%p10, -1;
-	@%p8 bra 	$L__BB10_7;
-	bra.uni 	$L__BB10_10;
-$L__BB10_10:                            // %bb51
-	or.b32 	%r15, %r15, 1;
-$L__BB10_11:                            // %bb52
-	mov.pred 	%p10, 0;
-	mov.b32 	%r14, %r15;
-	bra.uni 	$L__BB10_7;
-                                        // -- End function
-}
-	// .globl	optical_gain_correction_f32 // -- Begin function optical_gain_correction_f32
-.visible .entry optical_gain_correction_f32(
-	.param .u64 .ptr .align 4 optical_gain_correction_f32_param_0,
-	.param .u64 optical_gain_correction_f32_param_1,
-	.param .u64 .ptr .align 4 optical_gain_correction_f32_param_2,
-	.param .u64 optical_gain_correction_f32_param_3,
-	.param .u64 .ptr .align 1 optical_gain_correction_f32_param_4,
-	.param .u64 optical_gain_correction_f32_param_5,
-	.param .u64 .ptr .align 4 optical_gain_correction_f32_param_6,
-	.param .u64 optical_gain_correction_f32_param_7
-)
-.reqntid 256, 1, 1                      // @optical_gain_correction_f32
-{
-	.reg .pred 	%p<10>;
-	.reg .b32 	%r<12>;
-	.reg .b64 	%rd<23>;
-
-// %bb.0:                               // %entry
-	ld.param.b64 	%rd9, [optical_gain_correction_f32_param_0];
-	ld.param.b64 	%rd10, [optical_gain_correction_f32_param_4];
-	cvta.to.global.u64 	%rd11, %rd10;
-	cvta.to.global.u64 	%rd1, %rd9;
-	ld.param.b64 	%rd12, [optical_gain_correction_f32_param_2];
-	ld.param.b64 	%rd13, [optical_gain_correction_f32_param_6];
-	cvta.to.global.u64 	%rd2, %rd13;
-	cvta.to.global.u64 	%rd3, %rd12;
-	ld.param.b64 	%rd14, [optical_gain_correction_f32_param_5];
-	mov.u32 	%r2, %ctaid.x;
-	mov.u32 	%r3, %ntid.x;
-	mov.u32 	%r4, %tid.x;
-	mul.wide.u32 	%rd15, %r2, %r3;
-	cvt.u64.u32 	%rd16, %r4;
-	add.s64 	%rd4, %rd15, %rd16;
-	setp.ge.u64 	%p1, %rd4, %rd14;
-	mov.b64 	%rd18, 0;
-	cvta.to.global.u64 	%rd19, %rd18;
-	setp.eq.b64 	%p2, %rd11, %rd19;
-	or.pred 	%p3, %p1, %p2;
-	@%p3 bra 	$L__BB11_4;
-	bra.uni 	$L__BB11_1;
-$L__BB11_1:                             // %bb4
-	ld.param.b64 	%rd8, [optical_gain_correction_f32_param_7];
-	ld.param.b64 	%rd7, [optical_gain_correction_f32_param_3];
-	ld.param.b64 	%rd6, [optical_gain_correction_f32_param_1];
-	min.u64 	%rd20, %rd6, %rd7;
-	setp.le.u64 	%p4, %rd20, %rd4;
-	setp.eq.b64 	%p5, %rd8, 0;
-	or.pred 	%p6, %p4, %p5;
-	@%p6 bra 	$L__BB11_4;
-	bra.uni 	$L__BB11_2;
-$L__BB11_2:                             // %bb11
-	shl.b64 	%rd17, %rd4, 2;
-	add.s64 	%rd21, %rd1, %rd17;
-	ld.global.nc.b32 	%r1, [%rd21];
-	cvt.u32.u64 	%r5, %rd4;
-	shl.b32 	%r11, %r5, 1;
-	shl.b32 	%r6, %r1, 1;
-	setp.gt.u32 	%p7, %r6, -16777217;
-	@%p7 bra 	$L__BB11_9;
-	bra.uni 	$L__BB11_7;
-$L__BB11_3:                             // %bb17
-	add.s64 	%rd5, %rd11, %rd17;
-	st.global.b32 	[%rd5], %r10;
-$L__BB11_4:                             // %bb25
-	ret;
-$L__BB11_5:                             // %bb32
-	@%p9 bra 	$L__BB11_3;
-	bra.uni 	$L__BB11_6;
-$L__BB11_6:                             // %bb33
-	atom.relaxed.gpu.global.min.u32 	%r9, [%rd2], %r10;
-	bra.uni 	$L__BB11_4;
-$L__BB11_7:                             // %bb34
-	add.s64 	%rd22, %rd3, %rd17;
-	ld.global.nc.b32 	%r7, [%rd22];
-	mul.rn.f32 	%r10, %r1, %r7;
-	shl.b32 	%r8, %r10, 1;
-	setp.lt.u32 	%p8, %r8, -16777216;
-	mov.pred 	%p9, -1;
-	@%p8 bra 	$L__BB11_5;
-	bra.uni 	$L__BB11_8;
-$L__BB11_8:                             // %bb38
-	or.b32 	%r11, %r11, 1;
-$L__BB11_9:                             // %bb39
-	mov.pred 	%p9, 0;
-	mov.b32 	%r10, %r11;
-	bra.uni 	$L__BB11_5;
-                                        // -- End function
-}
-	// .globl	pyramid_pupil_flux      // -- Begin function pyramid_pupil_flux
-.visible .entry pyramid_pupil_flux(
-	.param .u64 .ptr .align 2 pyramid_pupil_flux_param_0,
-	.param .u64 pyramid_pupil_flux_param_1,
-	.param .u64 .ptr .align 8 pyramid_pupil_flux_param_2,
-	.param .u64 pyramid_pupil_flux_param_3,
-	.param .u64 pyramid_pupil_flux_param_4,
-	.param .u64 pyramid_pupil_flux_param_5,
-	.param .u64 pyramid_pupil_flux_param_6,
-	.param .u64 pyramid_pupil_flux_param_7,
-	.param .u64 pyramid_pupil_flux_param_8,
-	.param .u64 pyramid_pupil_flux_param_9,
-	.param .u64 pyramid_pupil_flux_param_10
-)
-.reqntid 256, 1, 1                      // @pyramid_pupil_flux
-{
-	.reg .pred 	%p<23>;
-	.reg .b16 	%rs<2>;
-	.reg .b32 	%r<46>;
-	.reg .b64 	%rd<54>;
-
-// %bb.0:                               // %entry
-	ld.param.b64 	%rd12, [pyramid_pupil_flux_param_10];
-	ld.param.b64 	%rd13, [pyramid_pupil_flux_param_0];
-	cvta.to.global.u64 	%rd1, %rd13;
-	ld.param.b64 	%rd14, [pyramid_pupil_flux_param_2];
-	cvta.to.global.u64 	%rd2, %rd14;
-	mov.u32 	%r7, %ctaid.y;
-	setp.eq.b32 	%p1, %r7, 0;
-	@%p1 bra 	$L__BB12_4;
-	bra.uni 	$L__BB12_1;
-$L__BB12_1:                             // %entry
-	ld.param.b64 	%rd49, [pyramid_pupil_flux_param_5];
-	cvt.u16.u32 	%rs1, %r7;
-	setp.eq.b16 	%p2, %rs1, 1;
-	@%p2 bra 	$L__BB12_5;
-// %bb.2:                               // %entry
-	ld.param.b64 	%rd49, [pyramid_pupil_flux_param_7];
-	setp.ne.b16 	%p3, %rs1, 2;
-	@%p3 bra 	$L__BB12_5;
-	bra.uni 	$L__BB12_3;
-$L__BB12_3:                             // %bb7
-	ld.param.b64 	%rd49, [pyramid_pupil_flux_param_6];
-	bra.uni 	$L__BB12_5;
-$L__BB12_4:                             // %bb9
-	ld.param.b64 	%rd49, [pyramid_pupil_flux_param_4];
-$L__BB12_5:                             // %bb10
-	mov.u32 	%r8, %ctaid.x;
-	mul.wide.u32 	%rd15, %r8, 256;
-	mov.u32 	%r9, %tid.x;
-	cvt.u64.u32 	%rd16, %r9;
-	or.b64 	%rd50, %rd15, %rd16;
-	setp.ge.u64 	%p4, %rd50, %rd12;
-	mov.b64 	%rd52, 0;
-	@%p4 bra 	$L__BB12_13;
-	bra.uni 	$L__BB12_6;
-$L__BB12_6:                             // %bb12.lr.ph
-	ld.param.b64 	%rd11, [pyramid_pupil_flux_param_9];
-	setp.eq.b64 	%p5, %rd11, 0;
-	@%p5 bra 	$L__BB12_32;
-	bra.uni 	$L__BB12_7;
-$L__BB12_7:                             // %bb12.preheader
-	ld.param.b64 	%rd10, [pyramid_pupil_flux_param_8];
-	ld.param.b64 	%rd8, [pyramid_pupil_flux_param_1];
-	mov.u32 	%r10, %nctaid.x;
-	mul.wide.u32 	%rd4, %r10, 256;
-	mov.b64 	%rd52, 0;
-	cvt.u32.u64 	%r11, %rd11;
-$L__BB12_8:                             // %bb12
-                                        // =>This Inner Loop Header: Depth=1
-	or.b64 	%rd17, %rd50, %rd11;
-	and.b64 	%rd18, %rd17, -4294967296;
-	setp.ne.b64 	%p6, %rd18, 0;
-	@%p6 bra 	$L__BB12_10;
-	bra.uni 	$L__BB12_9;
-$L__BB12_9:                             //   in Loop: Header=BB12_8 Depth=1
-	cvt.u32.u64 	%r12, %rd50;
-	div.u32 	%r13, %r12, %r11;
-	cvt.u64.u32 	%rd51, %r13;
-	bra.uni 	$L__BB12_11;
-$L__BB12_10:                            //   in Loop: Header=BB12_8 Depth=1
-	div.u64 	%rd51, %rd50, %rd11;
-$L__BB12_11:                            // %bb12.split
-                                        //   in Loop: Header=BB12_8 Depth=1
-	mad.lo.s64 	%rd19, %rd51, %rd10, %rd49;
-	mul.lo.s64 	%rd20, %rd51, %rd11;
-	sub.s64 	%rd21, %rd50, %rd20;
-	add.s64 	%rd5, %rd19, %rd21;
-	setp.ge.u64 	%p7, %rd5, %rd8;
-	@%p7 bra 	$L__BB12_33;
-	bra.uni 	$L__BB12_12;
-$L__BB12_12:                            // %bb18
-                                        //   in Loop: Header=BB12_8 Depth=1
-	shl.b64 	%rd22, %rd5, 1;
-	add.s64 	%rd23, %rd1, %rd22;
-	ld.global.nc.b16 	%rd24, [%rd23];
-	add.s64 	%rd52, %rd52, %rd24;
-	add.s64 	%rd50, %rd50, %rd4;
-	setp.lt.u64 	%p8, %rd50, %rd12;
-	@%p8 bra 	$L__BB12_8;
-	bra.uni 	$L__BB12_13;
-$L__BB12_13:                            // %bb19
-	mov.u32 	%r14, %ntid.x;
-	mov.u32 	%r15, %ntid.y;
-	mul.lo.s32 	%r16, %r14, %r15;
-	mov.u32 	%r17, %ntid.z;
-	mul.lo.s32 	%r1, %r16, %r17;
-	setp.gt.u32 	%p9, %r1, 256;
-	@%p9 bra 	$L__BB12_16;
-	bra.uni 	$L__BB12_14;
-$L__BB12_14:                            // %bb1.i
-	mov.u32 	%r3, %laneid;
-	mov.u32 	%r19, %tid.y;
-	mov.u32 	%r20, %tid.z;
-	mad.lo.s32 	%r21, %r15, %r20, %r19;
-	mad.lo.s32 	%r22, %r21, %r14, %r9;
-	shr.u32 	%r4, %r22, 5;
-	and.b32 	%r23, %r22, 1073741792;
-	sub.s32 	%r5, %r1, %r23;
-	setp.lt.u32 	%p10, %r5, 32;
-	@%p10 bra 	$L__BB12_18;
-	bra.uni 	$L__BB12_15;
-$L__BB12_15:                            // %bb4.i.preheader
-	mov.b32 	%r28, 16;
-	mov.b32 	%r29, -1;
-	// begin inline asm
-	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd52; shfl.sync.bfly.b32 lo, lo, %r28, 31, %r29; shfl.sync.bfly.b32 hi, hi, %r28, 31, %r29; mov.b64 %rd27, {lo, hi}; }
-	// end inline asm
-	add.s64 	%rd29, %rd27, %rd52;
-	mov.b32 	%r30, 8;
-	// begin inline asm
-	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd29; shfl.sync.bfly.b32 lo, lo, %r30, 31, %r29; shfl.sync.bfly.b32 hi, hi, %r30, 31, %r29; mov.b64 %rd28, {lo, hi}; }
-	// end inline asm
-	add.s64 	%rd31, %rd28, %rd29;
-	mov.b32 	%r31, 4;
-	// begin inline asm
-	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd31; shfl.sync.bfly.b32 lo, lo, %r31, 31, %r29; shfl.sync.bfly.b32 hi, hi, %r31, 31, %r29; mov.b64 %rd30, {lo, hi}; }
-	// end inline asm
-	add.s64 	%rd33, %rd30, %rd31;
-	mov.b32 	%r32, 2;
-	// begin inline asm
-	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd33; shfl.sync.bfly.b32 lo, lo, %r32, 31, %r29; shfl.sync.bfly.b32 hi, hi, %r32, 31, %r29; mov.b64 %rd32, {lo, hi}; }
-	// end inline asm
-	add.s64 	%rd35, %rd32, %rd33;
-	mov.b32 	%r33, 1;
-	// begin inline asm
-	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd35; shfl.sync.bfly.b32 lo, lo, %r33, 31, %r29; shfl.sync.bfly.b32 hi, hi, %r33, 31, %r29; mov.b64 %rd34, {lo, hi}; }
-	// end inline asm
-	setp.eq.b32 	%p15, %r3, 0;
-	@%p15 bra 	$L__BB12_17;
-	bra.uni 	$L__BB12_23;
-$L__BB12_16:                            // %bb2.i
-	// begin inline asm
-	trap;
-	// end inline asm
-	// begin inline asm
-	exit;
-	// end inline asm
-$L__BB12_17:                            // %bb10.i
-	add.s64 	%rd52, %rd34, %rd35;
-	bra.uni 	$L__BB12_22;
-$L__BB12_18:                            // %bb12.i
-	setp.lt.u32 	%p11, %r5, 2;
-	@%p11 bra 	$L__BB12_21;
-	bra.uni 	$L__BB12_19;
-$L__BB12_19:                            // %bb2.i23.preheader
-	mov.b32 	%r24, -1;
-	shl.b32 	%r25, %r24, %r5;
-	not.b32 	%r26, %r25;
-	mov.b32 	%r45, 1;
-$L__BB12_20:                            // %bb2.i23
-                                        // =>This Inner Loop Header: Depth=1
-	// begin inline asm
-	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd52; shfl.sync.up.b32 lo, lo, %r45, 0, %r26; shfl.sync.up.b32 hi, hi, %r45, 0, %r26; mov.b64 %rd25, {lo, hi}; }
-	// end inline asm
-	setp.lt.u32 	%p12, %r3, %r45;
-	selp.b64 	%rd26, 0, %rd25, %p12;
-	add.s64 	%rd52, %rd26, %rd52;
-	shl.b32 	%r45, %r45, 1;
-	setp.lt.u32 	%p13, %r45, %r5;
-	@%p13 bra 	$L__BB12_20;
-	bra.uni 	$L__BB12_21;
-$L__BB12_21:                            // %_RINvNtCs76rZV4TP9BT_11cuda_device18cooperative_groups27scan_contiguous_warp_prefixyNtNtB2_3ops3SumECs1YakUeILQCg_19filtergraph_kernels.exit
-	add.s32 	%r27, %r3, 1;
-	setp.ne.b32 	%p14, %r27, %r5;
-	@%p14 bra 	$L__BB12_23;
-	bra.uni 	$L__BB12_22;
-$L__BB12_22:                            // %bb17.i.sink.split
-	shl.b32 	%r34, %r4, 3;
-	mov.b32 	%r35, __shared_mem_16f36997330f949e_e6f682dec5c88954;
-	add.s32 	%r36, %r35, %r34;
-	st.shared.b64 	[%r36], %rd52;
-$L__BB12_23:                            // %bb17.i
-	bar.sync 	0;
-	setp.lt.u32 	%p16, %r1, 33;
-	setp.ne.b32 	%p17, %r4, 0;
-	or.pred 	%p18, %p16, %p17;
-	@%p18 bra 	$L__BB12_28;
-	bra.uni 	$L__BB12_24;
-$L__BB12_24:                            // %bb19.i
-	add.s32 	%r18, %r1, 31;
-	shr.u32 	%r2, %r18, 5;
-	setp.ge.u32 	%p19, %r3, %r2;
-	mov.b64 	%rd53, 0;
-	@%p19 bra 	$L__BB12_26;
-	bra.uni 	$L__BB12_25;
-$L__BB12_25:                            // %bb20.i
-	shl.b32 	%r37, %r3, 3;
-	mov.b32 	%r38, __shared_mem_16f36997330f949e_e6f682dec5c88954;
-	add.s32 	%r6, %r38, %r37;
-	ld.shared.b64 	%rd53, [%r6];
-$L__BB12_26:                            // %bb22.i
-	mov.b32 	%r39, 16;
-	mov.b32 	%r40, -1;
-	// begin inline asm
-	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd53; shfl.sync.bfly.b32 lo, lo, %r39, 31, %r40; shfl.sync.bfly.b32 hi, hi, %r39, 31, %r40; mov.b64 %rd36, {lo, hi}; }
-	// end inline asm
-	add.s64 	%rd38, %rd36, %rd53;
-	mov.b32 	%r41, 8;
-	// begin inline asm
-	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd38; shfl.sync.bfly.b32 lo, lo, %r41, 31, %r40; shfl.sync.bfly.b32 hi, hi, %r41, 31, %r40; mov.b64 %rd37, {lo, hi}; }
-	// end inline asm
-	add.s64 	%rd40, %rd37, %rd38;
-	mov.b32 	%r42, 4;
-	// begin inline asm
-	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd40; shfl.sync.bfly.b32 lo, lo, %r42, 31, %r40; shfl.sync.bfly.b32 hi, hi, %r42, 31, %r40; mov.b64 %rd39, {lo, hi}; }
-	// end inline asm
-	add.s64 	%rd42, %rd39, %rd40;
-	mov.b32 	%r43, 2;
-	// begin inline asm
-	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd42; shfl.sync.bfly.b32 lo, lo, %r43, 31, %r40; shfl.sync.bfly.b32 hi, hi, %r43, 31, %r40; mov.b64 %rd41, {lo, hi}; }
-	// end inline asm
-	add.s64 	%rd44, %rd41, %rd42;
-	mov.b32 	%r44, 1;
-	// begin inline asm
-	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd44; shfl.sync.bfly.b32 lo, lo, %r44, 31, %r40; shfl.sync.bfly.b32 hi, hi, %r44, 31, %r40; mov.b64 %rd43, {lo, hi}; }
-	// end inline asm
-	setp.ne.b32 	%p20, %r3, 0;
-	@%p20 bra 	$L__BB12_28;
-	bra.uni 	$L__BB12_27;
-$L__BB12_27:                            // %bb24.i
-	add.s64 	%rd6, %rd43, %rd44;
-	st.shared.b64 	[__shared_mem_16f36997330f949e_e6f682dec5c88954], %rd6;
-$L__BB12_28:                            // %_RINvNtCs76rZV4TP9BT_11cuda_device18cooperative_groups12block_reduceyNtNtB2_3ops3SumKj8_ECs1YakUeILQCg_19filtergraph_kernels.exit
-	bar.sync 	0;
-	setp.ne.b32 	%p21, %r9, 0;
-	@%p21 bra 	$L__BB12_31;
-	bra.uni 	$L__BB12_29;
-$L__BB12_29:                            // %bb22
-	ld.param.b64 	%rd9, [pyramid_pupil_flux_param_3];
-	cvt.u64.u32 	%rd3, %r7;
-	setp.le.u64 	%p22, %rd9, %rd3;
-	@%p22 bra 	$L__BB12_34;
-	bra.uni 	$L__BB12_30;
-$L__BB12_30:                            // %bb24
-	ld.shared.b64 	%rd7, [__shared_mem_16f36997330f949e_e6f682dec5c88954];
-	shl.b64 	%rd45, %rd3, 3;
-	add.s64 	%rd46, %rd2, %rd45;
-	cvt.rn.f64.u64 	%rd47, %rd7;
-	atom.relaxed.gpu.global.add.f64 	%rd48, [%rd46], %rd47;
-$L__BB12_31:                            // %bb30
-	ret;
-$L__BB12_32:                            // %bb36
-	trap; exit;
-$L__BB12_33:                            // %bb38
-	trap; exit;
-$L__BB12_34:                            // %bb39
-	trap; exit;
-                                        // -- End function
-}
-	// .globl	extract_detector_regions // -- Begin function extract_detector_regions
-.visible .entry extract_detector_regions(
-	.param .u64 .ptr .align 4 extract_detector_regions_param_0,
-	.param .u64 extract_detector_regions_param_1,
-	.param .u64 .ptr .align 8 extract_detector_regions_param_2,
-	.param .u64 extract_detector_regions_param_3,
-	.param .u64 .ptr .align 1 extract_detector_regions_param_4,
-	.param .u64 extract_detector_regions_param_5,
-	.param .u64 extract_detector_regions_param_6,
-	.param .u64 extract_detector_regions_param_7,
-	.param .u64 extract_detector_regions_param_8
-)
-.reqntid 256, 1, 1                      // @extract_detector_regions
-{
-	.reg .pred 	%p<11>;
-	.reg .b32 	%r<11>;
-	.reg .b64 	%rd<37>;
-
-// %bb.0:                               // %entry
-	ld.param.b64 	%rd12, [extract_detector_regions_param_0];
-	ld.param.b64 	%rd13, [extract_detector_regions_param_4];
-	cvta.to.global.u64 	%rd14, %rd13;
-	ld.param.b64 	%rd15, [extract_detector_regions_param_2];
-	cvta.to.global.u64 	%rd1, %rd15;
-	cvta.to.global.u64 	%rd2, %rd12;
-	mov.u32 	%r1, %ctaid.x;
-	ld.param.b64 	%rd16, [extract_detector_regions_param_5];
-	mov.u32 	%r2, %ntid.x;
-	mov.u32 	%r3, %tid.x;
-	mul.wide.u32 	%rd17, %r1, %r2;
-	cvt.u64.u32 	%rd18, %r3;
-	add.s64 	%rd3, %rd17, %rd18;
-	setp.ge.u64 	%p1, %rd3, %rd16;
-	mov.b64 	%rd20, 0;
-	cvta.to.global.u64 	%rd21, %rd20;
-	setp.eq.b64 	%p2, %rd14, %rd21;
-	or.pred 	%p3, %p1, %p2;
-	@%p3 bra 	$L__BB13_11;
-	bra.uni 	$L__BB13_1;
-$L__BB13_1:                             // %bb4
-	ld.param.b64 	%rd11, [extract_detector_regions_param_8];
-	ld.param.b64 	%rd10, [extract_detector_regions_param_7];
-	setp.eq.b64 	%p4, %rd11, 0;
-	setp.eq.b64 	%p5, %rd10, 0;
-	or.pred 	%p6, %p4, %p5;
-	@%p6 bra 	$L__BB13_11;
-	bra.uni 	$L__BB13_2;
-$L__BB13_2:                             // %bb8
-	ld.param.b64 	%rd8, [extract_detector_regions_param_3];
-	or.b64 	%rd22, %rd3, %rd11;
-	and.b64 	%rd23, %rd22, -4294967296;
-	setp.ne.b64 	%p7, %rd23, 0;
-	@%p7 bra 	$L__BB13_4;
-	bra.uni 	$L__BB13_3;
-$L__BB13_3:
-	cvt.u32.u64 	%r4, %rd11;
-	cvt.u32.u64 	%r5, %rd3;
-	div.u32 	%r6, %r5, %r4;
-	cvt.u64.u32 	%rd35, %r6;
-	bra.uni 	$L__BB13_5;
-$L__BB13_4:
-	div.u64 	%rd35, %rd3, %rd11;
-$L__BB13_5:                             // %bb8.split
-	setp.ge.u64 	%p8, %rd35, %rd8;
-	@%p8 bra 	$L__BB13_11;
-	bra.uni 	$L__BB13_6;
-$L__BB13_6:                             // %bb9
-	ld.param.b64 	%rd9, [extract_detector_regions_param_6];
-	ld.param.b64 	%rd7, [extract_detector_regions_param_1];
-	mul.lo.s64 	%rd24, %rd35, %rd11;
-	sub.s64 	%rd5, %rd3, %rd24;
-	or.b64 	%rd25, %rd5, %rd10;
-	and.b64 	%rd26, %rd25, -4294967296;
-	setp.ne.b64 	%p9, %rd26, 0;
-	@%p9 bra 	$L__BB13_8;
-	bra.uni 	$L__BB13_7;
-$L__BB13_7:
-	cvt.u32.u64 	%r7, %rd10;
-	cvt.u32.u64 	%r8, %rd5;
-	div.u32 	%r9, %r8, %r7;
-	cvt.u64.u32 	%rd36, %r9;
-	bra.uni 	$L__BB13_9;
-$L__BB13_8:
-	div.u64 	%rd36, %rd5, %rd10;
-$L__BB13_9:                             // %bb9.split
-	mul.lo.s64 	%rd27, %rd36, %rd10;
-	sub.s64 	%rd28, %rd5, %rd27;
-	shl.b64 	%rd29, %rd35, 3;
-	add.s64 	%rd30, %rd1, %rd29;
-	ld.global.nc.b64 	%rd31, [%rd30];
-	mad.lo.s64 	%rd32, %rd36, %rd9, %rd28;
-	add.s64 	%rd33, %rd32, %rd31;
-	setp.ge.u64 	%p10, %rd33, %rd7;
-	@%p10 bra 	$L__BB13_11;
-	bra.uni 	$L__BB13_10;
-$L__BB13_10:                            // %bb10
-	shl.b64 	%rd19, %rd3, 2;
-	add.s64 	%rd4, %rd14, %rd19;
-	shl.b64 	%rd34, %rd33, 2;
-	add.s64 	%rd6, %rd2, %rd34;
-	ld.global.nc.b32 	%r10, [%rd6];
-	st.global.b32 	[%rd4], %r10;
-$L__BB13_11:                            // %bb14
-	ret;
-                                        // -- End function
-}
-	// .globl	calibrate_detector_block // -- Begin function calibrate_detector_block
-.visible .entry calibrate_detector_block(
-	.param .u64 .ptr .align 2 calibrate_detector_block_param_0,
-	.param .u64 calibrate_detector_block_param_1,
-	.param .u64 .ptr .align 4 calibrate_detector_block_param_2,
-	.param .u64 calibrate_detector_block_param_3,
-	.param .u64 .ptr .align 4 calibrate_detector_block_param_4,
-	.param .u64 calibrate_detector_block_param_5,
-	.param .u64 .ptr .align 1 calibrate_detector_block_param_6,
-	.param .u64 calibrate_detector_block_param_7,
-	.param .u64 .ptr .align 8 calibrate_detector_block_param_8,
-	.param .u64 calibrate_detector_block_param_9
-)
-.reqntid 256, 1, 1                      // @calibrate_detector_block
-{
-	.reg .pred 	%p<9>;
-	.reg .b16 	%rs<2>;
-	.reg .b32 	%r<9>;
-	.reg .b64 	%rd<31>;
-
-// %bb.0:                               // %entry
-	ld.param.b64 	%rd12, [calibrate_detector_block_param_0];
-	ld.param.b64 	%rd13, [calibrate_detector_block_param_6];
-	cvta.to.global.u64 	%rd14, %rd13;
-	ld.param.b64 	%rd15, [calibrate_detector_block_param_8];
-	cvta.to.global.u64 	%rd1, %rd15;
-	ld.param.b64 	%rd16, [calibrate_detector_block_param_2];
-	cvta.to.global.u64 	%rd2, %rd12;
-	cvta.to.global.u64 	%rd3, %rd16;
-	ld.param.b64 	%rd17, [calibrate_detector_block_param_4];
-	cvta.to.global.u64 	%rd4, %rd17;
-	mov.u32 	%r1, %ctaid.x;
-	ld.param.b64 	%rd18, [calibrate_detector_block_param_7];
-	mov.u32 	%r2, %ntid.x;
-	mov.u32 	%r3, %tid.x;
-	mul.wide.u32 	%rd19, %r1, %r2;
-	cvt.u64.u32 	%rd20, %r3;
-	add.s64 	%rd5, %rd19, %rd20;
-	setp.ge.u64 	%p1, %rd5, %rd18;
-	mov.b64 	%rd22, 0;
-	cvta.to.global.u64 	%rd23, %rd22;
-	setp.eq.b64 	%p2, %rd14, %rd23;
-	or.pred 	%p3, %p1, %p2;
-	@%p3 bra 	$L__BB14_5;
-	bra.uni 	$L__BB14_1;
-$L__BB14_1:                             // %bb4
-	ld.param.b64 	%rd11, [calibrate_detector_block_param_9];
-	ld.param.b64 	%rd8, [calibrate_detector_block_param_1];
-	setp.ge.u64 	%p4, %rd5, %rd8;
-	setp.eq.b64 	%p5, %rd11, 0;
-	or.pred 	%p6, %p4, %p5;
-	@%p6 bra 	$L__BB14_5;
-	bra.uni 	$L__BB14_2;
-$L__BB14_2:                             // %bb8
-	ld.global.nc.b64 	%rd24, [%rd1];
-	add.s64 	%rd7, %rd24, %rd5;
-	setp.lt.u64 	%p7, %rd7, %rd5;
-	@%p7 bra 	$L__BB14_5;
-	bra.uni 	$L__BB14_3;
-$L__BB14_3:                             // %bb9
-	ld.param.b64 	%rd10, [calibrate_detector_block_param_5];
-	ld.param.b64 	%rd9, [calibrate_detector_block_param_3];
-	min.u64 	%rd25, %rd9, %rd10;
-	setp.le.u64 	%p8, %rd25, %rd7;
-	@%p8 bra 	$L__BB14_5;
-	bra.uni 	$L__BB14_4;
-$L__BB14_4:                             // %bb11
-	shl.b64 	%rd21, %rd5, 2;
-	add.s64 	%rd6, %rd14, %rd21;
-	shl.b64 	%rd26, %rd5, 1;
-	add.s64 	%rd27, %rd2, %rd26;
-	ld.global.nc.b16 	%rs1, [%rd27];
-	shl.b64 	%rd28, %rd7, 2;
-	add.s64 	%rd29, %rd3, %rd28;
-	ld.global.nc.b32 	%r4, [%rd29];
-	add.s64 	%rd30, %rd4, %rd28;
-	ld.global.nc.b32 	%r5, [%rd30];
-	cvt.rn.f32.u16 	%r6, %rs1;
-	sub.rn.f32 	%r7, %r6, %r5;
-	mul.rn.f32 	%r8, %r4, %r7;
-	st.global.b32 	[%rd6], %r8;
-$L__BB14_5:                             // %bb16
-	ret;
-                                        // -- End function
-}
-	// .globl	detector_pixel_validity // -- Begin function detector_pixel_validity
-.visible .entry detector_pixel_validity(
-	.param .u64 .ptr .align 4 detector_pixel_validity_param_0,
-	.param .u64 detector_pixel_validity_param_1,
-	.param .u64 .ptr .align 1 detector_pixel_validity_param_2,
-	.param .u64 detector_pixel_validity_param_3
-)
-.reqntid 256, 1, 1                      // @detector_pixel_validity
-{
-	.reg .pred 	%p<5>;
-	.reg .b16 	%rs<2>;
-	.reg .b32 	%r<6>;
-	.reg .b64 	%rd<16>;
-
-// %bb.0:                               // %entry
-	ld.param.b64 	%rd2, [detector_pixel_validity_param_0];
-	ld.param.b64 	%rd3, [detector_pixel_validity_param_1];
-	ld.param.b64 	%rd4, [detector_pixel_validity_param_2];
-	cvta.to.global.u64 	%rd5, %rd4;
-	cvta.to.global.u64 	%rd1, %rd2;
-	ld.param.b64 	%rd6, [detector_pixel_validity_param_3];
-	mov.u32 	%r1, %ctaid.x;
-	mov.u32 	%r2, %ntid.x;
-	mov.u32 	%r3, %tid.x;
-	mul.wide.u32 	%rd7, %r1, %r2;
-	cvt.u64.u32 	%rd8, %r3;
-	add.s64 	%rd9, %rd7, %rd8;
-	mov.b64 	%rd10, 0;
-	cvta.to.global.u64 	%rd11, %rd10;
-	setp.eq.b64 	%p1, %rd5, %rd11;
-	min.u64 	%rd12, %rd6, %rd3;
-	setp.le.u64 	%p2, %rd12, %rd9;
-	or.pred 	%p3, %p2, %p1;
-	@%p3 bra 	$L__BB15_2;
-	bra.uni 	$L__BB15_1;
-$L__BB15_1:                             // %bb5
-	add.s64 	%rd13, %rd5, %rd9;
-	shl.b64 	%rd14, %rd9, 2;
-	add.s64 	%rd15, %rd1, %rd14;
-	ld.global.nc.b32 	%r4, [%rd15];
-	abs.f32 	%r5, %r4;
-	setp.ne.f32 	%p4, %r5, 0f7F800000;
-	selp.b16 	%rs1, 1, 0, %p4;
-	st.global.b8 	[%rd13], %rs1;
-$L__BB15_2:                             // %bb8
-	ret;
-                                        // -- End function
-}
-	// .globl	select_detector_pixels  // -- Begin function select_detector_pixels
-.visible .entry select_detector_pixels(
-	.param .u64 .ptr .align 4 select_detector_pixels_param_0,
-	.param .u64 select_detector_pixels_param_1,
-	.param .u64 .ptr .align 8 select_detector_pixels_param_2,
-	.param .u64 select_detector_pixels_param_3,
-	.param .u64 .ptr .align 1 select_detector_pixels_param_4,
-	.param .u64 select_detector_pixels_param_5
-)
-.reqntid 256, 1, 1                      // @select_detector_pixels
-{
-	.reg .pred 	%p<5>;
-	.reg .b32 	%r<5>;
-	.reg .b64 	%rd<23>;
-
-// %bb.0:                               // %entry
-	ld.param.b64 	%rd6, [select_detector_pixels_param_0];
-	ld.param.b64 	%rd7, [select_detector_pixels_param_4];
-	cvta.to.global.u64 	%rd8, %rd7;
-	ld.param.b64 	%rd9, [select_detector_pixels_param_2];
-	cvta.to.global.u64 	%rd1, %rd9;
-	cvta.to.global.u64 	%rd2, %rd6;
-	ld.param.b64 	%rd10, [select_detector_pixels_param_3];
-	mov.u32 	%r1, %ctaid.x;
-	ld.param.b64 	%rd11, [select_detector_pixels_param_5];
-	mov.u32 	%r2, %ntid.x;
-	mov.u32 	%r3, %tid.x;
-	mul.wide.u32 	%rd12, %r1, %r2;
-	cvt.u64.u32 	%rd13, %r3;
-	add.s64 	%rd14, %rd12, %rd13;
-	mov.b64 	%rd16, 0;
-	cvta.to.global.u64 	%rd17, %rd16;
-	setp.eq.b64 	%p1, %rd8, %rd17;
-	min.u64 	%rd18, %rd11, %rd10;
-	setp.le.u64 	%p2, %rd18, %rd14;
-	or.pred 	%p3, %p2, %p1;
-	@%p3 bra 	$L__BB16_3;
-	bra.uni 	$L__BB16_1;
-$L__BB16_1:                             // %bb5
-	ld.param.b64 	%rd5, [select_detector_pixels_param_1];
-	shl.b64 	%rd19, %rd14, 3;
-	add.s64 	%rd20, %rd1, %rd19;
-	ld.global.nc.b64 	%rd21, [%rd20];
-	setp.ge.u64 	%p4, %rd21, %rd5;
-	@%p4 bra 	$L__BB16_3;
-	bra.uni 	$L__BB16_2;
-$L__BB16_2:                             // %bb6
-	shl.b64 	%rd15, %rd14, 2;
-	add.s64 	%rd3, %rd8, %rd15;
-	shl.b64 	%rd22, %rd21, 2;
-	add.s64 	%rd4, %rd2, %rd22;
-	ld.global.nc.b32 	%r4, [%rd4];
-	st.global.b32 	[%rd3], %r4;
-$L__BB16_3:                             // %bb10
-	ret;
-                                        // -- End function
-}
-	// .globl	calibrate_detector_pixels // -- Begin function calibrate_detector_pixels
-.visible .entry calibrate_detector_pixels(
-	.param .u64 .ptr .align 2 calibrate_detector_pixels_param_0,
-	.param .u64 calibrate_detector_pixels_param_1,
-	.param .u64 .ptr .align 4 calibrate_detector_pixels_param_2,
-	.param .u64 calibrate_detector_pixels_param_3,
-	.param .u64 .ptr .align 4 calibrate_detector_pixels_param_4,
-	.param .u64 calibrate_detector_pixels_param_5,
-	.param .u64 .ptr .align 1 calibrate_detector_pixels_param_6,
-	.param .u64 calibrate_detector_pixels_param_7
-)
-.reqntid 256, 1, 1                      // @calibrate_detector_pixels
-{
-	.reg .pred 	%p<5>;
-	.reg .b16 	%rs<2>;
-	.reg .b32 	%r<9>;
-	.reg .b64 	%rd<26>;
-
-// %bb.0:                               // %entry
-	ld.param.b64 	%rd9, [calibrate_detector_pixels_param_0];
-	ld.param.b64 	%rd10, [calibrate_detector_pixels_param_6];
-	cvta.to.global.u64 	%rd11, %rd10;
-	cvta.to.global.u64 	%rd1, %rd9;
-	ld.param.b64 	%rd12, [calibrate_detector_pixels_param_2];
-	cvta.to.global.u64 	%rd2, %rd12;
-	ld.param.b64 	%rd13, [calibrate_detector_pixels_param_4];
-	cvta.to.global.u64 	%rd3, %rd13;
-	mov.u32 	%r1, %ctaid.x;
-	mov.u32 	%r2, %ntid.x;
-	ld.param.b64 	%rd14, [calibrate_detector_pixels_param_7];
-	mov.u32 	%r3, %tid.x;
-	mul.wide.u32 	%rd15, %r1, %r2;
-	cvt.u64.u32 	%rd16, %r3;
-	add.s64 	%rd4, %rd15, %rd16;
-	setp.ge.u64 	%p1, %rd4, %rd14;
-	mov.b64 	%rd18, 0;
-	cvta.to.global.u64 	%rd19, %rd18;
-	setp.eq.b64 	%p2, %rd11, %rd19;
-	or.pred 	%p3, %p1, %p2;
-	@%p3 bra 	$L__BB17_3;
-	bra.uni 	$L__BB17_1;
-$L__BB17_1:                             // %bb4
-	ld.param.b64 	%rd8, [calibrate_detector_pixels_param_5];
-	ld.param.b64 	%rd7, [calibrate_detector_pixels_param_3];
-	ld.param.b64 	%rd6, [calibrate_detector_pixels_param_1];
-	min.u64 	%rd20, %rd6, %rd7;
-	min.u64 	%rd21, %rd20, %rd8;
-	setp.le.u64 	%p4, %rd21, %rd4;
-	@%p4 bra 	$L__BB17_3;
-	bra.uni 	$L__BB17_2;
-$L__BB17_2:                             // %bb7
-	shl.b64 	%rd17, %rd4, 2;
-	add.s64 	%rd5, %rd11, %rd17;
-	shl.b64 	%rd22, %rd4, 1;
-	add.s64 	%rd23, %rd1, %rd22;
-	ld.global.nc.b16 	%rs1, [%rd23];
-	add.s64 	%rd24, %rd2, %rd17;
-	ld.global.nc.b32 	%r4, [%rd24];
-	add.s64 	%rd25, %rd3, %rd17;
-	ld.global.nc.b32 	%r5, [%rd25];
-	cvt.rn.f32.u16 	%r6, %rs1;
-	sub.rn.f32 	%r7, %r6, %r5;
-	mul.rn.f32 	%r8, %r4, %r7;
-	st.global.b32 	[%rd5], %r8;
-$L__BB17_3:                             // %bb10
-	ret;
                                         // -- End function
 }
 	// .globl	calibrate_signed_pixels // -- Begin function calibrate_signed_pixels
@@ -2552,17 +1039,17 @@ $L__BB17_3:                             // %bb10
 	or.pred 	%p5, %p3, %p4;
 	setp.ge.u64 	%p6, %rd19, %rd15;
 	or.pred 	%p7, %p5, %p6;
-	@%p7 bra 	$L__BB18_4;
-	bra.uni 	$L__BB18_1;
-$L__BB18_1:                             // %bb8
+	@%p7 bra 	$L__BB7_4;
+	bra.uni 	$L__BB7_1;
+$L__BB7_1:                              // %bb8
 	ld.param.b32 	%r3, [calibrate_signed_pixels_param_11];
 	ld.param.b64 	%rd6, [calibrate_signed_pixels_param_9];
 	setp.eq.b64 	%p8, %rd6, 0;
 	setp.eq.b32 	%p9, %r3, 0;
 	or.pred 	%p10, %p8, %p9;
-	@%p10 bra 	$L__BB18_4;
-	bra.uni 	$L__BB18_2;
-$L__BB18_2:                             // %bb13
+	@%p10 bra 	$L__BB7_4;
+	bra.uni 	$L__BB7_2;
+$L__BB7_2:                              // %bb13
 	shl.b64 	%rd20, %rd19, 2;
 	add.s64 	%rd5, %rd10, %rd20;
 	add.s64 	%rd24, %rd1, %rd20;
@@ -2579,9 +1066,9 @@ $L__BB18_2:                             // %bb13
 	abs.f32 	%r12, %r10;
 	setp.ne.f32 	%p12, %r12, 0f7F800000;
 	and.pred 	%p13, %p11, %p12;
-	@%p13 bra 	$L__BB18_4;
-	bra.uni 	$L__BB18_3;
-$L__BB18_3:                             // %bb19
+	@%p13 bra 	$L__BB7_4;
+	bra.uni 	$L__BB7_3;
+$L__BB7_3:                              // %bb19
 	ld.param.b32 	%r2, [calibrate_signed_pixels_param_10];
 	cvt.u32.u64 	%r13, %rd19;
 	div.u32 	%r14, %r13, %r3;
@@ -2592,7 +1079,7 @@ $L__BB18_3:                             // %bb19
 	selp.b32 	%r19, 1, 0, %p11;
 	or.b32 	%r20, %r18, %r19;
 	atom.relaxed.gpu.global.min.u32 	%r21, [%rd4], %r20;
-$L__BB18_4:                             // %bb28
+$L__BB7_4:                              // %bb28
 	ret;
                                         // -- End function
 }
@@ -2642,25 +1129,25 @@ $L__BB18_4:                             // %bb28
 	setp.ge.u64 	%p1, %rd7, %rd16;
 	setp.eq.b64 	%p2, %rd21, 0;
 	or.pred 	%p3, %p1, %p2;
-	@%p3 bra 	$L__BB19_4;
-	bra.uni 	$L__BB19_1;
-$L__BB19_1:                             // %bb4.i
+	@%p3 bra 	$L__BB8_4;
+	bra.uni 	$L__BB8_1;
+$L__BB8_1:                              // %bb4.i
 	ld.param.b64 	%rd10, [calibrate_and_assemble_detector_block_param_3];
 	ld.global.nc.b64 	%rd24, [%rd1];
 	add.s64 	%rd8, %rd24, %rd7;
 	setp.lt.u64 	%p4, %rd8, %rd7;
 	setp.ge.u64 	%p5, %rd8, %rd10;
 	or.pred 	%p6, %p4, %p5;
-	@%p6 bra 	$L__BB19_4;
-	bra.uni 	$L__BB19_2;
-$L__BB19_2:                             // %bb7
+	@%p6 bra 	$L__BB8_4;
+	bra.uni 	$L__BB8_2;
+$L__BB8_2:                              // %bb7
 	ld.param.b64 	%rd13, [calibrate_and_assemble_detector_block_param_11];
 	ld.param.b64 	%rd12, [calibrate_and_assemble_detector_block_param_9];
 	min.u64 	%rd25, %rd12, %rd13;
 	setp.le.u64 	%p7, %rd25, %rd8;
-	@%p7 bra 	$L__BB19_4;
-	bra.uni 	$L__BB19_3;
-$L__BB19_3:                             // %bb11
+	@%p7 bra 	$L__BB8_4;
+	bra.uni 	$L__BB8_3;
+$L__BB8_3:                              // %bb11
 	ld.param.b64 	%rd11, [calibrate_and_assemble_detector_block_param_5];
 	shl.b64 	%rd26, %rd8, 2;
 	add.s64 	%rd27, %rd2, %rd26;
@@ -2673,11 +1160,11 @@ $L__BB19_3:                             // %bb11
 	add.s64 	%rd31, %rd5, %rd26;
 	ld.global.nc.b32 	%rd9, [%rd31];
 	setp.gt.u64 	%p8, %rd11, %rd9;
-	@%p8 bra 	$L__BB19_5;
-	bra.uni 	$L__BB19_4;
-$L__BB19_4:                             // %bb14
+	@%p8 bra 	$L__BB8_5;
+	bra.uni 	$L__BB8_4;
+$L__BB8_4:                              // %bb14
 	ret;
-$L__BB19_5:                             // %bb15
+$L__BB8_5:                              // %bb15
 	cvt.rn.f32.u16 	%r5, %rs1;
 	sub.rn.f32 	%r7, %r5, %r6;
 	mul.rn.f32 	%r8, %r4, %r7;
@@ -2687,7 +1174,7 @@ $L__BB19_5:                             // %bb15
 	// begin inline asm
 	st.relaxed.gpu.b32 [%rd32], %r8;
 	// end inline asm
-	bra.uni 	$L__BB19_4;
+	bra.uni 	$L__BB8_4;
                                         // -- End function
 }
 	// .globl	assemble_detector_frame_block // -- Begin function assemble_detector_frame_block
@@ -2727,18 +1214,18 @@ $L__BB19_5:                             // %bb15
 	setp.ge.u64 	%p1, %rd5, %rd12;
 	setp.eq.b64 	%p2, %rd15, 0;
 	or.pred 	%p3, %p1, %p2;
-	@%p3 bra 	$L__BB20_3;
-	bra.uni 	$L__BB20_1;
-$L__BB20_1:                             // %bb4.i
+	@%p3 bra 	$L__BB9_3;
+	bra.uni 	$L__BB9_1;
+$L__BB9_1:                              // %bb4.i
 	ld.param.b64 	%rd8, [assemble_detector_frame_block_param_3];
 	ld.global.nc.b64 	%rd18, [%rd1];
 	add.s64 	%rd6, %rd18, %rd5;
 	setp.lt.u64 	%p4, %rd6, %rd5;
 	setp.ge.u64 	%p5, %rd6, %rd8;
 	or.pred 	%p6, %p4, %p5;
-	@%p6 bra 	$L__BB20_3;
-	bra.uni 	$L__BB20_2;
-$L__BB20_2:                             // %bb9
+	@%p6 bra 	$L__BB9_3;
+	bra.uni 	$L__BB9_2;
+$L__BB9_2:                              // %bb9
 	ld.param.b64 	%rd9, [assemble_detector_frame_block_param_5];
 	shl.b64 	%rd19, %rd6, 2;
 	add.s64 	%rd20, %rd2, %rd19;
@@ -2747,18 +1234,1600 @@ $L__BB20_2:                             // %bb9
 	add.s64 	%rd22, %rd3, %rd21;
 	ld.global.nc.b32 	%r1, [%rd22];
 	setp.gt.u64 	%p7, %rd9, %rd7;
-	@%p7 bra 	$L__BB20_4;
-	bra.uni 	$L__BB20_3;
-$L__BB20_3:                             // %bb11
+	@%p7 bra 	$L__BB9_4;
+	bra.uni 	$L__BB9_3;
+$L__BB9_3:                              // %bb11
 	ret;
-$L__BB20_4:                             // %bb12
+$L__BB9_4:                              // %bb12
 	shl.b64 	%rd24, %rd7, 2;
 	add.s64 	%rd25, %rd4, %rd24;
 	cvta.global.u64 	%rd23, %rd25;
 	// begin inline asm
 	st.relaxed.gpu.b32 [%rd23], %r1;
 	// end inline asm
-	bra.uni 	$L__BB20_3;
+	bra.uni 	$L__BB9_3;
+                                        // -- End function
+}
+	// .globl	normalize_pyramid_pupils // -- Begin function normalize_pyramid_pupils
+.visible .entry normalize_pyramid_pupils(
+	.param .u64 .ptr .align 4 normalize_pyramid_pupils_param_0,
+	.param .u64 normalize_pyramid_pupils_param_1,
+	.param .u64 .ptr .align 4 normalize_pyramid_pupils_param_2,
+	.param .u64 normalize_pyramid_pupils_param_3,
+	.param .u64 .ptr .align 4 normalize_pyramid_pupils_param_4,
+	.param .u64 normalize_pyramid_pupils_param_5,
+	.param .f32 normalize_pyramid_pupils_param_6,
+	.param .u64 .ptr .align 4 normalize_pyramid_pupils_param_7,
+	.param .u64 normalize_pyramid_pupils_param_8,
+	.param .u64 .ptr .align 4 normalize_pyramid_pupils_param_9,
+	.param .u64 normalize_pyramid_pupils_param_10,
+	.param .u64 .ptr .align 4 normalize_pyramid_pupils_param_11,
+	.param .u64 normalize_pyramid_pupils_param_12,
+	.param .u64 .ptr .align 4 normalize_pyramid_pupils_param_13,
+	.param .u64 normalize_pyramid_pupils_param_14
+)
+.reqntid 256, 1, 1                      // @normalize_pyramid_pupils
+{
+	.reg .pred 	%p<23>;
+	.reg .b32 	%r<25>;
+	.reg .b64 	%rd<43>;
+
+// %bb.0:                               // %entry
+	ld.param.b64 	%rd21, [normalize_pyramid_pupils_param_0];
+	ld.param.b64 	%rd22, [normalize_pyramid_pupils_param_4];
+	cvta.to.global.u64 	%rd1, %rd22;
+	cvta.to.global.u64 	%rd2, %rd21;
+	ld.param.b64 	%rd23, [normalize_pyramid_pupils_param_2];
+	cvta.to.global.u64 	%rd40, %rd23;
+	ld.param.b64 	%rd24, [normalize_pyramid_pupils_param_9];
+	cvta.to.global.u64 	%rd3, %rd24;
+	mov.u32 	%r3, %ctaid.x;
+	setp.ne.b32 	%p1, %r3, 0;
+	@%p1 bra 	$L__BB10_36;
+	bra.uni 	$L__BB10_1;
+$L__BB10_1:                             // %bb5
+	ld.param.b64 	%rd17, [normalize_pyramid_pupils_param_8];
+	setp.eq.b64 	%p2, %rd17, 0;
+	@%p2 bra 	$L__BB10_28;
+	bra.uni 	$L__BB10_2;
+$L__BB10_2:                             // %bb4.i
+	ld.param.b64 	%rd16, [normalize_pyramid_pupils_param_7];
+	ld.param.b64 	%rd15, [normalize_pyramid_pupils_param_5];
+	ld.param.b64 	%rd13, [normalize_pyramid_pupils_param_1];
+	mov.u32 	%r4, %tid.x;
+	cvt.u64.u32 	%rd42, %r4;
+	mov.u32 	%r5, %ntid.x;
+	cvt.u64.u32 	%rd4, %r5;
+	// begin inline asm
+	ld.relaxed.gpu.b32 %r6, [%rd16];
+	// end inline asm
+	setp.le.u64 	%p3, %rd15, %rd42;
+	mov.b32 	%r21, 0;
+	@%p3 bra 	$L__BB10_7;
+	bra.uni 	$L__BB10_3;
+$L__BB10_3:                             // %bb12.i.preheader
+	shl.b64 	%rd25, %rd42, 2;
+	add.s64 	%rd38, %rd1, %rd25;
+	shl.b64 	%rd5, %rd4, 2;
+	mov.pred 	%p22, 0;
+	mov.b64 	%rd39, %rd42;
+$L__BB10_4:                             // %bb12.i
+                                        // =>This Inner Loop Header: Depth=1
+	ld.global.nc.b32 	%rd6, [%rd38];
+	setp.le.u64 	%p4, %rd13, %rd6;
+	@%p4 bra 	$L__BB10_29;
+	bra.uni 	$L__BB10_5;
+$L__BB10_5:                             // %bb14.i
+                                        //   in Loop: Header=BB10_4 Depth=1
+	shl.b64 	%rd26, %rd6, 2;
+	add.s64 	%rd27, %rd2, %rd26;
+	ld.global.nc.b32 	%r7, [%rd27];
+	mul.rn.f32 	%r8, %r6, %r7;
+	shl.b32 	%r9, %r8, 1;
+	setp.gt.u32 	%p5, %r9, -16777217;
+	or.pred 	%p22, %p22, %p5;
+	add.s64 	%rd39, %rd39, %rd4;
+	add.s64 	%rd38, %rd38, %rd5;
+	setp.lt.u64 	%p6, %rd39, %rd15;
+	@%p6 bra 	$L__BB10_4;
+	bra.uni 	$L__BB10_6;
+$L__BB10_6:                             // %bb15.i.loopexit
+	selp.b32 	%r21, 1, 0, %p22;
+$L__BB10_7:                             // %bb15.i
+	cvt.u32.u64 	%r1, %rd42;
+	setp.ne.b32 	%p7, %r1, 0;
+	mov.b32 	%r23, 0f00000000;
+	mov.b32 	%r24, %r23;
+	@%p7 bra 	$L__BB10_13;
+	bra.uni 	$L__BB10_8;
+$L__BB10_8:                             // %bb16.i
+	ld.param.b32 	%r2, [normalize_pyramid_pupils_param_6];
+	ld.param.b64 	%rd14, [normalize_pyramid_pupils_param_3];
+	shl.b64 	%rd28, %rd14, 2;
+	add.s64 	%rd7, %rd40, %rd28;
+	mov.b32 	%r22, 0f00000000;
+$L__BB10_9:                             // %bb17.i
+                                        // =>This Inner Loop Header: Depth=1
+	setp.eq.b64 	%p8, %rd40, %rd7;
+	@%p8 bra 	$L__BB10_11;
+	bra.uni 	$L__BB10_27;
+$L__BB10_10:                            // %bb21.i
+                                        //   in Loop: Header=BB10_9 Depth=1
+	selp.b64 	%rd29, 0, 4, %p8;
+	add.s64 	%rd40, %rd40, %rd29;
+	shl.b64 	%rd30, %rd12, 2;
+	add.s64 	%rd31, %rd2, %rd30;
+	ld.global.nc.b32 	%r10, [%rd31];
+	add.rn.f32 	%r22, %r22, %r10;
+	shl.b32 	%r11, %r22, 1;
+	setp.lt.u32 	%p10, %r11, -16777216;
+	@%p10 bra 	$L__BB10_9;
+	bra.uni 	$L__BB10_11;
+$L__BB10_11:                            // %bb24.i
+	mul.rn.f32 	%r23, %r2, %r22;
+	setp.leu.f32 	%p11, %r23, 0f00000000;
+	mov.b32 	%r24, 0f00000000;
+	@%p11 bra 	$L__BB10_13;
+	bra.uni 	$L__BB10_12;
+$L__BB10_12:                            // %bb25.i
+	mov.b32 	%r12, 0f3F800000;
+	div.rn.f32 	%r24, %r12, %r23;
+$L__BB10_13:                            // %bb29.i
+	ld.param.b64 	%rd20, [normalize_pyramid_pupils_param_14];
+	ld.param.b64 	%rd33, [normalize_pyramid_pupils_param_13];
+	// begin inline asm
+	{ .reg .pred p; setp.ne.u32 p, %r21, 0; bar.red.or.pred p, 0, p; selp.u32 %r13, 1, 0, p; }
+	// end inline asm
+	setp.eq.b64 	%p21, %rd20, 0;
+	@%p7 bra 	$L__BB10_21;
+	bra.uni 	$L__BB10_14;
+$L__BB10_14:                            // %bb30.i
+	shl.b32 	%r14, %r23, 1;
+	setp.gt.u32 	%p12, %r14, -16777217;
+	@%p12 bra 	$L__BB10_17;
+	bra.uni 	$L__BB10_15;
+$L__BB10_15:                            // %bb31.i
+	setp.ne.b32 	%p13, %r13, 0;
+	abs.f32 	%r15, %r24;
+	setp.equ.f32 	%p14, %r15, 0f7F800000;
+	or.pred 	%p15, %p14, %p13;
+	@%p15 bra 	$L__BB10_17;
+	bra.uni 	$L__BB10_16;
+$L__BB10_16:                            // %bb35.i
+	@%p21 bra 	$L__BB10_31;
+	bra.uni 	$L__BB10_19;
+$L__BB10_17:                            // %bb37.i
+	@%p21 bra 	$L__BB10_32;
+	bra.uni 	$L__BB10_18;
+$L__BB10_18:                            // %bb39.i
+	mov.b32 	%r17, 1;
+	// begin inline asm
+	st.relaxed.gpu.b32 [%rd33], %r17;
+	// end inline asm
+	bra.uni 	$L__BB10_21;
+$L__BB10_19:                            // %bb44.i
+	ld.param.b64 	%rd19, [normalize_pyramid_pupils_param_12];
+	mov.b32 	%r16, 0;
+	// begin inline asm
+	st.relaxed.gpu.b32 [%rd33], %r16;
+	// end inline asm
+	setp.eq.b64 	%p16, %rd19, 0;
+	@%p16 bra 	$L__BB10_33;
+	bra.uni 	$L__BB10_20;
+$L__BB10_20:                            // %bb50.i
+	ld.param.b64 	%rd32, [normalize_pyramid_pupils_param_11];
+	// begin inline asm
+	st.relaxed.gpu.b32 [%rd32], %r23;
+	// end inline asm
+	// begin inline asm
+	st.relaxed.gpu.b32 [%rd16], %r24;
+	// end inline asm
+$L__BB10_21:                            // %bb62.i
+	bar.sync 	0;
+	@%p21 bra 	$L__BB10_34;
+	bra.uni 	$L__BB10_22;
+$L__BB10_22:                            // %bb65.i
+	// begin inline asm
+	ld.relaxed.gpu.b32 %r18, [%rd33];
+	// end inline asm
+	setp.ne.b32 	%p17, %r18, 0;
+	@%p17 bra 	$L__BB10_36;
+	bra.uni 	$L__BB10_23;
+$L__BB10_23:                            // %bb71.i.preheader
+	ld.param.b64 	%rd18, [normalize_pyramid_pupils_param_10];
+	min.u64 	%rd8, %rd15, %rd18;
+	setp.le.u64 	%p18, %rd8, %rd42;
+	@%p18 bra 	$L__BB10_36;
+	bra.uni 	$L__BB10_24;
+$L__BB10_24:                            // %bb75.i.preheader
+	shl.b64 	%rd41, %rd42, 2;
+	shl.b64 	%rd9, %rd4, 2;
+$L__BB10_25:                            // %bb75.i
+                                        // =>This Inner Loop Header: Depth=1
+	add.s64 	%rd34, %rd3, %rd41;
+	cvta.global.u64 	%rd10, %rd34;
+	add.s64 	%rd35, %rd1, %rd41;
+	ld.global.nc.b32 	%rd11, [%rd35];
+	setp.le.u64 	%p19, %rd13, %rd11;
+	@%p19 bra 	$L__BB10_35;
+	bra.uni 	$L__BB10_26;
+$L__BB10_26:                            // %bb79.i
+                                        //   in Loop: Header=BB10_25 Depth=1
+	shl.b64 	%rd36, %rd11, 2;
+	add.s64 	%rd37, %rd2, %rd36;
+	ld.global.nc.b32 	%r20, [%rd37];
+	mul.rn.f32 	%r19, %r6, %r20;
+	// begin inline asm
+	st.relaxed.gpu.b32 [%rd10], %r19;
+	// end inline asm
+	add.s64 	%rd42, %rd42, %rd4;
+	add.s64 	%rd41, %rd41, %rd9;
+	setp.lt.u64 	%p20, %rd42, %rd8;
+	@%p20 bra 	$L__BB10_25;
+	bra.uni 	$L__BB10_36;
+$L__BB10_27:                            // %bb91.i
+                                        //   in Loop: Header=BB10_9 Depth=1
+	ld.global.nc.b32 	%rd12, [%rd40];
+	setp.gt.u64 	%p9, %rd13, %rd12;
+	@%p9 bra 	$L__BB10_10;
+	bra.uni 	$L__BB10_30;
+$L__BB10_28:                            // %bb98.i
+	trap; exit;
+$L__BB10_29:                            // %bb100.i
+	trap; exit;
+$L__BB10_30:                            // %bb101.i
+	trap; exit;
+$L__BB10_31:                            // %bb102.i
+	trap; exit;
+$L__BB10_32:                            // %bb103.i
+	trap; exit;
+$L__BB10_33:                            // %bb104.i
+	trap; exit;
+$L__BB10_34:                            // %bb106.i
+	trap; exit;
+$L__BB10_35:                            // %bb109.i
+	trap; exit;
+$L__BB10_36:                            // %bb6
+	ret;
+                                        // -- End function
+}
+	// .globl	normalize_device_pyramid_pupils // -- Begin function normalize_device_pyramid_pupils
+.visible .entry normalize_device_pyramid_pupils(
+	.param .u64 normalize_device_pyramid_pupils_param_0,
+	.param .u64 .ptr .align 8 normalize_device_pyramid_pupils_param_1,
+	.param .u64 normalize_device_pyramid_pupils_param_2,
+	.param .u64 .ptr .align 4 normalize_device_pyramid_pupils_param_3,
+	.param .u64 normalize_device_pyramid_pupils_param_4,
+	.param .u64 .ptr .align 4 normalize_device_pyramid_pupils_param_5,
+	.param .u64 normalize_device_pyramid_pupils_param_6,
+	.param .f32 normalize_device_pyramid_pupils_param_7,
+	.param .u64 .ptr .align 4 normalize_device_pyramid_pupils_param_8,
+	.param .u64 normalize_device_pyramid_pupils_param_9,
+	.param .u64 .ptr .align 4 normalize_device_pyramid_pupils_param_10,
+	.param .u64 normalize_device_pyramid_pupils_param_11,
+	.param .u64 .ptr .align 4 normalize_device_pyramid_pupils_param_12,
+	.param .u64 normalize_device_pyramid_pupils_param_13,
+	.param .u64 .ptr .align 4 normalize_device_pyramid_pupils_param_14,
+	.param .u64 normalize_device_pyramid_pupils_param_15
+)
+.reqntid 256, 1, 1                      // @normalize_device_pyramid_pupils
+{
+	.reg .pred 	%p<24>;
+	.reg .b32 	%r<25>;
+	.reg .b64 	%rd<45>;
+
+// %bb.0:                               // %entry
+	ld.param.b64 	%rd23, [normalize_device_pyramid_pupils_param_1];
+	cvta.to.global.u64 	%rd1, %rd23;
+	ld.param.b64 	%rd24, [normalize_device_pyramid_pupils_param_5];
+	cvta.to.global.u64 	%rd2, %rd24;
+	ld.param.b64 	%rd25, [normalize_device_pyramid_pupils_param_3];
+	cvta.to.global.u64 	%rd42, %rd25;
+	ld.param.b64 	%rd26, [normalize_device_pyramid_pupils_param_10];
+	cvta.to.global.u64 	%rd3, %rd26;
+	mov.u32 	%r3, %ctaid.x;
+	setp.ne.b32 	%p1, %r3, 0;
+	@%p1 bra 	$L__BB11_37;
+	bra.uni 	$L__BB11_1;
+$L__BB11_1:                             // %bb5
+	ld.param.b64 	%rd15, [normalize_device_pyramid_pupils_param_2];
+	setp.eq.b64 	%p2, %rd15, 0;
+	@%p2 bra 	$L__BB11_38;
+	bra.uni 	$L__BB11_2;
+$L__BB11_2:                             // %bb7
+	ld.param.b64 	%rd19, [normalize_device_pyramid_pupils_param_9];
+	ld.global.nc.b64 	%rd4, [%rd1];
+	setp.eq.b64 	%p3, %rd19, 0;
+	@%p3 bra 	$L__BB11_29;
+	bra.uni 	$L__BB11_3;
+$L__BB11_3:                             // %bb4.i
+	ld.param.b64 	%rd18, [normalize_device_pyramid_pupils_param_8];
+	ld.param.b64 	%rd17, [normalize_device_pyramid_pupils_param_6];
+	ld.param.b64 	%rd14, [normalize_device_pyramid_pupils_param_0];
+	mov.u32 	%r4, %tid.x;
+	cvt.u64.u32 	%rd44, %r4;
+	mov.u32 	%r5, %ntid.x;
+	cvt.u64.u32 	%rd5, %r5;
+	// begin inline asm
+	ld.relaxed.gpu.b32 %r6, [%rd18];
+	// end inline asm
+	setp.le.u64 	%p4, %rd17, %rd44;
+	mov.b32 	%r21, 0;
+	@%p4 bra 	$L__BB11_8;
+	bra.uni 	$L__BB11_4;
+$L__BB11_4:                             // %bb12.i.preheader
+	shl.b64 	%rd27, %rd44, 2;
+	add.s64 	%rd40, %rd2, %rd27;
+	shl.b64 	%rd6, %rd5, 2;
+	mov.pred 	%p23, 0;
+	mov.b64 	%rd41, %rd44;
+$L__BB11_5:                             // %bb12.i
+                                        // =>This Inner Loop Header: Depth=1
+	ld.global.nc.b32 	%rd7, [%rd40];
+	setp.le.u64 	%p5, %rd14, %rd7;
+	@%p5 bra 	$L__BB11_30;
+	bra.uni 	$L__BB11_6;
+$L__BB11_6:                             // %bb14.i
+                                        //   in Loop: Header=BB11_5 Depth=1
+	shl.b64 	%rd28, %rd7, 2;
+	add.s64 	%rd29, %rd4, %rd28;
+	ld.b32 	%r7, [%rd29];
+	mul.rn.f32 	%r8, %r6, %r7;
+	shl.b32 	%r9, %r8, 1;
+	setp.gt.u32 	%p6, %r9, -16777217;
+	or.pred 	%p23, %p23, %p6;
+	add.s64 	%rd41, %rd41, %rd5;
+	add.s64 	%rd40, %rd40, %rd6;
+	setp.lt.u64 	%p7, %rd41, %rd17;
+	@%p7 bra 	$L__BB11_5;
+	bra.uni 	$L__BB11_7;
+$L__BB11_7:                             // %bb15.i.loopexit
+	selp.b32 	%r21, 1, 0, %p23;
+$L__BB11_8:                             // %bb15.i
+	cvt.u32.u64 	%r1, %rd44;
+	setp.ne.b32 	%p8, %r1, 0;
+	mov.b32 	%r23, 0f00000000;
+	mov.b32 	%r24, %r23;
+	@%p8 bra 	$L__BB11_14;
+	bra.uni 	$L__BB11_9;
+$L__BB11_9:                             // %bb16.i
+	ld.param.b32 	%r2, [normalize_device_pyramid_pupils_param_7];
+	ld.param.b64 	%rd16, [normalize_device_pyramid_pupils_param_4];
+	shl.b64 	%rd30, %rd16, 2;
+	add.s64 	%rd8, %rd42, %rd30;
+	mov.b32 	%r22, 0f00000000;
+$L__BB11_10:                            // %bb17.i
+                                        // =>This Inner Loop Header: Depth=1
+	setp.eq.b64 	%p9, %rd42, %rd8;
+	@%p9 bra 	$L__BB11_12;
+	bra.uni 	$L__BB11_28;
+$L__BB11_11:                            // %bb21.i
+                                        //   in Loop: Header=BB11_10 Depth=1
+	selp.b64 	%rd31, 0, 4, %p9;
+	add.s64 	%rd42, %rd42, %rd31;
+	shl.b64 	%rd32, %rd13, 2;
+	add.s64 	%rd33, %rd4, %rd32;
+	ld.b32 	%r10, [%rd33];
+	add.rn.f32 	%r22, %r22, %r10;
+	shl.b32 	%r11, %r22, 1;
+	setp.lt.u32 	%p11, %r11, -16777216;
+	@%p11 bra 	$L__BB11_10;
+	bra.uni 	$L__BB11_12;
+$L__BB11_12:                            // %bb24.i
+	mul.rn.f32 	%r23, %r2, %r22;
+	setp.leu.f32 	%p12, %r23, 0f00000000;
+	mov.b32 	%r24, 0f00000000;
+	@%p12 bra 	$L__BB11_14;
+	bra.uni 	$L__BB11_13;
+$L__BB11_13:                            // %bb25.i
+	mov.b32 	%r12, 0f3F800000;
+	div.rn.f32 	%r24, %r12, %r23;
+$L__BB11_14:                            // %bb29.i
+	ld.param.b64 	%rd22, [normalize_device_pyramid_pupils_param_15];
+	ld.param.b64 	%rd35, [normalize_device_pyramid_pupils_param_14];
+	// begin inline asm
+	{ .reg .pred p; setp.ne.u32 p, %r21, 0; bar.red.or.pred p, 0, p; selp.u32 %r13, 1, 0, p; }
+	// end inline asm
+	setp.eq.b64 	%p22, %rd22, 0;
+	@%p8 bra 	$L__BB11_22;
+	bra.uni 	$L__BB11_15;
+$L__BB11_15:                            // %bb30.i
+	shl.b32 	%r14, %r23, 1;
+	setp.gt.u32 	%p13, %r14, -16777217;
+	@%p13 bra 	$L__BB11_18;
+	bra.uni 	$L__BB11_16;
+$L__BB11_16:                            // %bb31.i
+	setp.ne.b32 	%p14, %r13, 0;
+	abs.f32 	%r15, %r24;
+	setp.equ.f32 	%p15, %r15, 0f7F800000;
+	or.pred 	%p16, %p15, %p14;
+	@%p16 bra 	$L__BB11_18;
+	bra.uni 	$L__BB11_17;
+$L__BB11_17:                            // %bb35.i
+	@%p22 bra 	$L__BB11_32;
+	bra.uni 	$L__BB11_20;
+$L__BB11_18:                            // %bb37.i
+	@%p22 bra 	$L__BB11_33;
+	bra.uni 	$L__BB11_19;
+$L__BB11_19:                            // %bb39.i
+	mov.b32 	%r17, 1;
+	// begin inline asm
+	st.relaxed.gpu.b32 [%rd35], %r17;
+	// end inline asm
+	bra.uni 	$L__BB11_22;
+$L__BB11_20:                            // %bb44.i
+	ld.param.b64 	%rd21, [normalize_device_pyramid_pupils_param_13];
+	mov.b32 	%r16, 0;
+	// begin inline asm
+	st.relaxed.gpu.b32 [%rd35], %r16;
+	// end inline asm
+	setp.eq.b64 	%p17, %rd21, 0;
+	@%p17 bra 	$L__BB11_34;
+	bra.uni 	$L__BB11_21;
+$L__BB11_21:                            // %bb50.i
+	ld.param.b64 	%rd34, [normalize_device_pyramid_pupils_param_12];
+	// begin inline asm
+	st.relaxed.gpu.b32 [%rd34], %r23;
+	// end inline asm
+	// begin inline asm
+	st.relaxed.gpu.b32 [%rd18], %r24;
+	// end inline asm
+$L__BB11_22:                            // %bb62.i
+	bar.sync 	0;
+	@%p22 bra 	$L__BB11_35;
+	bra.uni 	$L__BB11_23;
+$L__BB11_23:                            // %bb65.i
+	// begin inline asm
+	ld.relaxed.gpu.b32 %r18, [%rd35];
+	// end inline asm
+	setp.ne.b32 	%p18, %r18, 0;
+	@%p18 bra 	$L__BB11_37;
+	bra.uni 	$L__BB11_24;
+$L__BB11_24:                            // %bb71.i.preheader
+	ld.param.b64 	%rd20, [normalize_device_pyramid_pupils_param_11];
+	min.u64 	%rd9, %rd17, %rd20;
+	setp.le.u64 	%p19, %rd9, %rd44;
+	@%p19 bra 	$L__BB11_37;
+	bra.uni 	$L__BB11_25;
+$L__BB11_25:                            // %bb75.i.preheader
+	shl.b64 	%rd43, %rd44, 2;
+	shl.b64 	%rd10, %rd5, 2;
+$L__BB11_26:                            // %bb75.i
+                                        // =>This Inner Loop Header: Depth=1
+	add.s64 	%rd36, %rd3, %rd43;
+	cvta.global.u64 	%rd11, %rd36;
+	add.s64 	%rd37, %rd2, %rd43;
+	ld.global.nc.b32 	%rd12, [%rd37];
+	setp.le.u64 	%p20, %rd14, %rd12;
+	@%p20 bra 	$L__BB11_36;
+	bra.uni 	$L__BB11_27;
+$L__BB11_27:                            // %bb79.i
+                                        //   in Loop: Header=BB11_26 Depth=1
+	shl.b64 	%rd38, %rd12, 2;
+	add.s64 	%rd39, %rd4, %rd38;
+	ld.b32 	%r20, [%rd39];
+	mul.rn.f32 	%r19, %r6, %r20;
+	// begin inline asm
+	st.relaxed.gpu.b32 [%rd11], %r19;
+	// end inline asm
+	add.s64 	%rd44, %rd44, %rd5;
+	add.s64 	%rd43, %rd43, %rd10;
+	setp.lt.u64 	%p21, %rd44, %rd9;
+	@%p21 bra 	$L__BB11_26;
+	bra.uni 	$L__BB11_37;
+$L__BB11_28:                            // %bb91.i
+                                        //   in Loop: Header=BB11_10 Depth=1
+	ld.global.nc.b32 	%rd13, [%rd42];
+	setp.gt.u64 	%p10, %rd14, %rd13;
+	@%p10 bra 	$L__BB11_11;
+	bra.uni 	$L__BB11_31;
+$L__BB11_29:                            // %bb98.i
+	trap; exit;
+$L__BB11_30:                            // %bb100.i
+	trap; exit;
+$L__BB11_31:                            // %bb101.i
+	trap; exit;
+$L__BB11_32:                            // %bb102.i
+	trap; exit;
+$L__BB11_33:                            // %bb103.i
+	trap; exit;
+$L__BB11_34:                            // %bb104.i
+	trap; exit;
+$L__BB11_35:                            // %bb106.i
+	trap; exit;
+$L__BB11_36:                            // %bb109.i
+	trap; exit;
+$L__BB11_37:                            // %bb9
+	ret;
+$L__BB11_38:                            // %bb10
+	trap; exit;
+                                        // -- End function
+}
+	// .globl	publish_pyramid_outputs // -- Begin function publish_pyramid_outputs
+.visible .entry publish_pyramid_outputs(
+	.param .u64 .ptr .align 8 publish_pyramid_outputs_param_0,
+	.param .u64 publish_pyramid_outputs_param_1,
+	.param .u64 .ptr .align 4 publish_pyramid_outputs_param_2,
+	.param .u64 publish_pyramid_outputs_param_3,
+	.param .u64 .ptr .align 4 publish_pyramid_outputs_param_4,
+	.param .u64 publish_pyramid_outputs_param_5,
+	.param .u64 .ptr .align 4 publish_pyramid_outputs_param_6,
+	.param .u64 publish_pyramid_outputs_param_7,
+	.param .u64 .ptr .align 4 publish_pyramid_outputs_param_8,
+	.param .u64 publish_pyramid_outputs_param_9
+)
+.reqntid 256, 1, 1                      // @publish_pyramid_outputs
+{
+	.reg .pred 	%p<24>;
+	.reg .b32 	%r<13>;
+	.reg .b64 	%rd<33>;
+
+// %bb.0:                               // %entry
+	ld.param.b64 	%rd14, [publish_pyramid_outputs_param_6];
+	ld.param.b64 	%rd12, [publish_pyramid_outputs_param_4];
+	ld.param.b64 	%rd10, [publish_pyramid_outputs_param_2];
+	ld.param.b64 	%rd17, [publish_pyramid_outputs_param_0];
+	cvta.to.global.u64 	%rd1, %rd14;
+	cvta.to.global.u64 	%rd2, %rd17;
+	cvta.to.global.u64 	%rd3, %rd10;
+	cvta.to.global.u64 	%rd4, %rd12;
+	mov.u32 	%r1, %ctaid.x;
+	setp.ne.b32 	%p1, %r1, 0;
+	@%p1 bra 	$L__BB12_13;
+	bra.uni 	$L__BB12_1;
+$L__BB12_1:                             // %bb5
+	ld.param.b64 	%rd16, [publish_pyramid_outputs_param_9];
+	setp.eq.b64 	%p2, %rd16, 0;
+	@%p2 bra 	$L__BB12_23;
+	bra.uni 	$L__BB12_2;
+$L__BB12_2:                             // %bb7
+	ld.param.b64 	%rd19, [publish_pyramid_outputs_param_8];
+	// begin inline asm
+	ld.relaxed.gpu.b32 %r2, [%rd19];
+	// end inline asm
+	setp.ne.b32 	%p3, %r2, 0;
+	@%p3 bra 	$L__BB12_13;
+	bra.uni 	$L__BB12_3;
+$L__BB12_3:                             // %bb13
+	ld.param.b64 	%rd15, [publish_pyramid_outputs_param_7];
+	mov.u32 	%r3, %tid.x;
+	cvt.u64.u32 	%rd5, %r3;
+	setp.le.u64 	%p4, %rd15, %rd5;
+	mov.b32 	%r12, 0;
+	@%p4 bra 	$L__BB12_7;
+	bra.uni 	$L__BB12_4;
+$L__BB12_4:                             // %bb19.preheader
+	shl.b64 	%rd18, %rd5, 2;
+	add.s64 	%rd23, %rd1, %rd18;
+	mov.pred 	%p23, 0;
+	mov.b64 	%rd24, %rd5;
+$L__BB12_5:                             // %bb19
+                                        // =>This Inner Loop Header: Depth=1
+	ld.global.nc.b32 	%r4, [%rd23];
+	shl.b32 	%r5, %r4, 1;
+	setp.gt.u32 	%p5, %r5, -16777217;
+	or.pred 	%p23, %p23, %p5;
+	add.s64 	%rd24, %rd24, 256;
+	add.s64 	%rd23, %rd23, 1024;
+	setp.lt.u64 	%p6, %rd24, %rd15;
+	@%p6 bra 	$L__BB12_5;
+	bra.uni 	$L__BB12_6;
+$L__BB12_6:                             // %bb20.loopexit
+	selp.b32 	%r12, 1, 0, %p23;
+$L__BB12_7:                             // %bb20
+	// begin inline asm
+	{ .reg .pred p; setp.ne.u32 p, %r12, 0; bar.red.or.pred p, 0, p; selp.u32 %r6, 1, 0, p; }
+	// end inline asm
+	setp.eq.b32 	%p7, %r6, 0;
+	@%p7 bra 	$L__BB12_10;
+	bra.uni 	$L__BB12_8;
+$L__BB12_8:                             // %bb21
+	cvt.u32.u64 	%r7, %rd5;
+	setp.ne.b32 	%p8, %r7, 0;
+	@%p8 bra 	$L__BB12_13;
+	bra.uni 	$L__BB12_9;
+$L__BB12_9:                             // %bb24
+	mov.b32 	%r8, 2;
+	// begin inline asm
+	st.relaxed.gpu.b32 [%rd19], %r8;
+	// end inline asm
+	bra.uni 	$L__BB12_13;
+$L__BB12_10:                            // %bb30
+	ld.param.b64 	%rd9, [publish_pyramid_outputs_param_1];
+	setp.lt.u64 	%p9, %rd9, 2;
+	@%p9 bra 	$L__BB12_24;
+	bra.uni 	$L__BB12_11;
+$L__BB12_11:                            // %bb32
+	ld.param.b64 	%rd11, [publish_pyramid_outputs_param_3];
+	ld.global.nc.b64 	%rd6, [%rd2+8];
+	setp.eq.b64 	%p10, %rd10, %rd6;
+	setp.le.u64 	%p11, %rd11, %rd5;
+	or.pred 	%p12, %p10, %p11;
+	@%p12 bra 	$L__BB12_14;
+	bra.uni 	$L__BB12_12;
+$L__BB12_12:                            // %bb43.preheader
+	shl.b64 	%rd20, %rd5, 2;
+	add.s64 	%rd26, %rd3, %rd20;
+	add.s64 	%rd25, %rd6, %rd20;
+	mov.b64 	%rd27, %rd5;
+	bra.uni 	$L__BB12_17;
+$L__BB12_13:                            // %bb35
+	ret;
+$L__BB12_14:                            // %bb38
+	setp.eq.b64 	%p14, %rd9, 2;
+	@%p14 bra 	$L__BB12_25;
+	bra.uni 	$L__BB12_15;
+$L__BB12_15:                            // %bb39
+	ld.param.b64 	%rd13, [publish_pyramid_outputs_param_5];
+	ld.global.nc.b64 	%rd7, [%rd2+16];
+	setp.eq.b64 	%p15, %rd12, %rd7;
+	setp.le.u64 	%p16, %rd13, %rd5;
+	or.pred 	%p17, %p15, %p16;
+	@%p17 bra 	$L__BB12_18;
+	bra.uni 	$L__BB12_16;
+$L__BB12_16:                            // %bb52.preheader
+	shl.b64 	%rd21, %rd5, 2;
+	add.s64 	%rd29, %rd4, %rd21;
+	add.s64 	%rd28, %rd7, %rd21;
+	mov.b64 	%rd30, %rd5;
+	bra.uni 	$L__BB12_21;
+$L__BB12_17:                            // %bb43
+                                        // =>This Inner Loop Header: Depth=1
+	ld.global.nc.b32 	%r9, [%rd26];
+	st.b32 	[%rd25], %r9;
+	add.s64 	%rd27, %rd27, 256;
+	add.s64 	%rd26, %rd26, 1024;
+	add.s64 	%rd25, %rd25, 1024;
+	setp.lt.u64 	%p13, %rd27, %rd11;
+	@%p13 bra 	$L__BB12_17;
+	bra.uni 	$L__BB12_14;
+$L__BB12_18:                            // %bb47
+	setp.lt.u64 	%p19, %rd9, 4;
+	@%p19 bra 	$L__BB12_26;
+	bra.uni 	$L__BB12_19;
+$L__BB12_19:                            // %bb48
+	ld.global.nc.b64 	%rd8, [%rd2+24];
+	setp.eq.b64 	%p20, %rd14, %rd8;
+	or.pred 	%p21, %p20, %p4;
+	@%p21 bra 	$L__BB12_13;
+	bra.uni 	$L__BB12_20;
+$L__BB12_20:                            // %bb60.preheader
+	shl.b64 	%rd22, %rd5, 2;
+	add.s64 	%rd32, %rd1, %rd22;
+	add.s64 	%rd31, %rd8, %rd22;
+	bra.uni 	$L__BB12_22;
+$L__BB12_21:                            // %bb52
+                                        // =>This Inner Loop Header: Depth=1
+	ld.global.nc.b32 	%r10, [%rd29];
+	st.b32 	[%rd28], %r10;
+	add.s64 	%rd30, %rd30, 256;
+	add.s64 	%rd29, %rd29, 1024;
+	add.s64 	%rd28, %rd28, 1024;
+	setp.lt.u64 	%p18, %rd30, %rd13;
+	@%p18 bra 	$L__BB12_21;
+	bra.uni 	$L__BB12_18;
+$L__BB12_22:                            // %bb60
+                                        // =>This Inner Loop Header: Depth=1
+	ld.global.nc.b32 	%r11, [%rd32];
+	st.b32 	[%rd31], %r11;
+	add.s64 	%rd5, %rd5, 256;
+	add.s64 	%rd32, %rd32, 1024;
+	add.s64 	%rd31, %rd31, 1024;
+	setp.lt.u64 	%p22, %rd5, %rd15;
+	@%p22 bra 	$L__BB12_22;
+	bra.uni 	$L__BB12_13;
+$L__BB12_23:                            // %bb64
+	trap; exit;
+$L__BB12_24:                            // %bb67
+	trap; exit;
+$L__BB12_25:                            // %bb68
+	trap; exit;
+$L__BB12_26:                            // %bb70
+	trap; exit;
+                                        // -- End function
+}
+	// .globl	pyramid_pupil_flux      // -- Begin function pyramid_pupil_flux
+.visible .entry pyramid_pupil_flux(
+	.param .u64 .ptr .align 2 pyramid_pupil_flux_param_0,
+	.param .u64 pyramid_pupil_flux_param_1,
+	.param .u64 .ptr .align 8 pyramid_pupil_flux_param_2,
+	.param .u64 pyramid_pupil_flux_param_3,
+	.param .u64 pyramid_pupil_flux_param_4,
+	.param .u64 pyramid_pupil_flux_param_5,
+	.param .u64 pyramid_pupil_flux_param_6,
+	.param .u64 pyramid_pupil_flux_param_7,
+	.param .u64 pyramid_pupil_flux_param_8,
+	.param .u64 pyramid_pupil_flux_param_9,
+	.param .u64 pyramid_pupil_flux_param_10
+)
+.reqntid 256, 1, 1                      // @pyramid_pupil_flux
+{
+	.reg .pred 	%p<23>;
+	.reg .b16 	%rs<2>;
+	.reg .b32 	%r<46>;
+	.reg .b64 	%rd<54>;
+
+// %bb.0:                               // %entry
+	ld.param.b64 	%rd12, [pyramid_pupil_flux_param_10];
+	ld.param.b64 	%rd13, [pyramid_pupil_flux_param_0];
+	cvta.to.global.u64 	%rd1, %rd13;
+	ld.param.b64 	%rd14, [pyramid_pupil_flux_param_2];
+	cvta.to.global.u64 	%rd2, %rd14;
+	mov.u32 	%r7, %ctaid.y;
+	setp.eq.b32 	%p1, %r7, 0;
+	@%p1 bra 	$L__BB13_4;
+	bra.uni 	$L__BB13_1;
+$L__BB13_1:                             // %entry
+	ld.param.b64 	%rd49, [pyramid_pupil_flux_param_5];
+	cvt.u16.u32 	%rs1, %r7;
+	setp.eq.b16 	%p2, %rs1, 1;
+	@%p2 bra 	$L__BB13_5;
+// %bb.2:                               // %entry
+	ld.param.b64 	%rd49, [pyramid_pupil_flux_param_7];
+	setp.ne.b16 	%p3, %rs1, 2;
+	@%p3 bra 	$L__BB13_5;
+	bra.uni 	$L__BB13_3;
+$L__BB13_3:                             // %bb7
+	ld.param.b64 	%rd49, [pyramid_pupil_flux_param_6];
+	bra.uni 	$L__BB13_5;
+$L__BB13_4:                             // %bb9
+	ld.param.b64 	%rd49, [pyramid_pupil_flux_param_4];
+$L__BB13_5:                             // %bb10
+	mov.u32 	%r8, %ctaid.x;
+	mul.wide.u32 	%rd15, %r8, 256;
+	mov.u32 	%r9, %tid.x;
+	cvt.u64.u32 	%rd16, %r9;
+	or.b64 	%rd50, %rd15, %rd16;
+	setp.ge.u64 	%p4, %rd50, %rd12;
+	mov.b64 	%rd52, 0;
+	@%p4 bra 	$L__BB13_13;
+	bra.uni 	$L__BB13_6;
+$L__BB13_6:                             // %bb12.lr.ph
+	ld.param.b64 	%rd11, [pyramid_pupil_flux_param_9];
+	setp.eq.b64 	%p5, %rd11, 0;
+	@%p5 bra 	$L__BB13_32;
+	bra.uni 	$L__BB13_7;
+$L__BB13_7:                             // %bb12.preheader
+	ld.param.b64 	%rd10, [pyramid_pupil_flux_param_8];
+	ld.param.b64 	%rd8, [pyramid_pupil_flux_param_1];
+	mov.u32 	%r10, %nctaid.x;
+	mul.wide.u32 	%rd4, %r10, 256;
+	mov.b64 	%rd52, 0;
+	cvt.u32.u64 	%r11, %rd11;
+$L__BB13_8:                             // %bb12
+                                        // =>This Inner Loop Header: Depth=1
+	or.b64 	%rd17, %rd50, %rd11;
+	and.b64 	%rd18, %rd17, -4294967296;
+	setp.ne.b64 	%p6, %rd18, 0;
+	@%p6 bra 	$L__BB13_10;
+	bra.uni 	$L__BB13_9;
+$L__BB13_9:                             //   in Loop: Header=BB13_8 Depth=1
+	cvt.u32.u64 	%r12, %rd50;
+	div.u32 	%r13, %r12, %r11;
+	cvt.u64.u32 	%rd51, %r13;
+	bra.uni 	$L__BB13_11;
+$L__BB13_10:                            //   in Loop: Header=BB13_8 Depth=1
+	div.u64 	%rd51, %rd50, %rd11;
+$L__BB13_11:                            // %bb12.split
+                                        //   in Loop: Header=BB13_8 Depth=1
+	mad.lo.s64 	%rd19, %rd51, %rd10, %rd49;
+	mul.lo.s64 	%rd20, %rd51, %rd11;
+	sub.s64 	%rd21, %rd50, %rd20;
+	add.s64 	%rd5, %rd19, %rd21;
+	setp.ge.u64 	%p7, %rd5, %rd8;
+	@%p7 bra 	$L__BB13_33;
+	bra.uni 	$L__BB13_12;
+$L__BB13_12:                            // %bb18
+                                        //   in Loop: Header=BB13_8 Depth=1
+	shl.b64 	%rd22, %rd5, 1;
+	add.s64 	%rd23, %rd1, %rd22;
+	ld.global.nc.b16 	%rd24, [%rd23];
+	add.s64 	%rd52, %rd52, %rd24;
+	add.s64 	%rd50, %rd50, %rd4;
+	setp.lt.u64 	%p8, %rd50, %rd12;
+	@%p8 bra 	$L__BB13_8;
+	bra.uni 	$L__BB13_13;
+$L__BB13_13:                            // %bb19
+	mov.u32 	%r14, %ntid.x;
+	mov.u32 	%r15, %ntid.y;
+	mul.lo.s32 	%r16, %r14, %r15;
+	mov.u32 	%r17, %ntid.z;
+	mul.lo.s32 	%r1, %r16, %r17;
+	setp.gt.u32 	%p9, %r1, 256;
+	@%p9 bra 	$L__BB13_16;
+	bra.uni 	$L__BB13_14;
+$L__BB13_14:                            // %bb1.i
+	mov.u32 	%r3, %laneid;
+	mov.u32 	%r19, %tid.y;
+	mov.u32 	%r20, %tid.z;
+	mad.lo.s32 	%r21, %r15, %r20, %r19;
+	mad.lo.s32 	%r22, %r21, %r14, %r9;
+	shr.u32 	%r4, %r22, 5;
+	and.b32 	%r23, %r22, 1073741792;
+	sub.s32 	%r5, %r1, %r23;
+	setp.lt.u32 	%p10, %r5, 32;
+	@%p10 bra 	$L__BB13_18;
+	bra.uni 	$L__BB13_15;
+$L__BB13_15:                            // %bb4.i.preheader
+	mov.b32 	%r28, 16;
+	mov.b32 	%r29, -1;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd52; shfl.sync.bfly.b32 lo, lo, %r28, 31, %r29; shfl.sync.bfly.b32 hi, hi, %r28, 31, %r29; mov.b64 %rd27, {lo, hi}; }
+	// end inline asm
+	add.s64 	%rd29, %rd27, %rd52;
+	mov.b32 	%r30, 8;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd29; shfl.sync.bfly.b32 lo, lo, %r30, 31, %r29; shfl.sync.bfly.b32 hi, hi, %r30, 31, %r29; mov.b64 %rd28, {lo, hi}; }
+	// end inline asm
+	add.s64 	%rd31, %rd28, %rd29;
+	mov.b32 	%r31, 4;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd31; shfl.sync.bfly.b32 lo, lo, %r31, 31, %r29; shfl.sync.bfly.b32 hi, hi, %r31, 31, %r29; mov.b64 %rd30, {lo, hi}; }
+	// end inline asm
+	add.s64 	%rd33, %rd30, %rd31;
+	mov.b32 	%r32, 2;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd33; shfl.sync.bfly.b32 lo, lo, %r32, 31, %r29; shfl.sync.bfly.b32 hi, hi, %r32, 31, %r29; mov.b64 %rd32, {lo, hi}; }
+	// end inline asm
+	add.s64 	%rd35, %rd32, %rd33;
+	mov.b32 	%r33, 1;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd35; shfl.sync.bfly.b32 lo, lo, %r33, 31, %r29; shfl.sync.bfly.b32 hi, hi, %r33, 31, %r29; mov.b64 %rd34, {lo, hi}; }
+	// end inline asm
+	setp.eq.b32 	%p15, %r3, 0;
+	@%p15 bra 	$L__BB13_17;
+	bra.uni 	$L__BB13_23;
+$L__BB13_16:                            // %bb2.i
+	// begin inline asm
+	trap;
+	// end inline asm
+	// begin inline asm
+	exit;
+	// end inline asm
+$L__BB13_17:                            // %bb10.i
+	add.s64 	%rd52, %rd34, %rd35;
+	bra.uni 	$L__BB13_22;
+$L__BB13_18:                            // %bb12.i
+	setp.lt.u32 	%p11, %r5, 2;
+	@%p11 bra 	$L__BB13_21;
+	bra.uni 	$L__BB13_19;
+$L__BB13_19:                            // %bb2.i23.preheader
+	mov.b32 	%r24, -1;
+	shl.b32 	%r25, %r24, %r5;
+	not.b32 	%r26, %r25;
+	mov.b32 	%r45, 1;
+$L__BB13_20:                            // %bb2.i23
+                                        // =>This Inner Loop Header: Depth=1
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd52; shfl.sync.up.b32 lo, lo, %r45, 0, %r26; shfl.sync.up.b32 hi, hi, %r45, 0, %r26; mov.b64 %rd25, {lo, hi}; }
+	// end inline asm
+	setp.lt.u32 	%p12, %r3, %r45;
+	selp.b64 	%rd26, 0, %rd25, %p12;
+	add.s64 	%rd52, %rd26, %rd52;
+	shl.b32 	%r45, %r45, 1;
+	setp.lt.u32 	%p13, %r45, %r5;
+	@%p13 bra 	$L__BB13_20;
+	bra.uni 	$L__BB13_21;
+$L__BB13_21:                            // %_RINvNtCs76rZV4TP9BT_11cuda_device18cooperative_groups27scan_contiguous_warp_prefixyNtNtB2_3ops3SumECs1YakUeILQCg_19filtergraph_kernels.exit
+	add.s32 	%r27, %r3, 1;
+	setp.ne.b32 	%p14, %r27, %r5;
+	@%p14 bra 	$L__BB13_23;
+	bra.uni 	$L__BB13_22;
+$L__BB13_22:                            // %bb17.i.sink.split
+	shl.b32 	%r34, %r4, 3;
+	mov.b32 	%r35, __shared_mem_16f36997330f949e_e6f682dec5c88954;
+	add.s32 	%r36, %r35, %r34;
+	st.shared.b64 	[%r36], %rd52;
+$L__BB13_23:                            // %bb17.i
+	bar.sync 	0;
+	setp.lt.u32 	%p16, %r1, 33;
+	setp.ne.b32 	%p17, %r4, 0;
+	or.pred 	%p18, %p16, %p17;
+	@%p18 bra 	$L__BB13_28;
+	bra.uni 	$L__BB13_24;
+$L__BB13_24:                            // %bb19.i
+	add.s32 	%r18, %r1, 31;
+	shr.u32 	%r2, %r18, 5;
+	setp.ge.u32 	%p19, %r3, %r2;
+	mov.b64 	%rd53, 0;
+	@%p19 bra 	$L__BB13_26;
+	bra.uni 	$L__BB13_25;
+$L__BB13_25:                            // %bb20.i
+	shl.b32 	%r37, %r3, 3;
+	mov.b32 	%r38, __shared_mem_16f36997330f949e_e6f682dec5c88954;
+	add.s32 	%r6, %r38, %r37;
+	ld.shared.b64 	%rd53, [%r6];
+$L__BB13_26:                            // %bb22.i
+	mov.b32 	%r39, 16;
+	mov.b32 	%r40, -1;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd53; shfl.sync.bfly.b32 lo, lo, %r39, 31, %r40; shfl.sync.bfly.b32 hi, hi, %r39, 31, %r40; mov.b64 %rd36, {lo, hi}; }
+	// end inline asm
+	add.s64 	%rd38, %rd36, %rd53;
+	mov.b32 	%r41, 8;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd38; shfl.sync.bfly.b32 lo, lo, %r41, 31, %r40; shfl.sync.bfly.b32 hi, hi, %r41, 31, %r40; mov.b64 %rd37, {lo, hi}; }
+	// end inline asm
+	add.s64 	%rd40, %rd37, %rd38;
+	mov.b32 	%r42, 4;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd40; shfl.sync.bfly.b32 lo, lo, %r42, 31, %r40; shfl.sync.bfly.b32 hi, hi, %r42, 31, %r40; mov.b64 %rd39, {lo, hi}; }
+	// end inline asm
+	add.s64 	%rd42, %rd39, %rd40;
+	mov.b32 	%r43, 2;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd42; shfl.sync.bfly.b32 lo, lo, %r43, 31, %r40; shfl.sync.bfly.b32 hi, hi, %r43, 31, %r40; mov.b64 %rd41, {lo, hi}; }
+	// end inline asm
+	add.s64 	%rd44, %rd41, %rd42;
+	mov.b32 	%r44, 1;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd44; shfl.sync.bfly.b32 lo, lo, %r44, 31, %r40; shfl.sync.bfly.b32 hi, hi, %r44, 31, %r40; mov.b64 %rd43, {lo, hi}; }
+	// end inline asm
+	setp.ne.b32 	%p20, %r3, 0;
+	@%p20 bra 	$L__BB13_28;
+	bra.uni 	$L__BB13_27;
+$L__BB13_27:                            // %bb24.i
+	add.s64 	%rd6, %rd43, %rd44;
+	st.shared.b64 	[__shared_mem_16f36997330f949e_e6f682dec5c88954], %rd6;
+$L__BB13_28:                            // %_RINvNtCs76rZV4TP9BT_11cuda_device18cooperative_groups12block_reduceyNtNtB2_3ops3SumKj8_ECs1YakUeILQCg_19filtergraph_kernels.exit
+	bar.sync 	0;
+	setp.ne.b32 	%p21, %r9, 0;
+	@%p21 bra 	$L__BB13_31;
+	bra.uni 	$L__BB13_29;
+$L__BB13_29:                            // %bb22
+	ld.param.b64 	%rd9, [pyramid_pupil_flux_param_3];
+	cvt.u64.u32 	%rd3, %r7;
+	setp.le.u64 	%p22, %rd9, %rd3;
+	@%p22 bra 	$L__BB13_34;
+	bra.uni 	$L__BB13_30;
+$L__BB13_30:                            // %bb24
+	ld.shared.b64 	%rd7, [__shared_mem_16f36997330f949e_e6f682dec5c88954];
+	shl.b64 	%rd45, %rd3, 3;
+	add.s64 	%rd46, %rd2, %rd45;
+	cvt.rn.f64.u64 	%rd47, %rd7;
+	atom.relaxed.gpu.global.add.f64 	%rd48, [%rd46], %rd47;
+$L__BB13_31:                            // %bb30
+	ret;
+$L__BB13_32:                            // %bb36
+	trap; exit;
+$L__BB13_33:                            // %bb38
+	trap; exit;
+$L__BB13_34:                            // %bb39
+	trap; exit;
+                                        // -- End function
+}
+	// .globl	extract_detector_regions // -- Begin function extract_detector_regions
+.visible .entry extract_detector_regions(
+	.param .u64 .ptr .align 4 extract_detector_regions_param_0,
+	.param .u64 extract_detector_regions_param_1,
+	.param .u64 .ptr .align 8 extract_detector_regions_param_2,
+	.param .u64 extract_detector_regions_param_3,
+	.param .u64 .ptr .align 1 extract_detector_regions_param_4,
+	.param .u64 extract_detector_regions_param_5,
+	.param .u64 extract_detector_regions_param_6,
+	.param .u64 extract_detector_regions_param_7,
+	.param .u64 extract_detector_regions_param_8
+)
+.reqntid 256, 1, 1                      // @extract_detector_regions
+{
+	.reg .pred 	%p<11>;
+	.reg .b32 	%r<11>;
+	.reg .b64 	%rd<37>;
+
+// %bb.0:                               // %entry
+	ld.param.b64 	%rd12, [extract_detector_regions_param_0];
+	ld.param.b64 	%rd13, [extract_detector_regions_param_4];
+	cvta.to.global.u64 	%rd14, %rd13;
+	ld.param.b64 	%rd15, [extract_detector_regions_param_2];
+	cvta.to.global.u64 	%rd1, %rd15;
+	cvta.to.global.u64 	%rd2, %rd12;
+	mov.u32 	%r1, %ctaid.x;
+	ld.param.b64 	%rd16, [extract_detector_regions_param_5];
+	mov.u32 	%r2, %ntid.x;
+	mov.u32 	%r3, %tid.x;
+	mul.wide.u32 	%rd17, %r1, %r2;
+	cvt.u64.u32 	%rd18, %r3;
+	add.s64 	%rd3, %rd17, %rd18;
+	setp.ge.u64 	%p1, %rd3, %rd16;
+	mov.b64 	%rd20, 0;
+	cvta.to.global.u64 	%rd21, %rd20;
+	setp.eq.b64 	%p2, %rd14, %rd21;
+	or.pred 	%p3, %p1, %p2;
+	@%p3 bra 	$L__BB14_11;
+	bra.uni 	$L__BB14_1;
+$L__BB14_1:                             // %bb4
+	ld.param.b64 	%rd11, [extract_detector_regions_param_8];
+	ld.param.b64 	%rd10, [extract_detector_regions_param_7];
+	setp.eq.b64 	%p4, %rd11, 0;
+	setp.eq.b64 	%p5, %rd10, 0;
+	or.pred 	%p6, %p4, %p5;
+	@%p6 bra 	$L__BB14_11;
+	bra.uni 	$L__BB14_2;
+$L__BB14_2:                             // %bb8
+	ld.param.b64 	%rd8, [extract_detector_regions_param_3];
+	or.b64 	%rd22, %rd3, %rd11;
+	and.b64 	%rd23, %rd22, -4294967296;
+	setp.ne.b64 	%p7, %rd23, 0;
+	@%p7 bra 	$L__BB14_4;
+	bra.uni 	$L__BB14_3;
+$L__BB14_3:
+	cvt.u32.u64 	%r4, %rd11;
+	cvt.u32.u64 	%r5, %rd3;
+	div.u32 	%r6, %r5, %r4;
+	cvt.u64.u32 	%rd35, %r6;
+	bra.uni 	$L__BB14_5;
+$L__BB14_4:
+	div.u64 	%rd35, %rd3, %rd11;
+$L__BB14_5:                             // %bb8.split
+	setp.ge.u64 	%p8, %rd35, %rd8;
+	@%p8 bra 	$L__BB14_11;
+	bra.uni 	$L__BB14_6;
+$L__BB14_6:                             // %bb9
+	ld.param.b64 	%rd9, [extract_detector_regions_param_6];
+	ld.param.b64 	%rd7, [extract_detector_regions_param_1];
+	mul.lo.s64 	%rd24, %rd35, %rd11;
+	sub.s64 	%rd5, %rd3, %rd24;
+	or.b64 	%rd25, %rd5, %rd10;
+	and.b64 	%rd26, %rd25, -4294967296;
+	setp.ne.b64 	%p9, %rd26, 0;
+	@%p9 bra 	$L__BB14_8;
+	bra.uni 	$L__BB14_7;
+$L__BB14_7:
+	cvt.u32.u64 	%r7, %rd10;
+	cvt.u32.u64 	%r8, %rd5;
+	div.u32 	%r9, %r8, %r7;
+	cvt.u64.u32 	%rd36, %r9;
+	bra.uni 	$L__BB14_9;
+$L__BB14_8:
+	div.u64 	%rd36, %rd5, %rd10;
+$L__BB14_9:                             // %bb9.split
+	mul.lo.s64 	%rd27, %rd36, %rd10;
+	sub.s64 	%rd28, %rd5, %rd27;
+	shl.b64 	%rd29, %rd35, 3;
+	add.s64 	%rd30, %rd1, %rd29;
+	ld.global.nc.b64 	%rd31, [%rd30];
+	mad.lo.s64 	%rd32, %rd36, %rd9, %rd28;
+	add.s64 	%rd33, %rd32, %rd31;
+	setp.ge.u64 	%p10, %rd33, %rd7;
+	@%p10 bra 	$L__BB14_11;
+	bra.uni 	$L__BB14_10;
+$L__BB14_10:                            // %bb10
+	shl.b64 	%rd19, %rd3, 2;
+	add.s64 	%rd4, %rd14, %rd19;
+	shl.b64 	%rd34, %rd33, 2;
+	add.s64 	%rd6, %rd2, %rd34;
+	ld.global.nc.b32 	%r10, [%rd6];
+	st.global.b32 	[%rd4], %r10;
+$L__BB14_11:                            // %bb14
+	ret;
+                                        // -- End function
+}
+	// .globl	calibrate_detector_block // -- Begin function calibrate_detector_block
+.visible .entry calibrate_detector_block(
+	.param .u64 .ptr .align 2 calibrate_detector_block_param_0,
+	.param .u64 calibrate_detector_block_param_1,
+	.param .u64 .ptr .align 4 calibrate_detector_block_param_2,
+	.param .u64 calibrate_detector_block_param_3,
+	.param .u64 .ptr .align 4 calibrate_detector_block_param_4,
+	.param .u64 calibrate_detector_block_param_5,
+	.param .u64 .ptr .align 1 calibrate_detector_block_param_6,
+	.param .u64 calibrate_detector_block_param_7,
+	.param .u64 .ptr .align 8 calibrate_detector_block_param_8,
+	.param .u64 calibrate_detector_block_param_9
+)
+.reqntid 256, 1, 1                      // @calibrate_detector_block
+{
+	.reg .pred 	%p<9>;
+	.reg .b16 	%rs<2>;
+	.reg .b32 	%r<9>;
+	.reg .b64 	%rd<31>;
+
+// %bb.0:                               // %entry
+	ld.param.b64 	%rd12, [calibrate_detector_block_param_0];
+	ld.param.b64 	%rd13, [calibrate_detector_block_param_6];
+	cvta.to.global.u64 	%rd14, %rd13;
+	ld.param.b64 	%rd15, [calibrate_detector_block_param_8];
+	cvta.to.global.u64 	%rd1, %rd15;
+	ld.param.b64 	%rd16, [calibrate_detector_block_param_2];
+	cvta.to.global.u64 	%rd2, %rd12;
+	cvta.to.global.u64 	%rd3, %rd16;
+	ld.param.b64 	%rd17, [calibrate_detector_block_param_4];
+	cvta.to.global.u64 	%rd4, %rd17;
+	mov.u32 	%r1, %ctaid.x;
+	ld.param.b64 	%rd18, [calibrate_detector_block_param_7];
+	mov.u32 	%r2, %ntid.x;
+	mov.u32 	%r3, %tid.x;
+	mul.wide.u32 	%rd19, %r1, %r2;
+	cvt.u64.u32 	%rd20, %r3;
+	add.s64 	%rd5, %rd19, %rd20;
+	setp.ge.u64 	%p1, %rd5, %rd18;
+	mov.b64 	%rd22, 0;
+	cvta.to.global.u64 	%rd23, %rd22;
+	setp.eq.b64 	%p2, %rd14, %rd23;
+	or.pred 	%p3, %p1, %p2;
+	@%p3 bra 	$L__BB15_5;
+	bra.uni 	$L__BB15_1;
+$L__BB15_1:                             // %bb4
+	ld.param.b64 	%rd11, [calibrate_detector_block_param_9];
+	ld.param.b64 	%rd8, [calibrate_detector_block_param_1];
+	setp.ge.u64 	%p4, %rd5, %rd8;
+	setp.eq.b64 	%p5, %rd11, 0;
+	or.pred 	%p6, %p4, %p5;
+	@%p6 bra 	$L__BB15_5;
+	bra.uni 	$L__BB15_2;
+$L__BB15_2:                             // %bb8
+	ld.global.nc.b64 	%rd24, [%rd1];
+	add.s64 	%rd7, %rd24, %rd5;
+	setp.lt.u64 	%p7, %rd7, %rd5;
+	@%p7 bra 	$L__BB15_5;
+	bra.uni 	$L__BB15_3;
+$L__BB15_3:                             // %bb9
+	ld.param.b64 	%rd10, [calibrate_detector_block_param_5];
+	ld.param.b64 	%rd9, [calibrate_detector_block_param_3];
+	min.u64 	%rd25, %rd9, %rd10;
+	setp.le.u64 	%p8, %rd25, %rd7;
+	@%p8 bra 	$L__BB15_5;
+	bra.uni 	$L__BB15_4;
+$L__BB15_4:                             // %bb11
+	shl.b64 	%rd21, %rd5, 2;
+	add.s64 	%rd6, %rd14, %rd21;
+	shl.b64 	%rd26, %rd5, 1;
+	add.s64 	%rd27, %rd2, %rd26;
+	ld.global.nc.b16 	%rs1, [%rd27];
+	shl.b64 	%rd28, %rd7, 2;
+	add.s64 	%rd29, %rd3, %rd28;
+	ld.global.nc.b32 	%r4, [%rd29];
+	add.s64 	%rd30, %rd4, %rd28;
+	ld.global.nc.b32 	%r5, [%rd30];
+	cvt.rn.f32.u16 	%r6, %rs1;
+	sub.rn.f32 	%r7, %r6, %r5;
+	mul.rn.f32 	%r8, %r4, %r7;
+	st.global.b32 	[%rd6], %r8;
+$L__BB15_5:                             // %bb16
+	ret;
+                                        // -- End function
+}
+	// .globl	detector_pixel_validity // -- Begin function detector_pixel_validity
+.visible .entry detector_pixel_validity(
+	.param .u64 .ptr .align 4 detector_pixel_validity_param_0,
+	.param .u64 detector_pixel_validity_param_1,
+	.param .u64 .ptr .align 1 detector_pixel_validity_param_2,
+	.param .u64 detector_pixel_validity_param_3
+)
+.reqntid 256, 1, 1                      // @detector_pixel_validity
+{
+	.reg .pred 	%p<5>;
+	.reg .b16 	%rs<2>;
+	.reg .b32 	%r<6>;
+	.reg .b64 	%rd<16>;
+
+// %bb.0:                               // %entry
+	ld.param.b64 	%rd2, [detector_pixel_validity_param_0];
+	ld.param.b64 	%rd3, [detector_pixel_validity_param_1];
+	ld.param.b64 	%rd4, [detector_pixel_validity_param_2];
+	cvta.to.global.u64 	%rd5, %rd4;
+	cvta.to.global.u64 	%rd1, %rd2;
+	ld.param.b64 	%rd6, [detector_pixel_validity_param_3];
+	mov.u32 	%r1, %ctaid.x;
+	mov.u32 	%r2, %ntid.x;
+	mov.u32 	%r3, %tid.x;
+	mul.wide.u32 	%rd7, %r1, %r2;
+	cvt.u64.u32 	%rd8, %r3;
+	add.s64 	%rd9, %rd7, %rd8;
+	mov.b64 	%rd10, 0;
+	cvta.to.global.u64 	%rd11, %rd10;
+	setp.eq.b64 	%p1, %rd5, %rd11;
+	min.u64 	%rd12, %rd6, %rd3;
+	setp.le.u64 	%p2, %rd12, %rd9;
+	or.pred 	%p3, %p2, %p1;
+	@%p3 bra 	$L__BB16_2;
+	bra.uni 	$L__BB16_1;
+$L__BB16_1:                             // %bb5
+	add.s64 	%rd13, %rd5, %rd9;
+	shl.b64 	%rd14, %rd9, 2;
+	add.s64 	%rd15, %rd1, %rd14;
+	ld.global.nc.b32 	%r4, [%rd15];
+	abs.f32 	%r5, %r4;
+	setp.ne.f32 	%p4, %r5, 0f7F800000;
+	selp.b16 	%rs1, 1, 0, %p4;
+	st.global.b8 	[%rd13], %rs1;
+$L__BB16_2:                             // %bb8
+	ret;
+                                        // -- End function
+}
+	// .globl	select_detector_pixels  // -- Begin function select_detector_pixels
+.visible .entry select_detector_pixels(
+	.param .u64 .ptr .align 4 select_detector_pixels_param_0,
+	.param .u64 select_detector_pixels_param_1,
+	.param .u64 .ptr .align 8 select_detector_pixels_param_2,
+	.param .u64 select_detector_pixels_param_3,
+	.param .u64 .ptr .align 1 select_detector_pixels_param_4,
+	.param .u64 select_detector_pixels_param_5
+)
+.reqntid 256, 1, 1                      // @select_detector_pixels
+{
+	.reg .pred 	%p<5>;
+	.reg .b32 	%r<5>;
+	.reg .b64 	%rd<23>;
+
+// %bb.0:                               // %entry
+	ld.param.b64 	%rd6, [select_detector_pixels_param_0];
+	ld.param.b64 	%rd7, [select_detector_pixels_param_4];
+	cvta.to.global.u64 	%rd8, %rd7;
+	ld.param.b64 	%rd9, [select_detector_pixels_param_2];
+	cvta.to.global.u64 	%rd1, %rd9;
+	cvta.to.global.u64 	%rd2, %rd6;
+	ld.param.b64 	%rd10, [select_detector_pixels_param_3];
+	mov.u32 	%r1, %ctaid.x;
+	ld.param.b64 	%rd11, [select_detector_pixels_param_5];
+	mov.u32 	%r2, %ntid.x;
+	mov.u32 	%r3, %tid.x;
+	mul.wide.u32 	%rd12, %r1, %r2;
+	cvt.u64.u32 	%rd13, %r3;
+	add.s64 	%rd14, %rd12, %rd13;
+	mov.b64 	%rd16, 0;
+	cvta.to.global.u64 	%rd17, %rd16;
+	setp.eq.b64 	%p1, %rd8, %rd17;
+	min.u64 	%rd18, %rd11, %rd10;
+	setp.le.u64 	%p2, %rd18, %rd14;
+	or.pred 	%p3, %p2, %p1;
+	@%p3 bra 	$L__BB17_3;
+	bra.uni 	$L__BB17_1;
+$L__BB17_1:                             // %bb5
+	ld.param.b64 	%rd5, [select_detector_pixels_param_1];
+	shl.b64 	%rd19, %rd14, 3;
+	add.s64 	%rd20, %rd1, %rd19;
+	ld.global.nc.b64 	%rd21, [%rd20];
+	setp.ge.u64 	%p4, %rd21, %rd5;
+	@%p4 bra 	$L__BB17_3;
+	bra.uni 	$L__BB17_2;
+$L__BB17_2:                             // %bb6
+	shl.b64 	%rd15, %rd14, 2;
+	add.s64 	%rd3, %rd8, %rd15;
+	shl.b64 	%rd22, %rd21, 2;
+	add.s64 	%rd4, %rd2, %rd22;
+	ld.global.nc.b32 	%r4, [%rd4];
+	st.global.b32 	[%rd3], %r4;
+$L__BB17_3:                             // %bb10
+	ret;
+                                        // -- End function
+}
+	// .globl	calibrate_detector_pixels // -- Begin function calibrate_detector_pixels
+.visible .entry calibrate_detector_pixels(
+	.param .u64 .ptr .align 2 calibrate_detector_pixels_param_0,
+	.param .u64 calibrate_detector_pixels_param_1,
+	.param .u64 .ptr .align 4 calibrate_detector_pixels_param_2,
+	.param .u64 calibrate_detector_pixels_param_3,
+	.param .u64 .ptr .align 4 calibrate_detector_pixels_param_4,
+	.param .u64 calibrate_detector_pixels_param_5,
+	.param .u64 .ptr .align 1 calibrate_detector_pixels_param_6,
+	.param .u64 calibrate_detector_pixels_param_7
+)
+.reqntid 256, 1, 1                      // @calibrate_detector_pixels
+{
+	.reg .pred 	%p<5>;
+	.reg .b16 	%rs<2>;
+	.reg .b32 	%r<9>;
+	.reg .b64 	%rd<26>;
+
+// %bb.0:                               // %entry
+	ld.param.b64 	%rd9, [calibrate_detector_pixels_param_0];
+	ld.param.b64 	%rd10, [calibrate_detector_pixels_param_6];
+	cvta.to.global.u64 	%rd11, %rd10;
+	cvta.to.global.u64 	%rd1, %rd9;
+	ld.param.b64 	%rd12, [calibrate_detector_pixels_param_2];
+	cvta.to.global.u64 	%rd2, %rd12;
+	ld.param.b64 	%rd13, [calibrate_detector_pixels_param_4];
+	cvta.to.global.u64 	%rd3, %rd13;
+	mov.u32 	%r1, %ctaid.x;
+	mov.u32 	%r2, %ntid.x;
+	ld.param.b64 	%rd14, [calibrate_detector_pixels_param_7];
+	mov.u32 	%r3, %tid.x;
+	mul.wide.u32 	%rd15, %r1, %r2;
+	cvt.u64.u32 	%rd16, %r3;
+	add.s64 	%rd4, %rd15, %rd16;
+	setp.ge.u64 	%p1, %rd4, %rd14;
+	mov.b64 	%rd18, 0;
+	cvta.to.global.u64 	%rd19, %rd18;
+	setp.eq.b64 	%p2, %rd11, %rd19;
+	or.pred 	%p3, %p1, %p2;
+	@%p3 bra 	$L__BB18_3;
+	bra.uni 	$L__BB18_1;
+$L__BB18_1:                             // %bb4
+	ld.param.b64 	%rd8, [calibrate_detector_pixels_param_5];
+	ld.param.b64 	%rd7, [calibrate_detector_pixels_param_3];
+	ld.param.b64 	%rd6, [calibrate_detector_pixels_param_1];
+	min.u64 	%rd20, %rd6, %rd7;
+	min.u64 	%rd21, %rd20, %rd8;
+	setp.le.u64 	%p4, %rd21, %rd4;
+	@%p4 bra 	$L__BB18_3;
+	bra.uni 	$L__BB18_2;
+$L__BB18_2:                             // %bb7
+	shl.b64 	%rd17, %rd4, 2;
+	add.s64 	%rd5, %rd11, %rd17;
+	shl.b64 	%rd22, %rd4, 1;
+	add.s64 	%rd23, %rd1, %rd22;
+	ld.global.nc.b16 	%rs1, [%rd23];
+	add.s64 	%rd24, %rd2, %rd17;
+	ld.global.nc.b32 	%r4, [%rd24];
+	add.s64 	%rd25, %rd3, %rd17;
+	ld.global.nc.b32 	%r5, [%rd25];
+	cvt.rn.f32.u16 	%r6, %rs1;
+	sub.rn.f32 	%r7, %r6, %r5;
+	mul.rn.f32 	%r8, %r4, %r7;
+	st.global.b32 	[%rd5], %r8;
+$L__BB18_3:                             // %bb10
+	ret;
+                                        // -- End function
+}
+	// .globl	physical_offset_reference_f32 // -- Begin function physical_offset_reference_f32
+.visible .entry physical_offset_reference_f32(
+	.param .u64 .ptr .align 4 physical_offset_reference_f32_param_0,
+	.param .u64 physical_offset_reference_f32_param_1,
+	.param .u64 .ptr .align 4 physical_offset_reference_f32_param_2,
+	.param .u64 physical_offset_reference_f32_param_3,
+	.param .u64 .ptr .align 1 physical_offset_reference_f32_param_4,
+	.param .u64 physical_offset_reference_f32_param_5,
+	.param .u64 .ptr .align 4 physical_offset_reference_f32_param_6,
+	.param .u64 physical_offset_reference_f32_param_7
+)
+.reqntid 256, 1, 1                      // @physical_offset_reference_f32
+{
+	.reg .pred 	%p<10>;
+	.reg .b32 	%r<11>;
+	.reg .b64 	%rd<23>;
+
+// %bb.0:                               // %entry
+	ld.param.b64 	%rd5, [physical_offset_reference_f32_param_0];
+	ld.param.b64 	%rd6, [physical_offset_reference_f32_param_1];
+	ld.param.b64 	%rd7, [physical_offset_reference_f32_param_4];
+	cvta.to.global.u64 	%rd8, %rd7;
+	cvta.to.global.u64 	%rd1, %rd5;
+	ld.param.b64 	%rd9, [physical_offset_reference_f32_param_2];
+	ld.param.b64 	%rd10, [physical_offset_reference_f32_param_6];
+	cvta.to.global.u64 	%rd2, %rd10;
+	ld.param.b64 	%rd11, [physical_offset_reference_f32_param_3];
+	cvta.to.global.u64 	%rd3, %rd9;
+	ld.param.b64 	%rd12, [physical_offset_reference_f32_param_5];
+	mov.u32 	%r3, %ctaid.x;
+	mov.u32 	%r4, %ntid.x;
+	ld.param.b64 	%rd13, [physical_offset_reference_f32_param_7];
+	mov.u32 	%r5, %tid.x;
+	mul.wide.u32 	%rd14, %r3, %r4;
+	cvt.u64.u32 	%rd15, %r5;
+	add.s64 	%rd16, %rd14, %rd15;
+	mov.b64 	%rd18, 0;
+	cvta.to.global.u64 	%rd19, %rd18;
+	setp.eq.b64 	%p1, %rd8, %rd19;
+	min.u64 	%rd20, %rd12, %rd6;
+	setp.le.u64 	%p2, %rd20, %rd16;
+	or.pred 	%p3, %p2, %p1;
+	setp.ge.u64 	%p4, %rd16, %rd11;
+	or.pred 	%p5, %p3, %p4;
+	setp.eq.b64 	%p6, %rd13, 0;
+	or.pred 	%p7, %p5, %p6;
+	@%p7 bra 	$L__BB19_6;
+	bra.uni 	$L__BB19_1;
+$L__BB19_1:                             // %bb11
+	shl.b64 	%rd17, %rd16, 2;
+	add.s64 	%rd21, %rd1, %rd17;
+	ld.global.nc.b32 	%r1, [%rd21];
+	shl.b32 	%r6, %r1, 1;
+	setp.lt.u32 	%p8, %r6, -16777216;
+	@%p8 bra 	$L__BB19_3;
+	bra.uni 	$L__BB19_2;
+$L__BB19_2:                             // %bb16
+	atom.relaxed.gpu.global.exch.b32 	%r10, [%rd2], 0;
+	bra.uni 	$L__BB19_6;
+$L__BB19_3:                             // %bb21
+	add.s64 	%rd22, %rd3, %rd17;
+	ld.global.nc.b32 	%r7, [%rd22];
+	add.rn.f32 	%r2, %r1, %r7;
+	shl.b32 	%r8, %r2, 1;
+	setp.gt.u32 	%p9, %r8, -16777217;
+	@%p9 bra 	$L__BB19_5;
+	bra.uni 	$L__BB19_4;
+$L__BB19_4:                             // %bb23
+	add.s64 	%rd4, %rd8, %rd17;
+	st.global.b32 	[%rd4], %r2;
+	bra.uni 	$L__BB19_6;
+$L__BB19_5:                             // %bb26
+	atom.relaxed.gpu.global.min.u32 	%r9, [%rd2], 1;
+$L__BB19_6:                             // %bb34
+	ret;
+                                        // -- End function
+}
+	// .globl	optical_gain_physical_offset_reference_f32 // -- Begin function optical_gain_physical_offset_reference_f32
+.visible .entry optical_gain_physical_offset_reference_f32(
+	.param .u64 .ptr .align 4 optical_gain_physical_offset_reference_f32_param_0,
+	.param .u64 optical_gain_physical_offset_reference_f32_param_1,
+	.param .u64 .ptr .align 4 optical_gain_physical_offset_reference_f32_param_2,
+	.param .u64 optical_gain_physical_offset_reference_f32_param_3,
+	.param .u64 .ptr .align 4 optical_gain_physical_offset_reference_f32_param_4,
+	.param .u64 optical_gain_physical_offset_reference_f32_param_5,
+	.param .u64 .ptr .align 1 optical_gain_physical_offset_reference_f32_param_6,
+	.param .u64 optical_gain_physical_offset_reference_f32_param_7,
+	.param .u64 .ptr .align 4 optical_gain_physical_offset_reference_f32_param_8,
+	.param .u64 optical_gain_physical_offset_reference_f32_param_9
+)
+.reqntid 256, 1, 1                      // @optical_gain_physical_offset_reference_f32
+{
+	.reg .pred 	%p<11>;
+	.reg .b32 	%r<16>;
+	.reg .b64 	%rd<28>;
+
+// %bb.0:                               // %entry
+	ld.param.b64 	%rd11, [optical_gain_physical_offset_reference_f32_param_0];
+	ld.param.b64 	%rd12, [optical_gain_physical_offset_reference_f32_param_6];
+	cvta.to.global.u64 	%rd13, %rd12;
+	cvta.to.global.u64 	%rd1, %rd11;
+	ld.param.b64 	%rd14, [optical_gain_physical_offset_reference_f32_param_2];
+	ld.param.b64 	%rd15, [optical_gain_physical_offset_reference_f32_param_8];
+	cvta.to.global.u64 	%rd2, %rd15;
+	ld.param.b64 	%rd16, [optical_gain_physical_offset_reference_f32_param_4];
+	cvta.to.global.u64 	%rd3, %rd16;
+	cvta.to.global.u64 	%rd4, %rd14;
+	mov.u32 	%r3, %ctaid.x;
+	ld.param.b64 	%rd17, [optical_gain_physical_offset_reference_f32_param_7];
+	mov.u32 	%r4, %ntid.x;
+	mov.u32 	%r5, %tid.x;
+	mul.wide.u32 	%rd18, %r3, %r4;
+	cvt.u64.u32 	%rd19, %r5;
+	add.s64 	%rd5, %rd18, %rd19;
+	setp.ge.u64 	%p1, %rd5, %rd17;
+	mov.b64 	%rd21, 0;
+	cvta.to.global.u64 	%rd22, %rd21;
+	setp.eq.b64 	%p2, %rd13, %rd22;
+	or.pred 	%p3, %p1, %p2;
+	@%p3 bra 	$L__BB20_6;
+	bra.uni 	$L__BB20_1;
+$L__BB20_1:                             // %bb4
+	ld.param.b64 	%rd10, [optical_gain_physical_offset_reference_f32_param_9];
+	ld.param.b64 	%rd9, [optical_gain_physical_offset_reference_f32_param_5];
+	ld.param.b64 	%rd8, [optical_gain_physical_offset_reference_f32_param_3];
+	ld.param.b64 	%rd7, [optical_gain_physical_offset_reference_f32_param_1];
+	min.u64 	%rd23, %rd7, %rd8;
+	min.u64 	%rd24, %rd23, %rd9;
+	setp.le.u64 	%p4, %rd24, %rd5;
+	setp.eq.b64 	%p5, %rd10, 0;
+	or.pred 	%p6, %p4, %p5;
+	@%p6 bra 	$L__BB20_6;
+	bra.uni 	$L__BB20_2;
+$L__BB20_2:                             // %bb12
+	shl.b64 	%rd20, %rd5, 2;
+	add.s64 	%rd25, %rd1, %rd20;
+	ld.global.nc.b32 	%r1, [%rd25];
+	cvt.u32.u64 	%r6, %rd5;
+	shl.b32 	%r15, %r6, 1;
+	shl.b32 	%r7, %r1, 1;
+	setp.gt.u32 	%p7, %r7, -16777217;
+	@%p7 bra 	$L__BB20_11;
+	bra.uni 	$L__BB20_9;
+$L__BB20_3:                             // %bb25
+	add.s64 	%rd27, %rd3, %rd20;
+	ld.global.nc.b32 	%r11, [%rd27];
+	add.rn.f32 	%r2, %r14, %r11;
+	shl.b32 	%r12, %r2, 1;
+	setp.gt.u32 	%p9, %r12, -16777217;
+	@%p9 bra 	$L__BB20_5;
+	bra.uni 	$L__BB20_4;
+$L__BB20_4:                             // %bb27
+	add.s64 	%rd6, %rd13, %rd20;
+	st.global.b32 	[%rd6], %r2;
+	bra.uni 	$L__BB20_6;
+$L__BB20_5:                             // %bb30
+	atom.relaxed.gpu.global.min.u32 	%r13, [%rd2], -2147483648;
+$L__BB20_6:                             // %bb38
+	ret;
+$L__BB20_7:                             // %bb45
+	@%p10 bra 	$L__BB20_3;
+	bra.uni 	$L__BB20_8;
+$L__BB20_8:                             // %bb46
+	atom.relaxed.gpu.global.min.u32 	%r10, [%rd2], %r14;
+	bra.uni 	$L__BB20_6;
+$L__BB20_9:                             // %bb47
+	add.s64 	%rd26, %rd4, %rd20;
+	ld.global.nc.b32 	%r8, [%rd26];
+	mul.rn.f32 	%r14, %r1, %r8;
+	shl.b32 	%r9, %r14, 1;
+	setp.lt.u32 	%p8, %r9, -16777216;
+	mov.pred 	%p10, -1;
+	@%p8 bra 	$L__BB20_7;
+	bra.uni 	$L__BB20_10;
+$L__BB20_10:                            // %bb51
+	or.b32 	%r15, %r15, 1;
+$L__BB20_11:                            // %bb52
+	mov.pred 	%p10, 0;
+	mov.b32 	%r14, %r15;
+	bra.uni 	$L__BB20_7;
+                                        // -- End function
+}
+	// .globl	optical_gain_correction_f32 // -- Begin function optical_gain_correction_f32
+.visible .entry optical_gain_correction_f32(
+	.param .u64 .ptr .align 4 optical_gain_correction_f32_param_0,
+	.param .u64 optical_gain_correction_f32_param_1,
+	.param .u64 .ptr .align 4 optical_gain_correction_f32_param_2,
+	.param .u64 optical_gain_correction_f32_param_3,
+	.param .u64 .ptr .align 1 optical_gain_correction_f32_param_4,
+	.param .u64 optical_gain_correction_f32_param_5,
+	.param .u64 .ptr .align 4 optical_gain_correction_f32_param_6,
+	.param .u64 optical_gain_correction_f32_param_7
+)
+.reqntid 256, 1, 1                      // @optical_gain_correction_f32
+{
+	.reg .pred 	%p<10>;
+	.reg .b32 	%r<12>;
+	.reg .b64 	%rd<23>;
+
+// %bb.0:                               // %entry
+	ld.param.b64 	%rd9, [optical_gain_correction_f32_param_0];
+	ld.param.b64 	%rd10, [optical_gain_correction_f32_param_4];
+	cvta.to.global.u64 	%rd11, %rd10;
+	cvta.to.global.u64 	%rd1, %rd9;
+	ld.param.b64 	%rd12, [optical_gain_correction_f32_param_2];
+	ld.param.b64 	%rd13, [optical_gain_correction_f32_param_6];
+	cvta.to.global.u64 	%rd2, %rd13;
+	cvta.to.global.u64 	%rd3, %rd12;
+	ld.param.b64 	%rd14, [optical_gain_correction_f32_param_5];
+	mov.u32 	%r2, %ctaid.x;
+	mov.u32 	%r3, %ntid.x;
+	mov.u32 	%r4, %tid.x;
+	mul.wide.u32 	%rd15, %r2, %r3;
+	cvt.u64.u32 	%rd16, %r4;
+	add.s64 	%rd4, %rd15, %rd16;
+	setp.ge.u64 	%p1, %rd4, %rd14;
+	mov.b64 	%rd18, 0;
+	cvta.to.global.u64 	%rd19, %rd18;
+	setp.eq.b64 	%p2, %rd11, %rd19;
+	or.pred 	%p3, %p1, %p2;
+	@%p3 bra 	$L__BB21_4;
+	bra.uni 	$L__BB21_1;
+$L__BB21_1:                             // %bb4
+	ld.param.b64 	%rd8, [optical_gain_correction_f32_param_7];
+	ld.param.b64 	%rd7, [optical_gain_correction_f32_param_3];
+	ld.param.b64 	%rd6, [optical_gain_correction_f32_param_1];
+	min.u64 	%rd20, %rd6, %rd7;
+	setp.le.u64 	%p4, %rd20, %rd4;
+	setp.eq.b64 	%p5, %rd8, 0;
+	or.pred 	%p6, %p4, %p5;
+	@%p6 bra 	$L__BB21_4;
+	bra.uni 	$L__BB21_2;
+$L__BB21_2:                             // %bb11
+	shl.b64 	%rd17, %rd4, 2;
+	add.s64 	%rd21, %rd1, %rd17;
+	ld.global.nc.b32 	%r1, [%rd21];
+	cvt.u32.u64 	%r5, %rd4;
+	shl.b32 	%r11, %r5, 1;
+	shl.b32 	%r6, %r1, 1;
+	setp.gt.u32 	%p7, %r6, -16777217;
+	@%p7 bra 	$L__BB21_9;
+	bra.uni 	$L__BB21_7;
+$L__BB21_3:                             // %bb17
+	add.s64 	%rd5, %rd11, %rd17;
+	st.global.b32 	[%rd5], %r10;
+$L__BB21_4:                             // %bb25
+	ret;
+$L__BB21_5:                             // %bb32
+	@%p9 bra 	$L__BB21_3;
+	bra.uni 	$L__BB21_6;
+$L__BB21_6:                             // %bb33
+	atom.relaxed.gpu.global.min.u32 	%r9, [%rd2], %r10;
+	bra.uni 	$L__BB21_4;
+$L__BB21_7:                             // %bb34
+	add.s64 	%rd22, %rd3, %rd17;
+	ld.global.nc.b32 	%r7, [%rd22];
+	mul.rn.f32 	%r10, %r1, %r7;
+	shl.b32 	%r8, %r10, 1;
+	setp.lt.u32 	%p8, %r8, -16777216;
+	mov.pred 	%p9, -1;
+	@%p8 bra 	$L__BB21_5;
+	bra.uni 	$L__BB21_8;
+$L__BB21_8:                             // %bb38
+	or.b32 	%r11, %r11, 1;
+$L__BB21_9:                             // %bb39
+	mov.pred 	%p9, 0;
+	mov.b32 	%r10, %r11;
+	bra.uni 	$L__BB21_5;
                                         // -- End function
 }
 	// .globl	pdm_system_flat_engineering_offset_f32 // -- Begin function pdm_system_flat_engineering_offset_f32
@@ -2806,18 +2875,18 @@ $L__BB20_4:                             // %bb12
 	setp.le.u64 	%p1, %rd21, %rd19;
 	setp.eq.b64 	%p2, %rd16, 0;
 	or.pred 	%p3, %p1, %p2;
-	@%p3 bra 	$L__BB21_7;
-	bra.uni 	$L__BB21_1;
-$L__BB21_1:                             // %bb8
+	@%p3 bra 	$L__BB22_7;
+	bra.uni 	$L__BB22_1;
+$L__BB22_1:                             // %bb8
 	ld.param.b64 	%rd7, [pdm_system_flat_engineering_offset_f32_param_7];
 	setp.ge.u64 	%p4, %rd19, %rd7;
 	mov.b64 	%rd23, 0;
 	cvta.to.global.u64 	%rd24, %rd23;
 	setp.eq.b64 	%p5, %rd1, %rd24;
 	or.pred 	%p6, %p4, %p5;
-	@%p6 bra 	$L__BB21_7;
-	bra.uni 	$L__BB21_2;
-$L__BB21_2:                             // %bb11
+	@%p6 bra 	$L__BB22_7;
+	bra.uni 	$L__BB22_2;
+$L__BB22_2:                             // %bb11
 	shl.b64 	%rd22, %rd19, 2;
 	add.s64 	%rd25, %rd2, %rd22;
 	ld.global.nc.b32 	%r1, [%rd25];
@@ -2828,9 +2897,9 @@ $L__BB21_2:                             // %bb11
 	shl.b32 	%r3, %r9, 1;
 	shl.b32 	%r10, %r2, 1;
 	setp.gt.u32 	%p7, %r10, -16777217;
-	@%p7 bra 	$L__BB21_6;
-	bra.uni 	$L__BB21_3;
-$L__BB21_3:                             // %bb16
+	@%p7 bra 	$L__BB22_6;
+	bra.uni 	$L__BB22_3;
+$L__BB22_3:                             // %bb16
 	add.s64 	%rd27, %rd4, %rd22;
 	ld.global.nc.b32 	%r11, [%rd27];
 	setp.neu.f32 	%p8, %r11, 0f00000000;
@@ -2838,23 +2907,23 @@ $L__BB21_3:                             // %bb16
 	add.rn.f32 	%r4, %r2, %r12;
 	shl.b32 	%r13, %r4, 1;
 	setp.gt.u32 	%p9, %r13, -16777217;
-	@%p9 bra 	$L__BB21_5;
-	bra.uni 	$L__BB21_4;
-$L__BB21_4:                             // %bb1.i
+	@%p9 bra 	$L__BB22_5;
+	bra.uni 	$L__BB22_4;
+$L__BB22_4:                             // %bb1.i
 	add.s64 	%rd6, %rd1, %rd22;
 	st.global.b32 	[%rd6], %r4;
-	bra.uni 	$L__BB21_7;
-$L__BB21_5:                             // %bb4.i
+	bra.uni 	$L__BB22_7;
+$L__BB22_5:                             // %bb4.i
 	or.b32 	%r14, %r3, -2147483647;
 	atom.relaxed.gpu.global.min.u32 	%r15, [%rd5], %r14;
-	bra.uni 	$L__BB21_7;
-$L__BB21_6:                             // %bb20
+	bra.uni 	$L__BB22_7;
+$L__BB22_6:                             // %bb20
 	abs.f32 	%r16, %r1;
 	setp.ne.f32 	%p10, %r16, 0f7F800000;
 	selp.b32 	%r17, 1, 0, %p10;
 	or.b32 	%r18, %r3, %r17;
 	atom.relaxed.gpu.global.min.u32 	%r19, [%rd5], %r18;
-$L__BB21_7:                             // %bb25
+$L__BB22_7:                             // %bb25
 	ret;
                                         // -- End function
 }
@@ -2892,17 +2961,17 @@ $L__BB21_7:                             // %bb25
 	cvt.u64.u32 	%rd16, %r5;
 	add.s64 	%rd5, %rd15, %rd16;
 	setp.ge.u64 	%p1, %rd5, %rd11;
-	@%p1 bra 	$L__BB22_5;
-	bra.uni 	$L__BB22_1;
-$L__BB22_1:                             // %bb4
+	@%p1 bra 	$L__BB23_5;
+	bra.uni 	$L__BB23_1;
+$L__BB23_1:                             // %bb4
 	ld.param.b64 	%rd9, [pdm_system_flat_f32_param_7];
 	ld.param.b64 	%rd7, [pdm_system_flat_f32_param_3];
 	setp.lt.u64 	%p2, %rd5, %rd7;
 	setp.ne.b64 	%p3, %rd9, 0;
 	and.pred 	%p4, %p2, %p3;
-	@%p4 bra 	$L__BB22_6;
-	bra.uni 	$L__BB22_5;
-$L__BB22_2:                             // %bb12
+	@%p4 bra 	$L__BB23_6;
+	bra.uni 	$L__BB23_5;
+$L__BB23_2:                             // %bb12
 	shl.b64 	%rd17, %rd5, 2;
 	add.s64 	%rd20, %rd1, %rd17;
 	ld.global.nc.b32 	%r1, [%rd20];
@@ -2911,13 +2980,13 @@ $L__BB22_2:                             // %bb12
 	add.rn.f32 	%r2, %r1, %r6;
 	shl.b32 	%r7, %r2, 1;
 	setp.gt.u32 	%p8, %r7, -16777217;
-	@%p8 bra 	$L__BB22_4;
-	bra.uni 	$L__BB22_3;
-$L__BB22_3:                             // %bb1.i
+	@%p8 bra 	$L__BB23_4;
+	bra.uni 	$L__BB23_3;
+$L__BB23_3:                             // %bb1.i
 	add.s64 	%rd6, %rd4, %rd17;
 	st.global.b32 	[%rd6], %r2;
-	bra.uni 	$L__BB22_5;
-$L__BB22_4:                             // %bb4.i
+	bra.uni 	$L__BB23_5;
+$L__BB23_4:                             // %bb4.i
 	cvt.u32.u64 	%r8, %rd5;
 	shl.b32 	%r9, %r8, 1;
 	abs.f32 	%r10, %r1;
@@ -2925,17 +2994,17 @@ $L__BB22_4:                             // %bb4.i
 	selp.b32 	%r11, 1, 0, %p9;
 	or.b32 	%r12, %r9, %r11;
 	atom.relaxed.gpu.global.min.u32 	%r13, [%rd3], %r12;
-$L__BB22_5:                             // %bb16
+$L__BB23_5:                             // %bb16
 	ret;
-$L__BB22_6:                             // %bb17
+$L__BB23_6:                             // %bb17
 	ld.param.b64 	%rd8, [pdm_system_flat_f32_param_5];
 	setp.ge.u64 	%p5, %rd5, %rd8;
 	mov.b64 	%rd18, 0;
 	cvta.to.global.u64 	%rd19, %rd18;
 	setp.eq.b64 	%p6, %rd4, %rd19;
 	or.pred 	%p7, %p5, %p6;
-	@%p7 bra 	$L__BB22_5;
-	bra.uni 	$L__BB22_2;
+	@%p7 bra 	$L__BB23_5;
+	bra.uni 	$L__BB23_2;
                                         // -- End function
 }
 	// .globl	pdm_engineering_offset_f32 // -- Begin function pdm_engineering_offset_f32
@@ -2972,17 +3041,17 @@ $L__BB22_6:                             // %bb17
 	cvt.u64.u32 	%rd16, %r5;
 	add.s64 	%rd5, %rd15, %rd16;
 	setp.ge.u64 	%p1, %rd5, %rd11;
-	@%p1 bra 	$L__BB23_5;
-	bra.uni 	$L__BB23_1;
-$L__BB23_1:                             // %bb4
+	@%p1 bra 	$L__BB24_5;
+	bra.uni 	$L__BB24_1;
+$L__BB24_1:                             // %bb4
 	ld.param.b64 	%rd9, [pdm_engineering_offset_f32_param_7];
 	ld.param.b64 	%rd7, [pdm_engineering_offset_f32_param_3];
 	setp.lt.u64 	%p2, %rd5, %rd7;
 	setp.ne.b64 	%p3, %rd9, 0;
 	and.pred 	%p4, %p2, %p3;
-	@%p4 bra 	$L__BB23_6;
-	bra.uni 	$L__BB23_5;
-$L__BB23_2:                             // %bb12
+	@%p4 bra 	$L__BB24_6;
+	bra.uni 	$L__BB24_5;
+$L__BB24_2:                             // %bb12
 	shl.b64 	%rd17, %rd5, 2;
 	add.s64 	%rd20, %rd1, %rd17;
 	ld.global.nc.b32 	%r1, [%rd20];
@@ -2993,13 +3062,13 @@ $L__BB23_2:                             // %bb12
 	selp.f32 	%r2, %r7, %r1, %p8;
 	shl.b32 	%r8, %r2, 1;
 	setp.gt.u32 	%p9, %r8, -16777217;
-	@%p9 bra 	$L__BB23_4;
-	bra.uni 	$L__BB23_3;
-$L__BB23_3:                             // %bb1.i
+	@%p9 bra 	$L__BB24_4;
+	bra.uni 	$L__BB24_3;
+$L__BB24_3:                             // %bb1.i
 	add.s64 	%rd6, %rd4, %rd17;
 	st.global.b32 	[%rd6], %r2;
-	bra.uni 	$L__BB23_5;
-$L__BB23_4:                             // %bb4.i
+	bra.uni 	$L__BB24_5;
+$L__BB24_4:                             // %bb4.i
 	cvt.u32.u64 	%r9, %rd5;
 	shl.b32 	%r10, %r9, 1;
 	abs.f32 	%r11, %r1;
@@ -3007,16 +3076,16 @@ $L__BB23_4:                             // %bb4.i
 	selp.b32 	%r12, 1, 0, %p10;
 	or.b32 	%r13, %r10, %r12;
 	atom.relaxed.gpu.global.min.u32 	%r14, [%rd3], %r13;
-$L__BB23_5:                             // %bb16
+$L__BB24_5:                             // %bb16
 	ret;
-$L__BB23_6:                             // %bb17
+$L__BB24_6:                             // %bb17
 	ld.param.b64 	%rd8, [pdm_engineering_offset_f32_param_5];
 	setp.ge.u64 	%p5, %rd5, %rd8;
 	mov.b64 	%rd18, 0;
 	cvta.to.global.u64 	%rd19, %rd18;
 	setp.eq.b64 	%p6, %rd4, %rd19;
 	or.pred 	%p7, %p5, %p6;
-	@%p7 bra 	$L__BB23_5;
-	bra.uni 	$L__BB23_2;
+	@%p7 bra 	$L__BB24_5;
+	bra.uni 	$L__BB24_2;
                                         // -- End function
 }

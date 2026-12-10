@@ -103,6 +103,10 @@ impl<T> DeviceBuffer<T> {
     pub(crate) fn cu_deviceptr(&self) -> cuda::CUdeviceptr {
         self.address
     }
+
+    pub(crate) fn stream(&self) -> &Arc<Stream> {
+        &self.stream
+    }
 }
 
 impl<T> Drop for DeviceBuffer<T> {
