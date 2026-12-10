@@ -86,7 +86,7 @@ impl CudaFrameDelay {
         let delay_frames = configuration.delay_frames;
         let initial_value = configuration.initial_value;
         let companion =
-            (delay_frames != 0).then_some(Companion::Before("frame_delay_validate_f32"));
+            (delay_frames != 0).then_some(Companion::Before("validate_temporal_input_f32"));
         let replay = ResidentVector::prepare_with_companion(
             device,
             extent,

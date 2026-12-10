@@ -8,6 +8,7 @@ mod command_conditioning;
 mod curvature;
 mod detector;
 mod differential_pupils;
+mod exposure_mean;
 mod indexed_reconstruction;
 mod mirror_offset;
 mod ml_llowfs;

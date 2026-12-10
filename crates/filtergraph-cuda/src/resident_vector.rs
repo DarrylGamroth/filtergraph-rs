@@ -7,6 +7,8 @@ pub(crate) mod centroid;
 pub(crate) mod curvature;
 #[forbid(unsafe_code)]
 pub(crate) mod differential_pupils;
+#[forbid(unsafe_code)]
+pub(crate) mod exposure_mean;
 pub(crate) mod indexed_reconstruction;
 #[forbid(unsafe_code)]
 pub(crate) mod ml_llowfs;
@@ -576,6 +578,17 @@ impl<B> ResidentVector<B> {
     where
         B: Bindings,
     {
+        self.process_frame(AlgorithmProcessResult::complete(), decode_failure)
+    }
+
+    fn process_frame(
+        &mut self,
+        result: AlgorithmProcessResult,
+        decode_failure: impl FnOnce(u32) -> Option<Error>,
+    ) -> Result<AlgorithmProcessResult, Error>
+    where
+        B: Bindings,
+    {
         self.ensure_healthy()?;
         let candidate = self.published.map_or(0, |slot| 1 - slot);
         let prepared = &*self.prepared;
@@ -595,9 +608,11 @@ impl<B> ResidentVector<B> {
             self.faulted = true;
             return Err(Error::Invalid("unexpected CUDA vector status"));
         }
-        self.published = Some(candidate);
-        self.use_initial_current = false;
-        Ok(AlgorithmProcessResult::complete())
+        if result.is_complete() {
+            self.published = Some(candidate);
+            self.use_initial_current = false;
+        }
+        Ok(result)
     }
     pub(crate) fn reset_current(&mut self) {
         self.use_initial_current = true;
