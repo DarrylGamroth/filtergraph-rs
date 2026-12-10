@@ -256,7 +256,7 @@ the column-major signal from `output_device_address()` after completion.
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Thirty-eight have Rust CUDA execution paths with the scopes shown below.
+declarations. Forty have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
@@ -274,6 +274,7 @@ declarations. Thirty-eight have Rust CUDA execution paths with the scopes shown 
 | `CudaCenterOfGravity`, `CudaWeightedCenterOfGravity` and `CudaShackHartmannWeightedCentroid` | `center-of-gravity-f32`, `weighted-center-of-gravity-f32`, `shack-hartmann-weighted-centroid-f32` | One ordered measurement per region with resident offsets or slopes, flux and validity |
 | `CudaShackHartmannImage` | `shack-hartmann-image-f32` | Complete unweighted detector image with resident slopes, flux and validity. The optional summary consumes all three device ports directly |
 | `CudaShackHartmannMeasurementBlock` | `shack-hartmann-measurement-block-f32`, `shack-hartmann-weighted-measurement-block-f32`, `shwfs-readout-measurement-block-f32` | Progressive measurement, canonical column indices and count in detector row or acquisition order |
+| `CudaShackHartmannReconstruction` | `shwfs-row-reconstructor-f32`, `shwfs-readout-reconstructor-f32` | Reconstruct directly from resident slopes at each nonempty acquisition group and publish the complete vector on the terminal block |
 | `CudaShackHartmannSummary` | `shack-hartmann-summary-f32` | Eight diagnostic fields from resident slopes, flux and validity. `CudaShackHartmannWeightedCentroid::with_summary` captures both stages in one graph |
 | `CudaPyramidImage` and `CudaBiOEdgeImage` | `pyramid-image-f32`, `bi-o-edge-image-f32` | Differential signals and normalization divisor with resident pupil geometry and live calibration |
 | `CudaZernikePupilSignal` | `zernike-pupil-signal-f32` | Signature-admitted reference-relative signal and normalization divisor |
@@ -281,7 +282,7 @@ declarations. Thirty-eight have Rust CUDA execution paths with the scopes shown 
 | `CudaLeakyIntegrator` | `leaky-integrator-f32` | Runtime properties with committed recurrence state retained on the device |
 | `CudaClosedLoopIntegrator` | `closed-loop-integrator-f32` | Paired device correction and controller state with preceding-frame constraint feedback |
 
-The other 50 declarations still require CUDA implementations. The released FGN
+The other 48 declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
 
@@ -303,6 +304,15 @@ prepared once per geometry and remain on the GPU. The host-input API uploads
 one block, and an explicit download copies only the published FP32
 measurements. Weights, thresholds, coordinates, reference slopes and active
 flags can change without recapturing the graph.
+
+Progressive Shack–Hartmann reconstruction captures centroid sensing and
+matrix accumulation together. Each output coordinate consumes the group's
+slopes with FP32 fused multiply-add in the order specified by its CPU plan.
+A nonempty group reads back a four-byte numerical status so an intermediate
+overflow abandons the frame. Empty groups need no launch or transfer.
+Reconstruction uses two device output slots to keep the last publication
+available across a rejected frame. A terminal block publishes by selecting
+the completed slot.
 
 Zernike mean normalization adds selected pixels in the order used by the
 Rust and Julia CPU references. Julia CUDA at `2242406` uses a reduction tree.
