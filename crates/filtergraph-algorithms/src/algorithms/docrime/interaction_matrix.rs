@@ -238,6 +238,25 @@ where
 }
 
 impl<T> DocrimeInteractionMatrixDiagnostics<T> {
+    /// Assemble the conditioning diagnostics from the declared result ports.
+    pub fn from_parts(
+        status: DocrimeInteractionMatrixStatus,
+        sample_count: usize,
+        corrector_variance_range: [T; 2],
+        maximum_absolute_corrector_correlation: T,
+        minimum_factorization_pivot_ratio: T,
+    ) -> Self {
+        let [minimum_corrector_variance, maximum_corrector_variance] = corrector_variance_range;
+        Self {
+            status,
+            sample_count,
+            minimum_corrector_variance,
+            maximum_corrector_variance,
+            maximum_absolute_corrector_correlation,
+            minimum_factorization_pivot_ratio,
+        }
+    }
+
     /// Returns the validity status for the matrix published with these diagnostics.
     pub const fn status(&self) -> DocrimeInteractionMatrixStatus {
         self.status
