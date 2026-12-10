@@ -2,6 +2,8 @@
 #[forbid(unsafe_code)]
 pub(crate) mod biquad;
 #[forbid(unsafe_code)]
+pub(crate) mod calibration_matrix;
+#[forbid(unsafe_code)]
 pub(crate) mod calibration_probe;
 #[forbid(unsafe_code)]
 pub(crate) mod centroid;

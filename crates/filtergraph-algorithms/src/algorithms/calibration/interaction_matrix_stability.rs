@@ -267,6 +267,28 @@ where
 }
 
 impl<T> InteractionMatrixStabilityDiagnostics<T> {
+    /// Assemble the diagnostics from the declared scalar and column-norm ports.
+    pub fn from_parts(
+        status: InteractionMatrixStabilityStatus,
+        minimum_column_norms: [T; 2],
+        maximum_relative_column_difference: T,
+        maximum_relative_column_difference_coordinate: usize,
+        relative_frobenius_difference: T,
+    ) -> Self {
+        let [
+            minimum_first_window_column_norm,
+            minimum_second_window_column_norm,
+        ] = minimum_column_norms;
+        Self {
+            status,
+            minimum_first_window_column_norm,
+            minimum_second_window_column_norm,
+            maximum_relative_column_difference,
+            maximum_relative_column_difference_coordinate,
+            relative_frobenius_difference,
+        }
+    }
+
     /// Returns the deterministic stability status.
     pub const fn status(&self) -> InteractionMatrixStabilityStatus {
         self.status
@@ -579,14 +601,13 @@ where
             InteractionMatrixStabilityStatus::Valid
         };
 
-        *output = InteractionMatrixStabilityDiagnostics {
+        *output = InteractionMatrixStabilityDiagnostics::from_parts(
             status,
-            minimum_first_window_column_norm: minimum_first_norm,
-            minimum_second_window_column_norm: minimum_second_norm,
+            [minimum_first_norm, minimum_second_norm],
             maximum_relative_column_difference,
             maximum_relative_column_difference_coordinate,
             relative_frobenius_difference,
-        };
+        );
         Ok(())
     }
 }
