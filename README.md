@@ -256,7 +256,7 @@ the column-major signal from `output_device_address()` after completion.
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Forty-two have Rust CUDA execution paths with the scopes shown below.
+declarations. Forty-six have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
@@ -280,11 +280,15 @@ declarations. Forty-two have Rust CUDA execution paths with the scopes shown bel
 | `CudaDenseVectorReconstructor` | `dense-vector-reconstructor-f32`, `scc-reconstructor-f32` | Resident ordered input and output, with replaceable row-major `fp32` matrices and cuBLAS |
 | `CudaMlLlowfs` | `ml-llowfs-f32` | Normalization and inference for the legacy preset or a prepared SimpleChains topology with resident model parameters |
 | `CudaSccCorrection` | `scc-correction-f32` | Rolling correction with explicit exposure metadata, resident exposure history, phase response, integration and command limits |
+| `CudaSccPixelResidual` | `scc-pixel-residual-f32` | Complete-pair reference subtraction with ordered selected residuals, validity and valid fraction |
+| `CudaSccSpatialCarrierDemodulation` | `scc-spatial-carrier-demodulation-f32` | Separable FIR on column-major detector images, with selected real/imaginary measurements and support |
+| `CudaSccPushPullResponse` | `scc-push-pull-response-f32` | Full four-image double difference with ordered finite-input and arithmetic checks |
+| `CudaSccWeightedRegularizedReconstructor` | `scc-weighted-regularized-reconstructor-f32` | Bounded matrix-free FP32 PCG with live calibration and per-measurement weights |
 | `CudaFrameDelay` | `frame-delay-f32` | Device-resident ring indexed by successful local adoptions |
 | `CudaLeakyIntegrator` | `leaky-integrator-f32` | Runtime properties with committed recurrence state retained on the device |
 | `CudaClosedLoopIntegrator` | `closed-loop-integrator-f32` | Paired device correction and controller state with preceding-frame constraint feedback |
 
-The other 46 declarations still require CUDA implementations. The released FGN
+The other 42 declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
 
