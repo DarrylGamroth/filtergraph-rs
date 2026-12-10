@@ -33,6 +33,7 @@ pub use pyramid_blocks::CudaPyramidPupils;
 pub use replay::PyramidPupilReconstruction;
 #[cfg(feature = "device-buffers")]
 pub use replay::device::DevicePyramidPupilReconstruction;
+pub use resident_vector::array_statistics::CudaArrayStatistics;
 pub use resident_vector::biquad::CudaBiquadCascade;
 pub use resident_vector::calibration_matrix::{
     CudaInteractionMatrixStability, CudaMatchedCalibrationDifferencing,
@@ -149,6 +150,8 @@ pub enum Error {
     PyramidPixels(#[from] filtergraph_algorithms::PyramidPixelError),
     #[error(transparent)]
     PyramidPixelParameters(#[from] filtergraph_algorithms::PyramidPixelImagePreparationError),
+    #[error(transparent)]
+    ArrayStatistics(#[from] filtergraph_algorithms::ArrayStatisticsError),
     #[error(transparent)]
     ZernikePupilSignal(#[from] filtergraph_algorithms::ZernikePupilSignalError),
     #[error(transparent)]

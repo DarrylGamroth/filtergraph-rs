@@ -278,7 +278,7 @@ the column-major signal from `output_device_address()` after completion.
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Eighty-four have Rust CUDA execution paths with the scopes shown below.
+declarations. Eighty-five have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
@@ -324,6 +324,7 @@ declarations. Eighty-four have Rust CUDA execution paths with the scopes shown b
 | `CudaOpticalGainEstimator` | `optical-gain-estimator-f32` | Resident synchronous demodulation with conditional estimate fields and per-frame completion |
 | `CudaOpticalGainUpdate` | `optical-gain-update-f32` | Complete-estimate acceptance, filtered physical gains and resident Boolean masks |
 | `CudaFrameDelay` | `frame-delay-f32` | Device-resident ring indexed by successful local adoptions |
+| `CudaArrayStatistics` | `array-statistics-f32` | Finite, sliding, and exponential per-element statistics with compensated Float64 moments and six coherent resident outputs |
 | `CudaBiquadCascade` | `biquad-cascade-f32` | Ordered Float32 sections with resident per-mode history and broadcast or per-mode coefficients |
 | `CudaExposureMean` | `exposure-mean-f32` | Resident Float64 accumulation over timestamped fast samples with conditional slow-exposure publication |
 | `CudaLeakyIntegrator` | `leaky-integrator-f32` | Runtime properties with committed recurrence state retained on the device |
@@ -332,7 +333,7 @@ declarations. Eighty-four have Rust CUDA execution paths with the scopes shown b
 | `CudaPseudoOpenLoopReconstruction` | `pseudo-open-loop-reconstruction-f32` | Paired pseudo-open-loop measurements and residual error from the exposure-associated corrector shape |
 | `CudaModalLqg` | `modal-lqg-f32` | Two-state modal estimation with resident predictor state, measurement validity and reacquisition |
 
-The other four declarations still require CUDA implementations. The released FGN
+The other three declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
 

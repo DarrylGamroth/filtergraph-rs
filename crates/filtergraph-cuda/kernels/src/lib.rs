@@ -1,6 +1,7 @@
 #![no_std]
 #![deny(unsafe_code, unsafe_op_in_unsafe_fn, unfulfilled_lint_expectations)]
 
+mod array_statistics;
 mod assembler;
 mod biquad;
 mod calibration_matrix;
