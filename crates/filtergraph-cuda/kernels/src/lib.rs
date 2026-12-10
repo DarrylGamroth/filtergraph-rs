@@ -1,6 +1,7 @@
 #![no_std]
 #![deny(unsafe_code, unsafe_op_in_unsafe_fn, unfulfilled_lint_expectations)]
 
+mod array_statistics;
 mod assembler;
 mod biquad;
 mod calibration_matrix;
@@ -20,6 +21,7 @@ mod mirror_projection;
 mod ml_llowfs;
 mod modal_correction;
 mod modal_lqg;
+mod optical_gain;
 mod pdm_limits;
 mod pseudo_open_loop;
 mod pyramid;

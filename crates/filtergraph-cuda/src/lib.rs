@@ -33,6 +33,7 @@ pub use pyramid_blocks::CudaPyramidPupils;
 pub use replay::PyramidPupilReconstruction;
 #[cfg(feature = "device-buffers")]
 pub use replay::device::DevicePyramidPupilReconstruction;
+pub use resident_vector::array_statistics::CudaArrayStatistics;
 pub use resident_vector::biquad::CudaBiquadCascade;
 pub use resident_vector::calibration_matrix::{
     CudaInteractionMatrixStability, CudaMatchedCalibrationDifferencing,
@@ -53,6 +54,9 @@ pub use resident_vector::indexed_reconstruction::CudaIncrementalDenseReconstruct
 pub use resident_vector::mirror_projection::CudaMirrorProjection;
 pub use resident_vector::ml_llowfs::CudaMlLlowfs;
 pub use resident_vector::modal_lqg::CudaModalLqg;
+pub use resident_vector::optical_gain::{
+    CudaOpticalGainDither, CudaOpticalGainEstimator, CudaOpticalGainUpdate,
+};
 pub use resident_vector::pdm_limits::CudaPdmLimit;
 pub use resident_vector::pseudo_open_loop::CudaPseudoOpenLoopReconstruction;
 pub use resident_vector::pyramid_reconstruction::CudaPyramidReconstructor;
@@ -166,6 +170,8 @@ pub enum Error {
     #[error(transparent)]
     PyramidPixelParameters(#[from] filtergraph_algorithms::PyramidPixelImagePreparationError),
     #[error(transparent)]
+    ArrayStatistics(#[from] filtergraph_algorithms::ArrayStatisticsError),
+    #[error(transparent)]
     ZernikePupilSignal(#[from] filtergraph_algorithms::ZernikePupilSignalError),
     #[error(transparent)]
     CenterOfGravity(#[from] filtergraph_algorithms::CenterOfGravityPlanError),
@@ -262,6 +268,16 @@ pub enum Error {
     ModalLqg(#[from] filtergraph_algorithms::ModalLqgError),
     #[error(transparent)]
     ModalLqgPlan(#[from] filtergraph_algorithms::ModalLqgPlanError),
+    #[error(transparent)]
+    OpticalGainDither(#[from] filtergraph_algorithms::OpticalGainDitherError),
+    #[error(transparent)]
+    OpticalGainEstimator(#[from] filtergraph_algorithms::OpticalGainEstimatorError),
+    #[error(transparent)]
+    OpticalGainEstimatorPlan(#[from] filtergraph_algorithms::OpticalGainEstimatorPlanError),
+    #[error(transparent)]
+    OpticalGainUpdate(#[from] filtergraph_algorithms::OpticalGainUpdateError),
+    #[error(transparent)]
+    OpticalGainUpdateWorkspace(#[from] filtergraph_algorithms::OpticalGainUpdateWorkspaceError),
     #[error(transparent)]
     PseudoOpenLoop(#[from] filtergraph_algorithms::PseudoOpenLoopReconstructionError),
     #[error(transparent)]

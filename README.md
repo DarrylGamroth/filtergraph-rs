@@ -278,7 +278,7 @@ the column-major signal from `output_device_address()` after completion.
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Eighty-one have Rust CUDA execution paths with the scopes shown below.
+declarations. Eighty-five have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
@@ -320,7 +320,11 @@ declarations. Eighty-one have Rust CUDA execution paths with the scopes shown be
 | `CudaSccPushPullResponse` | `scc-push-pull-response-f32` | Full four-image double difference with ordered finite-input and arithmetic checks |
 | `CudaSccWeightedRegularizedReconstructor` | `scc-weighted-regularized-reconstructor-f32` | Bounded matrix-free FP32 PCG with live calibration and per-measurement weights, solved and published in one workgroup |
 | `CudaIncrementalDenseReconstructor` | `incremental-dense-reconstructor-f32` | Indexed measurement packets with resident column coverage and FP32 or row-scaled binary16 calibration. Output rows accumulate in packet order |
+| `CudaOpticalGainDither` | `optical-gain-dither-f32` | Modal commands with resident window frame, phase indices and completion |
+| `CudaOpticalGainEstimator` | `optical-gain-estimator-f32` | Resident synchronous demodulation with conditional estimate fields and per-frame completion |
+| `CudaOpticalGainUpdate` | `optical-gain-update-f32` | Complete-estimate acceptance, filtered physical gains and resident Boolean masks |
 | `CudaFrameDelay` | `frame-delay-f32` | Device-resident ring indexed by successful local adoptions |
+| `CudaArrayStatistics` | `array-statistics-f32` | Finite, sliding, and exponential per-element statistics with compensated Float64 moments and six coherent resident outputs |
 | `CudaBiquadCascade` | `biquad-cascade-f32` | Ordered Float32 sections with resident per-mode history and broadcast or per-mode coefficients |
 | `CudaExposureMean` | `exposure-mean-f32` | Resident Float64 accumulation over timestamped fast samples with conditional slow-exposure publication |
 | `CudaLeakyIntegrator` | `leaky-integrator-f32` | Runtime properties with committed recurrence state retained on the device |
@@ -329,7 +333,7 @@ declarations. Eighty-one have Rust CUDA execution paths with the scopes shown be
 | `CudaPseudoOpenLoopReconstruction` | `pseudo-open-loop-reconstruction-f32` | Paired pseudo-open-loop measurements and residual error from the exposure-associated corrector shape |
 | `CudaModalLqg` | `modal-lqg-f32` | Two-state modal estimation with resident predictor state, measurement validity and reacquisition |
 
-The other seven declarations still require CUDA implementations. The released FGN
+The other three declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
 
@@ -427,6 +431,15 @@ Modal LQG uses the applied command associated with the residual acquisition.
 An invalid measurement advances only the prediction. The next successful
 valid measurement corrects from a zero prior. These replays retain candidate
 state and results on the device and read back a four-byte status.
+
+Optical-gain dither publishes its command and timing ports with one kernel
+and no host transfers. The estimator commits quadrature history after
+validation and publishes its scientific estimates at the end of each window.
+The estimator and updater use two kernels each and read back four status
+bytes. For a rejected frame or phase index, the estimator reads back the
+offending UInt64 to report the mismatch. Rust retains the last accepted
+window progress on rejection. Pinned Julia at `2242406` marks an unexpected
+in-range frame as interrupted and requires frame zero to restart admission.
 
 Metadata follows the declaration on a completed replay. The frame-delay
 and leaky-integrator declarations propagate metadata from the current input,
