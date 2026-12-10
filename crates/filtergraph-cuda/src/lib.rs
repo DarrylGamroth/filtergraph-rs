@@ -41,6 +41,7 @@ pub use resident_vector::ml_llowfs::CudaMlLlowfs;
 pub use resident_vector::reconstruction::CudaDenseVectorReconstructor;
 pub use resident_vector::scc_correction::CudaSccCorrection;
 pub use resident_vector::scc_pixel_residual::CudaSccPixelResidual;
+pub use resident_vector::scc_push_pull::CudaSccPushPullResponse;
 pub use resident_vector::scc_spatial_carrier::CudaSccSpatialCarrierDemodulation;
 pub use resident_vector::shack_hartmann_block::CudaShackHartmannMeasurementBlock;
 pub use resident_vector::shack_hartmann_summary::CudaShackHartmannSummary;
@@ -119,6 +120,8 @@ pub enum Error {
     SccPixelResidual(#[from] filtergraph_algorithms::SccPixelResidualError),
     #[error(transparent)]
     SccPixelResidualParameter(#[from] filtergraph_algorithms::SccPixelResidualPlanError),
+    #[error(transparent)]
+    SccPushPullResponse(#[from] filtergraph_algorithms::SccPushPullResponseError),
     #[error(transparent)]
     SccSpatialCarrierDemodulation(
         #[from] filtergraph_algorithms::SccSpatialCarrierDemodulationError,
