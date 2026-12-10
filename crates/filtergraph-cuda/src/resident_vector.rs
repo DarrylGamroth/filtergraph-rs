@@ -17,6 +17,8 @@ pub(crate) mod scc_pixel_residual;
 pub(crate) mod scc_push_pull;
 #[forbid(unsafe_code)]
 pub(crate) mod scc_spatial_carrier;
+#[forbid(unsafe_code)]
+pub(crate) mod scc_weighted_reconstruction;
 pub(crate) mod shack_hartmann_block;
 #[forbid(unsafe_code)]
 pub(crate) mod shack_hartmann_summary;

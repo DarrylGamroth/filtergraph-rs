@@ -43,6 +43,7 @@ pub use resident_vector::scc_correction::CudaSccCorrection;
 pub use resident_vector::scc_pixel_residual::CudaSccPixelResidual;
 pub use resident_vector::scc_push_pull::CudaSccPushPullResponse;
 pub use resident_vector::scc_spatial_carrier::CudaSccSpatialCarrierDemodulation;
+pub use resident_vector::scc_weighted_reconstruction::CudaSccWeightedRegularizedReconstructor;
 pub use resident_vector::shack_hartmann_block::CudaShackHartmannMeasurementBlock;
 pub use resident_vector::shack_hartmann_summary::CudaShackHartmannSummary;
 pub use resident_vector::temporal::{
@@ -129,6 +130,14 @@ pub enum Error {
     #[error(transparent)]
     SccSpatialCarrierParameter(
         #[from] filtergraph_algorithms::SccSpatialCarrierDemodulationPlanError,
+    ),
+    #[error(transparent)]
+    SccWeightedRegularizedReconstruction(
+        #[from] filtergraph_algorithms::SccWeightedRegularizedReconstructionError,
+    ),
+    #[error(transparent)]
+    SccWeightedRegularizedParameter(
+        #[from] filtergraph_algorithms::SccWeightedRegularizedReconstructionPlanError,
     ),
     #[error(transparent)]
     ReconstructorPreparation(#[from] filtergraph_algorithms::PreparedGemvError),
