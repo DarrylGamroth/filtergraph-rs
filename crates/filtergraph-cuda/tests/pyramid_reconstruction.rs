@@ -32,7 +32,7 @@ fn reconstruct_differential_pairs_in_canonical_column_order() {
     let bad_matrix = [f32::NAN; 12];
     assert!(matches!(
         gpu.replace_reconstructor(&bad_matrix),
-        Err(Error::ReconstructionPlan(
+        Err(Error::ReconstructorPreparation(
             PreparedGemvError::NonFiniteMatrix
         ))
     ));

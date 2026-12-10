@@ -90,7 +90,7 @@ rejected frame or an adopted matrix replacement.
 `CudaPyramidPupils` supports complete-image and progressive detector-block
 pupil processing. Its constructors select complete-image normalization,
 row-block normalization, row or readout measurement blocks, or row or
-readout reconstruction. The complete-frame paths publish reconstructed
+readout reconstruction. The complete-frame paths publish normalized
 pupil pixels and mean intensity together, plus the reconstructed vector
 when configured. The measurement paths publish an ordered batch and its
 canonical reconstruction columns on each admitted block.
@@ -278,12 +278,14 @@ the column-major signal from `output_device_address()` after completion.
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Forty-two have Rust CUDA execution paths with the scopes shown below.
+declarations. Forty-eight have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
 | `CudaGraphBuilder` | `pixel-calibration-u16-f32`, `pixel-validity-f32`, `pixel-selection-f32`, `region-extraction-f32`, `ndarray-copy-f32`, `pyramid-pupil-flux-u16-f64` | Composable complete-frame operations with graph-owned device storage |
-| `PyramidPupilReconstruction` and its device-buffer variant | `pyramid-pupil-image-f32`, `pwfs-pupil-reconstructor-f32` | Paired stages with fixed geometry, mask and dense FP32 calibration |
+| `PyramidPupilReconstruction`, `CudaPyramidPupils`, `CudaPyramidReconstructor` | `pyramid-pupil-image-f32`, `pwfs-pupil-reconstructor-f32` | Paired or standalone complete-image normalization and pupil reconstruction, including row-scaled FP16 reconstruction coefficients |
+| `CudaPyramidPupils` | `pyramid-pixel-row-f32`, `pyramid-measurement-block-f32`, `pyramid-readout-measurement-block-f32`, `pwfs-row-reconstructor-f32`, `pwfs-readout-reconstructor-f32` | Resident ordered acquisition, conditional publication and previous-frame normalization |
+| `CudaPyramidReconstructor` | `pwfs-reconstructor-f32` | Resident dense reconstruction consumes interleaved differential X/Y signal pairs |
 | `CudaBlockCalibration` | `pixel-calibration-row-u16-f32`, `pixel-calibration-readout-u16-f32` | One calibrated block and its metadata per successful replay |
 | `CudaPixelCalibrationF32` | `pixel-calibration-f32` | Complete signed FP32 images with failure-atomic host publication |
 | `CudaDetectorFrameAssembler` and `CudaCalibratedFrameAssembler` | `detector-frame-assembler-f32` | Ordered readout blocks assembled into a complete detector frame |
@@ -306,7 +308,7 @@ declarations. Forty-two have Rust CUDA execution paths with the scopes shown bel
 | `CudaLeakyIntegrator` | `leaky-integrator-f32` | Runtime properties with committed recurrence state retained on the device |
 | `CudaClosedLoopIntegrator` | `closed-loop-integrator-f32` | Paired device correction and controller state with preceding-frame constraint feedback |
 
-The other 46 declarations still require CUDA implementations. The released FGN
+The other 40 declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
 

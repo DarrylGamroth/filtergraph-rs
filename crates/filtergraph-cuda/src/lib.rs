@@ -68,10 +68,6 @@ pub enum Error {
     #[error("{0}")]
     Invalid(&'static str),
     #[error(transparent)]
-    ReconstructionPlan(#[from] filtergraph_algorithms::PreparedGemvError),
-    #[error(transparent)]
-    Reconstruction(#[from] filtergraph_algorithms::GemvError),
-    #[error(transparent)]
     PyramidPixels(#[from] filtergraph_algorithms::PyramidPixelError),
     #[error(transparent)]
     PyramidPixelParameters(#[from] filtergraph_algorithms::PyramidPixelImagePreparationError),
