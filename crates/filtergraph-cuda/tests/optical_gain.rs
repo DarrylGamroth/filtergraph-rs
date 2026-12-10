@@ -231,10 +231,10 @@ fn estimator_rejects_wrong_phase_and_preserves_partial_and_completed_windows() {
         let mut response = [command[0] * 0.5, table.sines(1).unwrap()[t] * 0.25];
         let rejection = match label {
             "wrong-frame" => {
-                frame = 7;
+                frame = 8;
                 Some(E::WindowFrameMismatch {
                     expected: t,
-                    actual: 7,
+                    actual: 8,
                 })
             }
             "wrong-phase" => {
@@ -254,7 +254,6 @@ fn estimator_rejects_wrong_phase_and_preserves_partial_and_completed_windows() {
             }
             "bad-response" => {
                 response[1] = f32::NAN;
-                frame = 7;
                 Some(E::NonFiniteInput {
                     input: OpticalGainEstimatorInputKind::ReconstructedResponse,
                     mode: 1,
@@ -396,4 +395,109 @@ fn estimator_keeps_signed_phase_across_quadrants_and_amplitude_scales() {
         let difference = (actual[3][mode] - expected[3][mode]).abs();
         assert!(difference.min((difference - core::f32::consts::TAU).abs()) <= tolerance);
     }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn estimator_restarts_at_zero_without_publishing_a_mixed_window() {
+    use filtergraph_algorithms::{OpticalGainEstimatorError, OpticalGainEstimatorPlan};
+    use filtergraph_cuda::{CudaOpticalGainEstimator, Error};
+
+    let schedule =
+        OpticalGainDitherSchedule::new([OpticalGainDitherMode::new(1.0_f32, 4, 1)]).unwrap();
+    let plan = OpticalGainEstimatorPlan::new(schedule, [1.0]).unwrap();
+    let mut estimator = CudaOpticalGainEstimator::new(0, &plan).unwrap();
+    let mut output = [[0.0]; 4];
+    let mut valid = [0];
+    let mut prior_addresses = estimator.output_device_addresses().unwrap();
+    for (cycle, frame, response, rejection, published) in [
+        (0, 0, 1.0, None, false),
+        (0, 1, 0.0, None, false),
+        (0, 2, -1.0, None, false),
+        (0, 3, 0.0, None, true),
+        (1, 0, 1.0, None, false),
+        (1, 1, 0.0, None, false),
+        (1, 2, -1.0, None, false),
+        (1, 1, 0.0, Some(3), false),
+        (1, 3, 0.0, Some(0), false),
+        (2, 0, 3.0, None, false),
+        (2, 1, 0.0, None, false),
+        (2, 2, -3.0, None, false),
+        (2, 3, 0.0, None, true),
+    ] {
+        let command = [1.0, 0.0, -1.0, 0.0][frame as usize];
+        estimator
+            .upload_sample(&[command], &[response], frame, &[frame], frame == 3)
+            .unwrap();
+        let result = estimator.process(None);
+        if let Some(expected) = rejection {
+            assert!(matches!(
+                result,
+                Err(Error::OpticalGainEstimator(OpticalGainEstimatorError::WindowFrameMismatch {
+                    expected: observed_expected,
+                    actual
+                })) if observed_expected == expected && actual == frame as usize
+            ));
+        } else {
+            assert_eq!(result.unwrap(), AlgorithmProcessResult::complete());
+        }
+        let [c, r, g, p] = &mut output;
+        let complete = estimator
+            .download_estimate([c, r, g, p], &mut valid)
+            .unwrap();
+        let addresses = estimator.output_device_addresses().unwrap();
+        assert_eq!(complete, published);
+        if published {
+            assert_ne!(addresses[0], prior_addresses[0]);
+            assert_eq!(output[2], if cycle == 2 { [3.0] } else { [1.0] });
+            prior_addresses = addresses;
+        } else {
+            assert_eq!(addresses, prior_addresses);
+            if cycle != 0 {
+                assert_eq!(output[2], [1.0]);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn estimator_normalizes_extreme_gains_and_preserves_signed_phase_at_negative_axis() {
+    use filtergraph_algorithms::OpticalGainEstimatorPlan;
+    use filtergraph_cuda::CudaOpticalGainEstimator;
+
+    let tiny = f32::from_bits(1);
+    let mut modes = [OpticalGainDitherMode::new(1.0_f32, 4, 2); 6];
+    modes[..2].fill(OpticalGainDitherMode::new(1.0_f32, 8, 1));
+    let schedule = OpticalGainDitherSchedule::new(modes).unwrap();
+    let plan =
+        OpticalGainEstimatorPlan::new(schedule, [f32::MAX, tiny, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut gpu = CudaOpticalGainEstimator::new(0, &plan).unwrap();
+    for frame in 0..8 {
+        let mut command = [0.0; 6];
+        let mut response = [0.0; 6];
+        if frame == 0 {
+            command = [8.0, 2.0, 1.0, 1.0, 1.0, 1.0];
+            response = [8.0, tiny * 4.0, -1.0, -1.0, -1.0, -1.0];
+        } else if frame == 1 {
+            response[2..].copy_from_slice(&[tiny, -tiny, tiny * 8.0, -tiny * 8.0]);
+        }
+        gpu.upload_sample(
+            &command,
+            &response,
+            frame,
+            &[frame, frame, frame % 4, frame % 4, frame % 4, frame % 4],
+            frame == 7,
+        )
+        .unwrap();
+        gpu.process(None).unwrap();
+    }
+    let mut result = [[0.0; 6]; 4];
+    let [c, r, g, p] = &mut result;
+    let mut valid = [0; 6];
+    assert!(gpu.download_estimate([c, r, g, p], &mut valid).unwrap());
+    assert_eq!(valid, [1; 6]);
+    assert_eq!(result[2][..2], [1.0 / f32::MAX, 2.0]);
+    let pi = core::f32::consts::PI;
+    assert_eq!(result[3][2..], [pi, -pi, pi, -pi]);
 }
