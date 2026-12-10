@@ -152,3 +152,75 @@ fn residual_rejects_after_filtering_and_keeps_replay_recoverable() {
     gpu.download_constraint_feedback(&mut residual).unwrap();
     assert_eq!(residual[dimension - 1].to_bits(), (-0.0f32).to_bits());
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn first_stage_input_precedence_covers_demand_in_later_blocks() {
+    let dimension = 257;
+    let mut projection = vec![0.0; dimension];
+    projection[0] = f32::MAX;
+    let config = CorrectorAllocationF32Configuration {
+        controller_command_count: dimension,
+        stage_command_counts: vec![1],
+        update_periods: vec![1],
+        command_projection: projection,
+        realization_projection: vec![0.0; dimension],
+        section_count: 1,
+        initial_coefficients: None,
+        command_limits: (vec![-f32::MAX], vec![f32::MAX]),
+        slew_limits: None,
+        command_schema: "org.example.corrector.commands/1".into(),
+    };
+    let mut gpu = CudaCorrectorAllocation::new(0, config.clone()).unwrap();
+    let (plan, mut workspace, _) = CorrectorAllocationF32::prepare(config)
+        .unwrap()
+        .into_parts();
+    let mut input = vec![0.0; dimension];
+    gpu.upload_input(&input).unwrap();
+    gpu.process().unwrap();
+    let published = gpu.output_device_addresses().unwrap();
+    let mut command = [71.0];
+    let mut residual = vec![73.0; dimension];
+
+    for (last, failure) in [
+        (0.0, CorrectorAllocationError::NonFiniteOutput),
+        (f32::NAN, CorrectorAllocationError::NonFiniteInput),
+    ] {
+        input[0] = 2.0;
+        input[dimension - 1] = last;
+        assert_eq!(
+            plan.process(
+                CorrectorAllocationOutput {
+                    commands: &mut command,
+                    constraint_feedback: &mut residual,
+                },
+                &mut workspace,
+                &input,
+            ),
+            Err(failure),
+        );
+        gpu.upload_input(&input).unwrap();
+        assert!(
+            matches!(gpu.process(), Err(Error::CorrectorAllocation(error)) if error == failure)
+        );
+        assert_eq!(gpu.output_device_addresses().unwrap(), published);
+        gpu.download_commands(&mut command).unwrap();
+        gpu.download_constraint_feedback(&mut residual).unwrap();
+        assert_eq!(command, [0.0]);
+        assert!(residual.iter().all(|&value| value == 0.0));
+    }
+
+    input[0] = 0.5;
+    input[dimension - 1] = -0.0;
+    gpu.upload_input(&input).unwrap();
+    gpu.process().unwrap();
+    gpu.download_commands(&mut command).unwrap();
+    gpu.download_constraint_feedback(&mut residual).unwrap();
+    assert_eq!(command, [f32::MAX * 0.5]);
+    assert!(
+        residual
+            .iter()
+            .zip(&input)
+            .all(|(a, b)| a.to_bits() == b.to_bits())
+    );
+}
