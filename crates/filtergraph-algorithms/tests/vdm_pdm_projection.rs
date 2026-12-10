@@ -356,6 +356,34 @@ fn identity_pdm_projection_and_vdm_row_selection_elide_dense_matrices() {
 }
 
 #[test]
+fn row_selection_rejects_overflow_in_a_discarded_vdm_coordinate() {
+    use filtergraph_algorithms::{PdmFeedbackToVdmError, PdmToVdmProjection};
+
+    let identity = PdmToVdmProjection::new(2, identity_matrix(2)).unwrap();
+    let feedback = PdmFeedbackToVdmPlan::from_pdm_to_vdm_projections(
+        1,
+        2,
+        Arc::from([1.0, 0.0]),
+        Arc::from([identity.clone(), identity]),
+    )
+    .unwrap();
+    assert_eq!(
+        feedback.truncation_storage(),
+        VdmTruncationStorage::RowSelection
+    );
+    let mut workspace = feedback.workspace();
+    let mut output = [0.0];
+    assert_eq!(
+        feedback.process(&mut output, &mut workspace, &[1.0, f32::MAX, 2.0, f32::MAX],),
+        Err(PdmFeedbackToVdmError::NonFiniteOutput)
+    );
+    feedback
+        .process(&mut output, &mut workspace, &[1.0, 4.0, 2.0, 8.0])
+        .unwrap();
+    assert_eq!(output, [3.0]);
+}
+
+#[test]
 fn correction_provenance_tracks_prepared_replacements() {
     use filtergraph_algorithms::VdmToPdmProjection;
     let completion = Arc::from([1., 0., 0., 1., 0.5, 0.5, 0., 0., 1., 0.]);

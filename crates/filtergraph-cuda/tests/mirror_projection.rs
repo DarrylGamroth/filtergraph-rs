@@ -201,3 +201,33 @@ fn pdm_feedback_rejects_overflow_in_an_unselected_full_vdm_coordinate() {
     assert_eq!(reference, [1.25]);
     assert_eq!(output, reference);
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn pdm_feedback_rejects_overflow_from_summing_identity_projections() {
+    let identity = PdmToVdmProjection::new(2, vec![1.0, 0.0, 0.0, 1.0].into()).unwrap();
+    let plan = PdmFeedbackToVdmPlan::from_pdm_to_vdm_projections(
+        1,
+        2,
+        vec![1.0, 0.0].into(),
+        [identity.clone(), identity].into(),
+    )
+    .unwrap();
+    let mut replay = CudaMirrorProjection::pdm_feedback_to_vdm(0, &plan).unwrap();
+    replay.upload_input(&[1.0, 4.0, 2.0, 8.0]).unwrap();
+    replay.process().unwrap();
+    let published = replay.output_device_address().unwrap();
+    replay
+        .upload_input(&[1.0, f32::MAX, 2.0, f32::MAX])
+        .unwrap();
+    assert!(matches!(
+        replay.process(),
+        Err(Error::PdmFeedbackToVdm(
+            PdmFeedbackToVdmError::NonFiniteOutput
+        ))
+    ));
+    assert_eq!(replay.output_device_address().unwrap(), published);
+    let mut output = [0.0];
+    replay.download_output(&mut output).unwrap();
+    assert_eq!(output, [3.0]);
+}
