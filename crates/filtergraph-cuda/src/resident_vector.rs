@@ -8,6 +8,8 @@ pub(crate) mod differential_pupils;
 #[forbid(unsafe_code)]
 pub(crate) mod ml_llowfs;
 #[forbid(unsafe_code)]
+pub(crate) mod pyramid_reconstruction;
+#[forbid(unsafe_code)]
 pub(crate) mod reconstruction;
 #[forbid(unsafe_code)]
 pub(crate) mod scc_correction;
