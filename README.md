@@ -484,7 +484,12 @@ retain the input address and the last published output. Storage for a previous
 graph is reclaimed on the parameter path or at destruction. ML LLOWFS retains the Rust legacy preset's
 ordered Float32 normalization and uses the compensated normalization for
 structured topologies. Its convolution and dense layers use device FP32 FMA
-and the CUDA hyperbolic tangent instruction. SCC correction accepts the frame's
+and the CUDA hyperbolic tangent instruction. ML LLOWFS runs two kernels for
+statistics and normalization, then one per computational layer. The final
+layer checks the inferred modes for finiteness as it writes them. Flatten
+changes the tensor interpretation without a launch or copy.
+
+SCC correction accepts the frame's
 acquisition identity, exposure duration and chopped image kind through
 `SampleMetadata`. A successful replay commits the command, retained exposure,
 and integrator correction together. The three APIs read back a four-byte

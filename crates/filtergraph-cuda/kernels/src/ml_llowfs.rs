@@ -159,6 +159,7 @@ pub fn ml_llowfs_convolution_f32(
     output_channels: u32,
     activation: u32,
     legacy: u32,
+    final_layer: u32,
 ) {
     if status[0].load(AtomicOrdering::Relaxed) != READY {
         return;
@@ -182,7 +183,12 @@ pub fn ml_llowfs_convolution_f32(
         );
     }
     let bias = parameters[output_channels as usize * tap_count + channel];
-    *output = activate(sum + bias, activation, legacy);
+    store(
+        activate(sum + bias, activation, legacy),
+        output,
+        final_layer,
+        status,
+    );
 }
 
 #[launch_contract(domain = 1, block = (256, 1, 1))]
@@ -198,6 +204,7 @@ pub fn ml_llowfs_max_pool_f32(
     window_rows: u32,
     window_columns: u32,
     legacy: u32,
+    final_layer: u32,
 ) {
     if status[0].load(AtomicOrdering::Relaxed) != READY {
         return;
@@ -225,7 +232,7 @@ pub fn ml_llowfs_max_pool_f32(
             };
         }
     }
-    *output = value;
+    store(value, output, final_layer, status);
 }
 
 #[launch_contract(domain = 1, block = (256, 1, 1))]
@@ -237,6 +244,7 @@ pub fn ml_llowfs_dense_f32(
     status: &[DeviceAtomicU32],
     activation: u32,
     legacy: u32,
+    final_layer: u32,
 ) {
     if status[0].load(AtomicOrdering::Relaxed) != READY {
         return;
@@ -252,7 +260,12 @@ pub fn ml_llowfs_dense_f32(
         sum = fma_rn_f32(x, parameters[neuron + extent * i], sum);
     }
     let bias = parameters[input.len() * extent + neuron];
-    *output = activate(sum + bias, activation, legacy);
+    store(
+        activate(sum + bias, activation, legacy),
+        output,
+        final_layer,
+        status,
+    );
 }
 
 #[inline(always)]
@@ -267,13 +280,12 @@ fn activate(value: f32, activation: u32, legacy: u32) -> f32 {
     }
 }
 
-#[launch_contract(domain = 1, block = (256, 1, 1))]
-#[kernel]
-pub fn validate_ml_llowfs_modes_f32(output: &[f32], status: &[DeviceAtomicU32]) {
-    if output
-        .get(thread::index_1d().get())
-        .is_some_and(|value| !value.is_finite())
-    {
+// Only inferred modes must be finite. Later layers can map an infinite
+// intermediate to a finite value, for example through a saturating activation.
+#[inline(always)]
+fn store(value: f32, output: &mut f32, final_layer: u32, status: &[DeviceAtomicU32]) {
+    *output = value;
+    if final_layer != 0 && !value.is_finite() {
         status[0].fetch_min(NONFINITE_OUTPUT, AtomicOrdering::Relaxed);
     }
 }

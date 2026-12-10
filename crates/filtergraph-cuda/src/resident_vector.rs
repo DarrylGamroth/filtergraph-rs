@@ -209,6 +209,15 @@ pub(crate) trait Bindings {
         Ok(())
     }
 
+    fn enqueue_after(
+        &self,
+        _stream: &Stream,
+        _output: &DeviceBuffer<f32>,
+        _status: &DeviceBuffer<u32>,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
+
     const CHECK_STATUS: bool = true;
     /// The operation retains recurrence in a port other than its primary Float32 output.
     const TRACK_PUBLICATION: bool = false;
@@ -542,6 +551,7 @@ impl<B> ResidentVector<B> {
                 }
                 buffers.enqueue_before(mode, slot, &stream, &outputs[slot], &status)?;
                 args.launch(&function, blocks, &stream)?;
+                buffers.enqueue_after(&stream, &outputs[slot], &status)?;
                 if let Some(Companion::After(reduction)) = &companion {
                     buffers
                         .companion_arguments(slot, previous, &outputs[slot], &status)
