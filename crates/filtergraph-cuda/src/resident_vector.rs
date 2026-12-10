@@ -105,7 +105,7 @@ pub(crate) struct VectorBuffers {
 
 // Every implementation pairs its argument order with one of the embedded kernel entries.
 // Slice packets precede the 32-bit scalar arguments. FP32 scalars retain their exact bits.
-struct Arguments {
+pub(crate) struct Arguments {
     slices: Vec<[u64; 2]>,
     scalars: Vec<u32>,
 }
@@ -146,7 +146,7 @@ enum Companion<T> {
     After(T),
 }
 
-trait Bindings {
+pub(crate) trait Bindings {
     fn warmup(&self, _output: &DeviceBuffer<f32>) -> Result<(), Error> {
         Ok(())
     }
@@ -566,7 +566,7 @@ impl<B> ResidentVector<B> {
         Ok(submission?)
     }
 
-    fn process(
+    pub(crate) fn process(
         &mut self,
         decode_failure: impl FnOnce(u32) -> Option<Error>,
     ) -> Result<AlgorithmProcessResult, Error>
