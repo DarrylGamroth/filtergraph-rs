@@ -1,6 +1,77 @@
 use cuda_device::float::{add_rn_f32, div_rn_f32, fma_rn_f32, mul_rn_f32};
 use cuda_device::{DisjointSlice, kernel, launch_contract, thread};
 
+#[derive(Default)]
+struct Moments {
+    x: f32,
+    y: f32,
+    flux: f32,
+}
+
+impl Moments {
+    #[inline(always)]
+    fn accumulate(&mut self, value: f32, [x, y]: [f32; 2], weights: &[f32], weight_index: usize) {
+        let intensity = if weights.is_empty() {
+            self.x = add_rn_f32(self.x, mul_rn_f32(value, x));
+            self.y = add_rn_f32(self.y, mul_rn_f32(value, y));
+            value
+        } else {
+            let weighted = mul_rn_f32(weights[weight_index], value);
+            self.x = fma_rn_f32(weighted, x, self.x);
+            self.y = fma_rn_f32(weighted, y, self.y);
+            weighted
+        };
+        self.flux = add_rn_f32(self.flux, intensity);
+    }
+
+    #[inline(always)]
+    fn offset(&self, calibration: [f32; 4], active: bool) -> ([f32; 2], bool) {
+        let [rx, ry, _, threshold] = calibration;
+        if !(self.flux.is_finite() && self.flux > 0.0 && self.flux >= threshold) {
+            return ([0.0; 2], false);
+        }
+        let x = div_rn_f32(self.x, self.flux) - rx;
+        let y = div_rn_f32(self.y, self.flux) - ry;
+        let valid = x.is_finite() && y.is_finite();
+        (if valid && active { [x, y] } else { [0.0; 2] }, valid)
+    }
+}
+
+#[inline(always)]
+fn measure_region(
+    image: &[f32],
+    origin: u32,
+    acquisition_indices: &[u32],
+    coordinates: &[[f32; 2]],
+    parameters: [f32; 4],
+    weights: &[f32],
+    region: usize,
+    active: bool,
+    [rows, columns, row_stride]: [u32; 3],
+) -> ([f32; 2], f32, bool) {
+    let origin = origin as usize;
+    let weight_offset = region * coordinates.len();
+    let columns = columns as usize;
+    let mut moments = Moments::default();
+    for row in 0..rows as usize {
+        let row_offset = origin + row * row_stride as usize;
+        for column in 0..columns {
+            let pixel = row * columns + column;
+            let index = row_offset + column;
+            let value = image[if acquisition_indices.is_empty() {
+                index
+            } else {
+                acquisition_indices[index] as usize
+            }];
+            if !value.is_finite() || value >= parameters[2] {
+                moments.accumulate(value, coordinates[pixel], weights, weight_offset + pixel);
+            }
+        }
+    }
+    let (xy, valid) = moments.offset(parameters, active);
+    (xy, moments.flux, valid)
+}
+
 #[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
 pub fn centroid_f32(
@@ -22,52 +93,58 @@ pub fn centroid_f32(
     let Some(offset) = offsets.get_mut(index) else {
         return;
     };
-    let [reference_x, reference_y, pixel_threshold, flux_threshold] = calibration[region];
-    let origin = origins[region] as usize;
-    let weight_offset = region * coordinates.len();
-    let columns = columns as usize;
-    let row_stride = row_stride as usize;
+    let (xy, measured_flux, valid) = measure_region(
+        image,
+        origins[region],
+        &[],
+        coordinates,
+        calibration[region],
+        weights,
+        region,
+        active[region] != 0,
+        [rows, columns, row_stride],
+    );
+    *offset = xy;
+    if let Some(port) = flux.get_mut(thread::index_1d()) {
+        *port = measured_flux;
+    }
+    if let Some(port) = validity.get_mut(thread::index_1d()) {
+        *port = u8::from(valid);
+    }
+}
 
-    let mut x_moment = 0.0;
-    let mut y_moment = 0.0;
-    let mut measured_flux = 0.0;
-    // Match CPU selected-pixel order even when several regions share detector pixels.
-    for row in 0..rows as usize {
-        let row_offset = origin + row * row_stride;
-        for column in 0..columns {
-            let pixel = row * columns + column;
-            let value = image[row_offset + column];
-            if !value.is_finite() || value >= pixel_threshold {
-                let [x, y] = coordinates[pixel];
-                if weights.is_empty() {
-                    x_moment = add_rn_f32(x_moment, mul_rn_f32(value, x));
-                    y_moment = add_rn_f32(y_moment, mul_rn_f32(value, y));
-                    measured_flux = add_rn_f32(measured_flux, value);
-                } else {
-                    let weighted = mul_rn_f32(weights[weight_offset + pixel], value);
-                    x_moment = fma_rn_f32(weighted, x, x_moment);
-                    y_moment = fma_rn_f32(weighted, y, y_moment);
-                    measured_flux = add_rn_f32(measured_flux, weighted);
-                }
-            }
-        }
-    }
-
-    *offset = [0.0; 2];
-    let mut valid =
-        measured_flux.is_finite() && measured_flux > 0.0 && measured_flux >= flux_threshold;
-    if valid {
-        let x = div_rn_f32(x_moment, measured_flux) - reference_x;
-        let y = div_rn_f32(y_moment, measured_flux) - reference_y;
-        valid = x.is_finite() && y.is_finite();
-        if valid && active[region] != 0 {
-            *offset = [x, y];
-        }
-    }
-    if let Some(flux) = flux.get_mut(thread::index_1d()) {
-        *flux = measured_flux;
-    }
-    if let Some(validity) = validity.get_mut(thread::index_1d()) {
-        *validity = u8::from(valid);
-    }
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+pub fn shack_hartmann_measurement_block_f32(
+    frame: &[f32],
+    regions: &[u32],
+    origins: &[u32],
+    acquisition_indices: &[u32],
+    coordinates: &[[f32; 2]],
+    calibration: &[[f32; 4]],
+    weights: &[f32],
+    active: &[u8],
+    mut measurements: DisjointSlice<[f32; 2]>,
+    rows: u32,
+    columns: u32,
+    row_stride: u32,
+) {
+    let lane = thread::index_1d();
+    let i = lane.get();
+    let Some(offset) = measurements.get_mut(lane) else {
+        return;
+    };
+    let region = regions[i] as usize;
+    *offset = measure_region(
+        frame,
+        origins[region],
+        acquisition_indices,
+        coordinates,
+        calibration[region],
+        weights,
+        region,
+        active[region] != 0,
+        [rows, columns, row_stride],
+    )
+    .0;
 }
