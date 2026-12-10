@@ -670,3 +670,122 @@ fn incompatible_window_length_does_not_consume_the_next_estimator_sample() {
     assert!(output.phase_lags()[0].abs() < 1.0e-6);
     assert_eq!(output.valid(), [true]);
 }
+
+#[test]
+fn interrupted_window_holds_the_last_estimate_and_requires_frame_zero() {
+    let schedule =
+        OpticalGainDitherSchedule::new([OpticalGainDitherMode::new(1.0_f32, 4, 1)]).unwrap();
+    let estimator = OpticalGainEstimatorPlan::new(schedule, [1.0]).unwrap();
+    let mut workspace = estimator.workspace();
+    let mut storage = OutputStorage::filled(1, 0.0);
+    for (frame, command) in [1.0, 0.0, -1.0, 0.0].into_iter().enumerate() {
+        estimator
+            .process(
+                storage.output(),
+                &mut workspace,
+                OpticalGainEstimatorInput::new(&[command], &[command]).with_window_state(
+                    frame,
+                    &[frame as u64],
+                    frame == 3,
+                ),
+            )
+            .unwrap();
+    }
+    assert!(storage.complete && storage.valid[0]);
+    assert_eq!(storage.optical_gains, [1.0]);
+
+    let frame_zero =
+        OpticalGainEstimatorInput::new(&[1.0], &[1.0]).with_window_state(0, &[0], false);
+    estimator
+        .process(storage.output(), &mut workspace, frame_zero)
+        .unwrap();
+    let rejection =
+        OpticalGainEstimatorInput::new(&[-1.0], &[-1.0]).with_window_state(2, &[2], false);
+    assert_eq!(
+        estimator.process(storage.output(), &mut workspace, rejection),
+        Err(OpticalGainEstimatorError::WindowFrameMismatch {
+            expected: 1,
+            actual: 2
+        })
+    );
+    for frame in 1..4 {
+        let phase = [frame as u64];
+        let input = OpticalGainEstimatorInput::new(&[0.0], &[0.0]).with_window_state(
+            frame,
+            &phase,
+            frame == 3,
+        );
+        assert_eq!(
+            estimator.process(storage.output(), &mut workspace, input),
+            Err(OpticalGainEstimatorError::WindowFrameMismatch {
+                expected: 0,
+                actual: frame
+            })
+        );
+        assert_eq!(workspace.frame_count(), 1);
+        assert_eq!(storage.optical_gains, [1.0]);
+        assert!(!storage.complete);
+    }
+
+    for (frame, command) in [1.0, 0.0, -1.0, 0.0].into_iter().enumerate() {
+        let response = 3.0 * command;
+        estimator
+            .process(
+                storage.output(),
+                &mut workspace,
+                OpticalGainEstimatorInput::new(&[command], &[response]).with_window_state(
+                    frame,
+                    &[frame as u64],
+                    frame == 3,
+                ),
+            )
+            .unwrap();
+    }
+    assert!(storage.complete && storage.valid[0]);
+    assert_eq!(storage.optical_gains, [3.0]);
+}
+
+#[test]
+fn normalizes_overflowing_and_subnormal_products_without_losing_positive_gain() {
+    let tiny = f32::from_bits(1);
+    let modes = [OpticalGainDitherMode::new(1.0_f32, 4, 1); 2];
+    let estimator = OpticalGainEstimatorPlan::new(
+        OpticalGainDitherSchedule::new(modes).unwrap(),
+        [f32::MAX, tiny],
+    )
+    .unwrap();
+    let mut workspace = estimator.workspace();
+    let mut storage = OutputStorage::filled(2, 0.0);
+    for sample in [1.0, 0.0, -1.0, 0.0] {
+        estimator
+            .process(
+                storage.output(),
+                &mut workspace,
+                OpticalGainEstimatorInput::new(
+                    &[2.0 * sample, 0.5 * sample],
+                    &[2.0 * sample, tiny * sample],
+                ),
+            )
+            .unwrap();
+    }
+    assert!(storage.complete);
+    assert_eq!(storage.valid, [true, true]);
+    assert_eq!(storage.optical_gains, [1.0 / f32::MAX, 2.0]);
+
+    let schedule =
+        OpticalGainDitherSchedule::new([OpticalGainDitherMode::new(1.0_f64, 4, 1)]).unwrap();
+    let estimator = OpticalGainEstimatorPlan::new(schedule, [f64::MAX]).unwrap();
+    let mut workspace = estimator.workspace();
+    let mut storage = OutputStorage::filled(1, 0.0);
+    for sample in [2.0, 0.0, -2.0, 0.0] {
+        estimator
+            .process(
+                storage.output(),
+                &mut workspace,
+                OpticalGainEstimatorInput::new(&[sample], &[sample]),
+            )
+            .unwrap();
+    }
+    assert!(storage.complete && storage.valid[0]);
+    assert_eq!(storage.optical_gains, [1.0 / f64::MAX]);
+}

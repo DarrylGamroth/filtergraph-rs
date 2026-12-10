@@ -356,6 +356,7 @@ impl<'a, T> OpticalGainEstimateOutput<'a, T> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpticalGainEstimatorWorkspace<T> {
     frame_count: usize,
+    window_interrupted: bool,
     command_cosines: Box<[T]>,
     command_sines: Box<[T]>,
     response_cosines: Box<[T]>,
@@ -385,6 +386,7 @@ where
     /// Discard partial accumulation and prior published estimates.
     pub fn reset(&mut self) {
         self.frame_count = 0;
+        self.window_interrupted = false;
         self.command_cosines.fill(T::zero());
         self.command_sines.fill(T::zero());
         self.response_cosines.fill(T::zero());
@@ -480,6 +482,7 @@ where
         let len = self.len();
         OpticalGainEstimatorWorkspace {
             frame_count: 0,
+            window_interrupted: false,
             command_cosines: zeros(len),
             command_sines: zeros(len),
             response_cosines: zeros(len),
@@ -523,22 +526,6 @@ where
         )?;
         self.validate_output_extent(OpticalGainEstimateField::PhaseLag, output.phase_lags.len())?;
         self.validate_output_extent(OpticalGainEstimateField::Validity, output.valid.len())?;
-        for (mode, value) in input.realized_command_modes.iter().enumerate() {
-            if !value.is_finite() {
-                return Err(OpticalGainEstimatorError::NonFiniteInput {
-                    input: OpticalGainEstimatorInputKind::RealizedCommand,
-                    mode,
-                });
-            }
-        }
-        for (mode, value) in input.reconstructed_response_modes.iter().enumerate() {
-            if !value.is_finite() {
-                return Err(OpticalGainEstimatorError::NonFiniteInput {
-                    input: OpticalGainEstimatorInputKind::ReconstructedResponse,
-                    mode,
-                });
-            }
-        }
         Ok(())
     }
 
@@ -599,47 +586,105 @@ where
         Ok(())
     }
 
-    fn validate_window_state(
+    fn admit_window_frame(
         &self,
-        workspace: &OpticalGainEstimatorWorkspace<T>,
+        workspace: &mut OpticalGainEstimatorWorkspace<T>,
         input: &OpticalGainEstimatorInput<'_, T>,
-    ) -> Result<(), OpticalGainEstimatorError> {
-        let Some((actual_frame, phase_indices, actual_complete)) = input.window_state else {
-            return Ok(());
+    ) -> Result<usize, OpticalGainEstimatorError> {
+        let Some((frame, phases, actual_complete)) = input.window_state else {
+            let frame = workspace.frame_count;
+            if frame != 0 && workspace.window_interrupted {
+                return Err(OpticalGainEstimatorError::WindowFrameMismatch {
+                    expected: 0,
+                    actual: frame,
+                });
+            }
+            return Ok(frame);
         };
-        if actual_frame != workspace.frame_count {
-            return Err(OpticalGainEstimatorError::WindowFrameMismatch {
-                expected: workspace.frame_count,
-                actual: actual_frame,
-            });
-        }
-        if phase_indices.len() != self.len() {
+        if phases.len() != self.len() {
             return Err(OpticalGainEstimatorError::PhaseIndexExtent {
                 expected: self.len(),
-                actual: phase_indices.len(),
+                actual: phases.len(),
             });
         }
-        for (mode, actual_phase) in phase_indices.iter().copied().enumerate() {
+        if frame > isize::MAX as usize {
+            return Err(OpticalGainEstimatorError::WindowFrameOutOfRange);
+        }
+        let expected = if workspace.window_interrupted {
+            0
+        } else {
+            workspace.frame_count
+        };
+        let window = self.schedule.frames_per_estimate();
+        if frame >= window {
+            return Err(OpticalGainEstimatorError::WindowFrameMismatch {
+                expected,
+                actual: frame,
+            });
+        }
+        // A cyclic frame number does not distinguish acquisition windows. Any
+        // unexpected in-range frame invalidates continuity until frame zero.
+        let unexpected = frame != workspace.frame_count;
+        if frame != 0 && (workspace.window_interrupted || unexpected) {
+            workspace.window_interrupted = true;
+            return Err(OpticalGainEstimatorError::WindowFrameMismatch {
+                expected,
+                actual: frame,
+            });
+        }
+        workspace.window_interrupted |= unexpected;
+        for (mode, actual) in phases.iter().copied().enumerate() {
             let period = self.schedule.modes()[mode].frames_per_period();
-            let expected_phase = u64::try_from(workspace.frame_count % period)
+            let expected = u64::try_from(frame % period)
                 .map_err(|_| OpticalGainEstimatorError::PhaseIndexOutOfRange { mode })?;
-            if actual_phase != expected_phase {
+            if actual != expected {
                 return Err(OpticalGainEstimatorError::PhaseIndexMismatch {
                     mode,
-                    expected: expected_phase,
-                    actual: actual_phase,
+                    expected,
+                    actual,
                 });
             }
         }
-        let expected_complete = workspace.frame_count + 1 == self.schedule.frames_per_estimate();
+        let expected_complete = frame + 1 == window;
         if actual_complete != expected_complete {
             return Err(OpticalGainEstimatorError::WindowCompletionMismatch {
                 expected: expected_complete,
                 actual: actual_complete,
             });
         }
-        Ok(())
+        Ok(frame)
     }
+}
+
+fn normalized_fraction<T: Float>(value: T) -> (T, i32) {
+    let (significand, exponent, _) = value.integer_decode();
+    let width = (u64::BITS - significand.leading_zeros()) as i32;
+    let two = T::one() + T::one();
+    let significand = <T as NumCast>::from(significand).expect("floating-point significand");
+    (significand / two.powi(width), exponent as i32 + width)
+}
+
+fn optical_gain<T: Float>(response: T, calibration: T, command: T) -> T {
+    let denominator = calibration * command;
+    if command <= T::zero() || (denominator.is_finite() && denominator >= T::min_positive_value()) {
+        return response / denominator;
+    }
+    if response == T::zero() {
+        return T::zero();
+    }
+
+    // Scale the three significands independently when multiplying the
+    // denominator would overflow, underflow, or round to a subnormal.
+    let (response_fraction, response_exponent) = normalized_fraction(response);
+    let (calibration_fraction, calibration_exponent) = normalized_fraction(calibration);
+    let (command_fraction, command_exponent) = normalized_fraction(command);
+    let fraction = response_fraction / (calibration_fraction * command_fraction);
+    let exponent = response_exponent - calibration_exponent - command_exponent;
+    let minimum = normalized_fraction(T::min_positive_value()).1 - 1;
+    let maximum = normalized_fraction(T::max_value()).1 - 1;
+    let pivot = exponent.clamp(minimum, maximum);
+    let two = T::one() + T::one();
+    (fraction * two.powi(exponent - pivot)) * two.powi(pivot)
 }
 
 impl<T> AlgorithmPlan for OpticalGainEstimatorPlan<T>
@@ -665,21 +710,46 @@ where
     ) -> Result<(), Self::Error> {
         self.validate(&output, &input)?;
         self.validate_workspace(workspace)?;
-        self.validate_window_state(workspace, &input)?;
+        let frame = self.admit_window_frame(workspace, &input)?;
+        for (mode, (&command, &response)) in input
+            .realized_command_modes
+            .iter()
+            .zip(input.reconstructed_response_modes)
+            .enumerate()
+        {
+            let invalid = if !command.is_finite() {
+                Some(OpticalGainEstimatorInputKind::RealizedCommand)
+            } else if !response.is_finite() {
+                Some(OpticalGainEstimatorInputKind::ReconstructedResponse)
+            } else {
+                None
+            };
+            if let Some(input) = invalid {
+                return Err(OpticalGainEstimatorError::NonFiniteInput { input, mode });
+            }
+        }
 
         for mode in 0..self.len() {
             let period = self.schedule.modes()[mode].frames_per_period();
-            let phase = workspace.frame_count % period;
+            let phase = frame % period;
             let cosine = self.schedule.cosine(mode, phase);
             let sine = self.schedule.sine(mode, phase);
-            workspace.next_command_cosines[mode] =
-                workspace.command_cosines[mode] + input.realized_command_modes[mode] * cosine;
-            workspace.next_command_sines[mode] =
-                workspace.command_sines[mode] + input.realized_command_modes[mode] * sine;
-            workspace.next_response_cosines[mode] = workspace.response_cosines[mode]
-                + input.reconstructed_response_modes[mode] * cosine;
+            let (cc, cs, rc, rs) = if frame == 0 {
+                (T::zero(), T::zero(), T::zero(), T::zero())
+            } else {
+                (
+                    workspace.command_cosines[mode],
+                    workspace.command_sines[mode],
+                    workspace.response_cosines[mode],
+                    workspace.response_sines[mode],
+                )
+            };
+            workspace.next_command_cosines[mode] = cc + input.realized_command_modes[mode] * cosine;
+            workspace.next_command_sines[mode] = cs + input.realized_command_modes[mode] * sine;
+            workspace.next_response_cosines[mode] =
+                rc + input.reconstructed_response_modes[mode] * cosine;
             workspace.next_response_sines[mode] =
-                workspace.response_sines[mode] + input.reconstructed_response_modes[mode] * sine;
+                rs + input.reconstructed_response_modes[mode] * sine;
             if !workspace.next_command_cosines[mode].is_finite()
                 || !workspace.next_command_sines[mode].is_finite()
                 || !workspace.next_response_cosines[mode].is_finite()
@@ -689,7 +759,7 @@ where
             }
         }
 
-        let completes_window = workspace.frame_count + 1 == self.schedule.frames_per_estimate();
+        let completes_window = frame + 1 == self.schedule.frames_per_estimate();
         if completes_window {
             let pi = (-T::one()).acos();
             let two_pi = pi + pi;
@@ -703,8 +773,11 @@ where
                 if !command_amplitude.is_finite() || !response_amplitude.is_finite() {
                     return Err(OpticalGainEstimatorError::NonFiniteEstimate { mode });
                 }
-                let optical_gain =
-                    response_amplitude / (self.calibration_responses[mode] * command_amplitude);
+                let optical_gain = optical_gain(
+                    response_amplitude,
+                    self.calibration_responses[mode],
+                    command_amplitude,
+                );
                 let valid = command_amplitude > T::zero()
                     && optical_gain.is_finite()
                     && optical_gain > T::zero();
@@ -761,9 +834,10 @@ where
             workspace
                 .response_sines
                 .copy_from_slice(&workspace.next_response_sines);
-            workspace.frame_count += 1;
+            workspace.frame_count = frame + 1;
             *output.complete = false;
         }
+        workspace.window_interrupted = false;
         Ok(())
     }
 }
