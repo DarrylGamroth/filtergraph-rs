@@ -306,6 +306,13 @@ constraint-feedback port until it publishes the first correction after
 preparation or reset. The caller associates later feedback with the previous
 successful correction. Each replay reads back a four-byte status.
 
+Metadata follows the declaration on a completed replay. The frame-delay
+and leaky-integrator declarations propagate metadata from the current input.
+Both closed-loop outputs propagate metadata from the current residual error.
+Frame delay therefore aligns metadata with the current tick while delaying
+the data. After a driver failure, establish device quiescence before reusing
+addresses obtained from the affected graph.
+
 For each additional CUDA declaration, use its existing CPU schemas, parameter
 semantics, state and rejection behavior. Exercise both backends on the same
 fixtures, including reset and recovery, and compare with Julia for shared

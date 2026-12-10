@@ -59,6 +59,9 @@ impl Bindings for DelayBuffers {
 }
 
 /// Delay finite Float32 vectors by successful local adoptions.
+///
+/// Successful replay leaves metadata on the current input tick. After a
+/// driver failure, establish device quiescence before reusing a device address.
 pub struct CudaFrameDelay {
     replay: ResidentVector<DelayBuffers>,
 }
@@ -225,6 +228,9 @@ pub type CudaLeakyIntegrator = CudaIntegrator<LeakyIntegratorPlan<f32>>;
 pub type CudaClosedLoopIntegrator = CudaIntegrator<ClosedLoopCorrectionPlan<f32>>;
 
 /// Resident Float32 integrator, with candidate output storage and runtime properties.
+///
+/// Successful replay uses the declared input metadata source. After a driver failure,
+/// establish device quiescence before reusing a device address.
 pub struct CudaIntegrator<P> {
     replay: ResidentVector<IntegratorBuffers>,
     plan: PublishedParameter<P>,
