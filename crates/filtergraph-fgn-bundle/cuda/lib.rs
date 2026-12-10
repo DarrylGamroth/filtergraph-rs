@@ -1,10 +1,11 @@
 //! Opt-in CUDA FGN library. The host selects this file per node, and still
 //! owns links, parameter transactions, metadata and feedback scheduling.
-//! Every callback waits for its own device work and all host outputs.
+//! Connected replay completes device work in the first grouped callback.
 mod adapter;
 mod context;
 #[cfg(test)]
 mod context_tests;
+mod group;
 #[cfg(test)]
 mod tests;
 #[path = "../src/version.rs"]

@@ -4,7 +4,6 @@ use std::sync::Arc;
 use cuda_core::{
     DriverError,
     bytemuck::{Pod, cast_slice, cast_slice_mut},
-    launch_kernel_on_stream,
 };
 use filtergraph_algorithms::{
     AlgorithmProcessResult, DetectorReadoutBlockInfo, DetectorReadoutFrame, DetectorReadoutPlan,
@@ -18,11 +17,12 @@ use crate::{
     block_input::{FrameInput, acquisition_indices},
     driver::{
         DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, copy_device_history,
-        kernel_arg, kernel_slice, kernel_stream, load_kernels, memcpy_dtoh_async,
-        memcpy_htod_async, memset_d8_async, parameter_buffer, pinned, write_parameter,
+        kernel_slice, kernel_stream, load_kernels, memcpy_dtoh_async, memcpy_htod_async,
+        memset_d8_async, parameter_buffer, pinned, write_parameter,
     },
     gpu::{GraphResources, lock_lifecycle},
     graph::{byte_extent, operations::THREADS},
+    resident_vector::Arguments,
 };
 
 const UNSELECTED: u32 = u32::MAX;
@@ -372,10 +372,58 @@ fn slice<T>(buffer: &DeviceBuffer<T>) -> [u64; 2] {
     kernel_slice::<T>(buffer.cu_deviceptr(), buffer.len() as u64)
 }
 
+impl Buffers {
+    fn arguments(
+        &self,
+        output: &Outputs,
+        execution: &DeviceBuffer<u32>,
+        full_count: u32,
+        mean_scale: f32,
+        mode: u32,
+    ) -> [Arguments; 2] {
+        let normalize_slices = vec![
+            slice(self.frame.buffer()),
+            slice(&self.coordinates.work),
+            slice(&self.coordinates.blocks),
+            slice(execution),
+            slice(&self.gain),
+            slice(&output.pixels),
+            slice(&output.measurements),
+            slice(&output.columns),
+            slice(&output.count),
+            slice(&self.status),
+        ];
+        let complete_slices = vec![
+            slice(self.frame.buffer()),
+            slice(&self.coordinates.full),
+            slice(&self.coordinates.selected),
+            slice(&self.coordinates.blocks),
+            slice(execution),
+            slice(&self.gain),
+            slice(&output.pixels),
+            slice(&self.partial_sum),
+            slice(&output.mean),
+            slice(&self.reconstructor),
+            slice(&output.reconstructed),
+            slice(&self.status),
+        ];
+        [
+            Arguments {
+                slices: normalize_slices,
+                scalars: vec![full_count, mode],
+            },
+            Arguments {
+                slices: complete_slices,
+                scalars: vec![mean_scale.to_bits(), mode],
+            },
+        ]
+    }
+}
+
 struct Prepared {
     graphs: [Graph; 2],
-    _normalize: Function,
-    _complete: Function,
+    normalize: Function,
+    complete: Function,
     stream: Arc<Stream>,
     buffers: Buffers,
     outputs: [Outputs; 2],
@@ -425,38 +473,8 @@ impl Prepared {
         stream.synchronize()?;
         let mut capture_slot = |slot: usize| {
             let output = &outputs[slot];
-            let normalize_slices = [
-                slice(buffers.frame.buffer()),
-                slice(&buffers.coordinates.work),
-                slice(&buffers.coordinates.blocks),
-                slice(&buffers.execution),
-                slice(&buffers.gain),
-                slice(&output.pixels),
-                slice(&output.measurements),
-                slice(&output.columns),
-                slice(&output.count),
-                slice(&buffers.status),
-            ];
-            let complete_slices = [
-                slice(buffers.frame.buffer()),
-                slice(&buffers.coordinates.full),
-                slice(&buffers.coordinates.selected),
-                slice(&buffers.coordinates.blocks),
-                slice(&buffers.execution),
-                slice(&buffers.gain),
-                slice(&output.pixels),
-                slice(&buffers.partial_sum),
-                slice(&output.mean),
-                slice(&buffers.reconstructor),
-                slice(&output.reconstructed),
-                slice(&buffers.status),
-            ];
-            let mut normalize_args: Vec<_> =
-                normalize_slices.iter().flatten().map(kernel_arg).collect();
-            normalize_args.extend([kernel_arg(&full_count), kernel_arg(&mode)]);
-            let mut complete_args: Vec<_> =
-                complete_slices.iter().flatten().map(kernel_arg).collect();
-            complete_args.extend([kernel_arg(&mean_scale), kernel_arg(&mode)]);
+            let [normalize_args, complete_args] =
+                buffers.arguments(output, &buffers.execution, full_count, mean_scale, mode);
             capture(&stream, || {
                 // SAFETY: Each slice covers its checked allocation and matches
                 // the CUDA entry's ABI. The two device stages use disjoint slots,
@@ -475,22 +493,16 @@ impl Prepared {
                         size_of::<u32>(),
                         &stream,
                     )?;
-                    launch_kernel_on_stream(
-                        &normalize,
-                        ((coordinates.launch_lanes as u32).div_ceil(THREADS), 1, 1),
-                        (THREADS, 1, 1),
-                        0,
-                        &stream,
-                        &mut normalize_args,
-                    )?;
-                    launch_kernel_on_stream(
-                        &complete,
-                        ((rows.max(1) as u32).div_ceil(THREADS), 1, 1),
-                        (THREADS, 1, 1),
-                        0,
-                        &stream,
-                        &mut complete_args,
-                    )?;
+                }
+                normalize_args.launch(
+                    &normalize,
+                    (coordinates.launch_lanes as u32).div_ceil(THREADS),
+                    &stream,
+                )?;
+                complete_args.launch(&complete, (rows.max(1) as u32).div_ceil(THREADS), &stream)?;
+                // SAFETY: These one-word device and pinned host status buffers
+                // are retained together by the prepared graph.
+                unsafe {
                     memcpy_dtoh_async(
                         host_status.as_mut_ptr(),
                         buffers.status.cu_deviceptr(),
@@ -507,8 +519,8 @@ impl Prepared {
             stream.clone(),
             Self {
                 graphs,
-                _normalize: normalize,
-                _complete: complete,
+                normalize,
+                complete,
                 stream,
                 buffers,
                 outputs,
@@ -979,5 +991,46 @@ impl CudaPyramidPupils {
     pub fn reset(&mut self) {
         self.acquisition.complete();
         self.committed_gain = None;
+    }
+}
+
+impl CudaPyramidPupils {
+    pub(crate) fn group_step(
+        &self,
+        phase: crate::group::Phase,
+        execution: &DeviceBuffer<u32>,
+    ) -> Result<crate::group::Step<'_>, Error> {
+        self.ensure_healthy()?;
+        if !matches!(self.acquisition, Acquisition::Image) || self.reconstructor.is_some() {
+            return Err(Error::Invalid("expected a complete pyramid image"));
+        }
+        let p = &*self.prepared;
+        let output = &p.outputs[phase.slot];
+        let [normalize, complete] = p.buffers.arguments(
+            output,
+            execution,
+            self.coordinates.full.len() as u32,
+            self.plan.normalization().mean_pupil_intensity_scale(),
+            self.acquisition.mode(),
+        );
+        let mut step = crate::group::Step::new(
+            &p.stream,
+            slice(p.buffers.frame.buffer()),
+            slice(&output.pixels),
+        );
+        step.status = Some(slice(&p.buffers.status));
+        step.outputs.push(slice(&output.mean));
+        step.kernels.push((
+            &p.normalize,
+            (self.coordinates.launch_lanes as u32).div_ceil(THREADS),
+            normalize,
+        ));
+        step.kernels.push((&p.complete, 1, complete));
+        Ok(step)
+    }
+
+    pub(crate) fn accept_group_slot(&mut self, slot: usize) {
+        self.published = Some((slot, 0));
+        self.committed_gain = Some(slot as u32);
     }
 }

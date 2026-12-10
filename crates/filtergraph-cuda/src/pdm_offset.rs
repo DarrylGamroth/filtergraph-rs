@@ -14,7 +14,7 @@ use filtergraph_algorithms::{
 /// Operands remain on the selected device. Callers bind the command schema and units
 /// and synchronize external users of the primary context with capture and replay.
 pub struct CudaPdmOffsetGraph {
-    replay: ResidentVector,
+    pub(crate) replay: ResidentVector,
     flat: Option<PdmSystemFlatPlan<f32>>,
     engineering: Option<PublishedParameter<PdmEngineeringOffsetPlan<f32>>>,
 }

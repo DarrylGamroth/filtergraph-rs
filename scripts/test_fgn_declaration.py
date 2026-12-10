@@ -179,6 +179,8 @@ def main() -> None:
         expected = {"spa_filter_graph_ndarray_plugin_get_interface"}
         if artifact != metadata_library:
             expected.add("filtergraph_software_version")
+        if arguments.cuda and artifact == cuda_library:
+            expected.add("spa_fgn_prepare_group_v1")
         if exported != expected:
             raise RuntimeError(
                 f"unexpected exports from {artifact.name}: {sorted(exported)}"

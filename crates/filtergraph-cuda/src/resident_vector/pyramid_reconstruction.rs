@@ -248,3 +248,16 @@ impl CudaPyramidReconstructor {
     /// Stateless reset retains the calibration and last publication.
     pub fn reset(&mut self) {}
 }
+
+impl CudaPyramidReconstructor {
+    pub(crate) fn group_step(
+        &self,
+        phase: crate::group::Phase,
+    ) -> Result<crate::group::Step<'_>, Error> {
+        if !matches!(self.plan, Plan::Pupil(_)) {
+            return Err(Error::Invalid("expected pupil-major reconstruction"));
+        }
+        self.replay
+            .group_step(phase, &self.replay.prepared.buffers.input)
+    }
+}

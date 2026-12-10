@@ -1,0 +1,593 @@
+//! Cold admission of optional local CUDA groups. The host keeps its callbacks,
+//! metadata and chunk accounting; the first member replays the device graph.
+use std::ffi::c_void;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+
+use crossbeam_utils::atomic::AtomicCell;
+use filtergraph_algorithms::*;
+use filtergraph_cuda::*;
+use filtergraph_fgn::{AlgorithmInstance, FgnDeclarationProperties, PluginInstance, abi};
+
+use super::adapter::{Cuda, Execution, Failure, Plan, Workspace};
+use super::context::{self, Device};
+
+type Shared = Arc<AtomicCell<Option<Box<Device<CudaExecutionGroup>>>>>;
+
+pub(super) struct Member {
+    shared: Shared,
+    index: usize,
+    outputs: Vec<bool>,
+}
+
+// Taking the graph transfers exclusive ownership to one callback. The host
+// serializes the whole group's callbacks, and this guard restores ownership
+// on errors and unwinding without allocating or reclaiming device storage.
+struct Borrowed<'a> {
+    shared: &'a AtomicCell<Option<Box<Device<CudaExecutionGroup>>>>,
+    graph: Option<Box<Device<CudaExecutionGroup>>>,
+}
+impl<'a> Borrowed<'a> {
+    fn take(shared: &'a AtomicCell<Option<Box<Device<CudaExecutionGroup>>>>) -> Result<Self, Failure> {
+        let graph = shared.take().ok_or(Failure::Invalid)?;
+        Ok(Self {
+            shared,
+            graph: Some(graph),
+        })
+    }
+    fn graph(&mut self) -> &mut CudaExecutionGroup {
+        self.graph.as_mut().expect("owned group").get_mut()
+    }
+}
+impl Drop for Borrowed<'_> {
+    fn drop(&mut self) {
+        self.shared.store(self.graph.take());
+    }
+}
+
+impl Member {
+    pub(super) fn process<D: Execution>(
+        &self,
+        mut inputs: AlgorithmInputs<'_, '_>,
+        mut outputs: AlgorithmOutputs<'_, '_>,
+    ) -> Result<AlgorithmProcessResult, Failure> {
+        let mut owned = Borrowed::take(&self.shared)?;
+        let group = owned.graph();
+        if group.is_faulted() {
+            return Err(Failure::Device);
+        }
+        if self.index == 0 && group.standalone(0).is_none() {
+            let input = if D::NAME == PixelCalibrationU16F32::NAME {
+                AlgorithmInput::U16(inputs.take::<u16>()?)
+            } else {
+                AlgorithmInput::F32(inputs.take::<f32>()?)
+            };
+            let result = context::preserve(|| match input {
+                AlgorithmInput::U16(values) => Ok(group.process_u16(values)?),
+                AlgorithmInput::F32(values) => Ok(group.process_f32(values)?),
+                _ => Err(Failure::Invalid),
+            });
+            if matches!(result, Err(Failure::Device)) {
+                group.fault();
+            }
+            let success = result?;
+            if !success {
+                // The same sample must reach the first original stage when
+                // graph validation enters permanent sequential fallback.
+                if matches!(
+                    D::NAME,
+                    ClosedLoopCorrectionF32::NAME | ClosedLoopIntegratorF32::NAME
+                ) {
+                    // A controller can start a group. Its second input is the
+                    // host's last committed delay, including after a reset.
+                    let feedback = AlgorithmInput::F32(inputs.take()?);
+                    inputs.finish()?;
+                    return execute::<D>(group, self.index, AlgorithmInputs::new(&[input, feedback]), outputs);
+                }
+                inputs.finish()?;
+                return execute::<D>(group, self.index, AlgorithmInputs::new(&[input]), outputs);
+            }
+        }
+        if group.standalone(self.index).is_some() {
+            return execute::<D>(group, self.index, inputs, outputs);
+        }
+        for (index, port) in D::PORTS
+            .iter()
+            .filter(|port| port.direction() == PortDirection::Output)
+            .enumerate()
+        {
+            match port.element_type() {
+                ElementType::F32 => {
+                    let output = outputs.take::<f32>()?;
+                    if self.outputs[index] {
+                        let cached = group.output(self.index, index).ok_or(Failure::Invalid)?;
+                        if cached.len() != output.len() {
+                            return Err(Failure::Invalid);
+                        }
+                        output.copy_from_slice(cached);
+                    }
+                }
+                ElementType::U8 if !self.outputs[index] => {
+                    let _ = outputs.take::<u8>()?;
+                }
+                _ => return Err(Failure::Invalid),
+            }
+        }
+        outputs.finish()?;
+        Ok(AlgorithmProcessResult::complete())
+    }
+
+    pub(super) fn reset<D: Execution>(&self) {
+        let Ok(mut owned) = Borrowed::take(&self.shared) else {
+            return;
+        };
+        let group = owned.graph();
+        if let Some(device) = group.standalone(self.index) {
+            if let Some(device) = device.downcast_mut::<D::Device>() {
+                D::clear(device);
+            }
+        } else if self.index == 0 {
+            group.reset();
+        }
+    }
+}
+
+struct Captured {
+    stage: CudaGroupStage,
+    workspace: *mut c_void,
+    install: unsafe fn(*mut c_void, Member),
+}
+
+unsafe fn install<D: Execution>(workspace: *mut c_void, member: Member) {
+    // SAFETY: capture created this pointer for exactly Workspace<D>, and the
+    // admission hook still owns the same quiescent host interval.
+    let workspace = unsafe { &mut *workspace.cast::<Workspace<D>>() };
+    workspace.group = Some(member);
+    // Reclaim the old standalone allocation on control, before activation.
+    drop(workspace.device.take());
+}
+
+unsafe fn capture<D: Execution>(
+    node: &abi::GroupNode,
+    wrap: fn(Box<D::Device>) -> CudaGroupStage,
+) -> Result<Captured, ()>
+where
+    D::Plan: Send + Sync,
+    D::ScalarProperties: FgnDeclarationProperties<Plan<D>, D::Parameters>,
+    AlgorithmInstance<Cuda<D>>: PluginInstance,
+{
+    if node.n_inputs as usize
+        != D::PORTS
+            .iter()
+            .filter(|p| p.direction() == PortDirection::Input)
+            .count()
+        || node.n_outputs as usize
+            != D::PORTS
+                .iter()
+                .filter(|p| p.direction() == PortDirection::Output)
+                .count()
+    {
+        return Err(());
+    }
+    // SAFETY: the admission loop validated these array pointers and lengths.
+    let inputs = unsafe { std::slice::from_raw_parts(node.inputs, node.n_inputs as usize) };
+    if D::PORTS
+        .iter()
+        .filter(|p| p.direction() == PortDirection::Input)
+        .zip(inputs)
+        .any(|(port, input)| {
+            (port.role() == PortRole::Parameter) != (input.flags & abi::GROUP_INPUT_PARAMETER != 0)
+        })
+    {
+        return Err(());
+    }
+    // SAFETY: the exported hook requires exact labels and instance types, no
+    // concurrent callbacks, adopted startup updates, and no previous process.
+    unsafe {
+        AlgorithmInstance::<Cuda<D>>::with_quiescent_state(node.instance, |plan, workspace| {
+            if workspace.failed || workspace.group.is_some() || workspace.device.is_none() {
+                return Err(());
+            }
+            let stage = wrap(Box::new(
+                context::preserve(|| D::capture(&plan.scientific, plan.initial.clone()).map_err(Failure::from)).map_err(|_| ())?,
+            ));
+            Ok(Captured {
+                stage,
+                workspace: (workspace as *mut Workspace<D>).cast(),
+                install: install::<D>,
+            })
+        })
+    }
+    .map_err(|_| ())?
+}
+
+unsafe fn capture_named(node: &abi::GroupNode) -> Result<Captured, ()> {
+    if node.instance.is_null() {
+        return Err(());
+    }
+    let name = super::filtergraph_algorithm_registry()
+        .and_then(|registry| registry.descriptor_name(node.descriptor))
+        .ok_or(())?
+        .to_str()
+        .map_err(|_| ())?;
+    macro_rules! declarations {
+        ($($d:ty => $stage:ident),* $(,)?) => { match name {
+            $(<$d>::NAME => {
+                // SAFETY: the registry identifies the exact declaration, and
+                // the host supplies its matching live and quiescent instance.
+                unsafe { capture::<$d>(node, CudaGroupStage::$stage) }
+            },)*
+            _ => Err(()),
+        } };
+    }
+    declarations!(
+        PixelCalibrationU16F32 => Calibration,
+        NdarrayCopyF32 => Copy,
+        PyramidPupilImageF32 => Pupils,
+        PyramidPupilReconstructorF32 => Reconstructor,
+        ClosedLoopCorrectionF32 => Controller,
+        ClosedLoopIntegratorF32 => Controller,
+        ControllerToVdmF32 => Projection,
+        VdmToPdmF32 => Projection,
+        PdmFeedbackToVdmF32 => Projection,
+        VdmFeedbackToControllerF32 => Projection,
+        PdmSystemFlatF32 => Offset,
+        PdmEngineeringOffsetF32 => Offset,
+        PdmCommandF32 => Command,
+        TipTiltCommandF32 => Command,
+    )
+}
+
+unsafe fn prepare(nodes: &[abi::GroupNode]) -> Result<(), ()> {
+    const { assert!(AtomicCell::<Option<Box<CudaExecutionGroup>>>::is_lock_free()) };
+    let mut captured = Vec::with_capacity(nodes.len());
+    let mut description = Vec::with_capacity(nodes.len());
+    let mut visibility = Vec::with_capacity(nodes.len());
+    for (index, node) in nodes.iter().enumerate() {
+        if node.inputs.is_null()
+            || node.outputs.is_null()
+            || node.n_inputs > 64
+            || node.n_outputs > 64
+            || nodes[..index]
+                .iter()
+                .any(|previous| previous.instance == node.instance)
+        {
+            return Err(());
+        }
+        // SAFETY: the C admission contract supplies arrays of the given sizes.
+        let inputs = unsafe { std::slice::from_raw_parts(node.inputs, node.n_inputs as usize) };
+        // SAFETY: the same contract applies to the output flags array.
+        let outputs = unsafe { std::slice::from_raw_parts(node.outputs, node.n_outputs as usize) };
+        let mut links = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            if input.flags & !(abi::GROUP_INPUT_PARAMETER | abi::GROUP_INPUT_FEEDBACK) != 0 {
+                return Err(());
+            }
+            if input.flags & abi::GROUP_INPUT_PARAMETER != 0 {
+                continue;
+            }
+            links.push(if input.node == abi::GROUP_INPUT_EXTERNAL {
+                if input.flags != 0 {
+                    return Err(());
+                }
+                CudaGroupInput::External
+            } else {
+                let producer = input.node as usize;
+                if producer >= nodes.len() || input.port >= nodes[producer].n_outputs {
+                    return Err(());
+                }
+                if input.flags & abi::GROUP_INPUT_FEEDBACK != 0 {
+                    CudaGroupInput::Feedback {
+                        node: producer,
+                        port: input.port as usize,
+                    }
+                } else {
+                    if producer >= index {
+                        return Err(());
+                    }
+                    CudaGroupInput::Link {
+                        node: producer,
+                        port: input.port as usize,
+                    }
+                }
+            });
+        }
+        if outputs
+            .iter()
+            .any(|flags| flags & !(abi::GROUP_OUTPUT_EXTERNAL | abi::GROUP_OUTPUT_DELAY) != 0)
+        {
+            return Err(());
+        }
+        let outputs: Vec<_> = outputs.iter().map(|flags| *flags != 0).collect();
+        // SAFETY: every node follows the hook's live, typed instance contract.
+        let capture = unsafe { capture_named(node) }?;
+        captured.push((capture.workspace, capture.install));
+        visibility.push(outputs.clone());
+        description.push(CudaGroupNode {
+            stage: capture.stage,
+            inputs: links,
+            outputs,
+        });
+    }
+    let group = Device::capture(|| CudaExecutionGroup::new(super::DEVICE, description))
+        .map_err(|_| ())?;
+    let shared = Arc::new(AtomicCell::new(Some(group)));
+    // All admission and allocation succeeds before changing any live workspace.
+    for (index, ((workspace, install), outputs)) in captured.into_iter().zip(visibility).enumerate()
+    {
+        // SAFETY: the captured workspace pointers stay exclusive until this
+        // cold hook returns, and each was checked distinct before capture.
+        unsafe {
+            install(
+                workspace,
+                Member {
+                    shared: shared.clone(),
+                    index,
+                    outputs,
+                },
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Optional FGN local group extension, called only by a quiescent control host.
+///
+/// # Safety
+/// All arrays and descriptors must remain live throughout the call.
+/// Each instance must have been instantiated by its paired descriptor.
+/// Startup transactions must already be adopted. No process/reset callback may
+/// have occurred and no callback may overlap this call. The host must serialize
+/// subsequent callbacks for all members, retain their order, and reject runtime
+/// updates to admitted groups. `-ENOTSUP` leaves every workspace unchanged.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn spa_fgn_prepare_group_v1(nodes: *const abi::GroupNode, n: u32) -> i32 {
+    if nodes.is_null() || !(2..=1024).contains(&n) {
+        return -abi::ENOTSUP;
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the caller provides the readable array and quiescent instances.
+        let nodes = unsafe { std::slice::from_raw_parts(nodes, n as usize) };
+        // SAFETY: all instances obey the same documented host contract.
+        context::preserve(|| unsafe { prepare(nodes) }.map_err(|_| Failure::Invalid))
+    }));
+    match result {
+        Ok(Ok(())) => 0,
+        Ok(Err(())) => -abi::ENOTSUP,
+        Err(_) => -abi::EFAULT,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_label_from_another_registry_is_not_our_descriptor() {
+        let owned = filtergraph_fgn::AlgorithmDescriptor::new::<Cuda<NdarrayCopyF32>>().unwrap();
+        let registry = crate::filtergraph_algorithm_registry().unwrap();
+        assert_eq!(registry.descriptor_name(owned.as_abi()), None);
+        assert_eq!(
+            registry.descriptor_name(registry.find(c"ndarray-copy-f32")),
+            Some(c"ndarray-copy-f32")
+        );
+    }
+
+    #[test]
+    fn declines_empty_and_oversized_groups_without_cuda() {
+        // SAFETY: null is explicitly admitted as a declined optional request.
+        assert_eq!(
+            unsafe { spa_fgn_prepare_group_v1(std::ptr::null(), 0) },
+            -abi::ENOTSUP
+        );
+        let node = abi::GroupNode {
+            descriptor: std::ptr::null(),
+            instance: std::ptr::null_mut(),
+            inputs: std::ptr::null(),
+            n_inputs: 0,
+            outputs: std::ptr::null(),
+            n_outputs: 0,
+        };
+        // SAFETY: n > 1024 is rejected without dereferencing the array.
+        assert_eq!(
+            unsafe { spa_fgn_prepare_group_v1(&node, 1025) },
+            -abi::ENOTSUP
+        );
+    }
+
+    #[test]
+    fn declines_incompatible_links_before_reading_instances() {
+        let input = [abi::GroupInput {
+            node: 1,
+            port: 0,
+            flags: 0,
+        }];
+        let output = [0];
+        let nodes = [0, 1].map(|_| abi::GroupNode {
+            descriptor: std::ptr::null(),
+            instance: std::ptr::null_mut(),
+            inputs: input.as_ptr(),
+            n_inputs: 1,
+            outputs: output.as_ptr(),
+            n_outputs: 1,
+        });
+        // SAFETY: arrays are live; the invalid forward edge is rejected before
+        // instance access. This needs neither an initialized plugin nor CUDA.
+        assert_eq!(
+            unsafe { spa_fgn_prepare_group_v1(nodes.as_ptr(), 2) },
+            -abi::ENOTSUP
+        );
+    }
+
+    struct Buffer {
+        values: Box<[f32]>,
+        chunk: Box<abi::SpaChunk>,
+        _data: Box<abi::SpaData>,
+        header: Box<abi::SpaMetaHeader>,
+        _meta: Box<abi::SpaMeta>,
+        buffer: Box<abi::SpaBuffer>,
+        format: *const abi::Format,
+    }
+    impl Buffer {
+        fn new(values: [f32; 4], format: *const abi::Format) -> Self {
+            let mut values: Box<[f32]> = Box::new(values);
+            let mut chunk = Box::new(abi::SpaChunk {
+                offset: 4,
+                size: 8,
+                stride: 4,
+                flags: 0,
+            });
+            let mut data = Box::new(abi::SpaData {
+                type_: 0,
+                flags: 0,
+                fd: -1,
+                mapoffset: 0,
+                maxsize: 16,
+                data: values.as_mut_ptr().cast(),
+                chunk: &mut *chunk,
+            });
+            let mut header = Box::new(abi::SpaMetaHeader {
+                flags: 0,
+                offset: 0,
+                pts: 0,
+                dts_offset: 0,
+                seq: 0,
+            });
+            let mut meta = Box::new(abi::SpaMeta {
+                type_: abi::META_HEADER,
+                size: size_of::<abi::SpaMetaHeader>() as u32,
+                data: (&mut *header as *mut abi::SpaMetaHeader).cast(),
+            });
+            let buffer = Box::new(abi::SpaBuffer {
+                n_metas: 1,
+                n_datas: 1,
+                metas: &mut *meta,
+                datas: &mut *data,
+            });
+            Self {
+                values,
+                chunk,
+                _data: data,
+                header,
+                _meta: meta,
+                buffer,
+                format,
+            }
+        }
+        fn view(&mut self) -> abi::Buffer {
+            abi::Buffer {
+                buffer: &mut *self.buffer,
+                format: self.format,
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires CUDA"]
+    fn copy_group_preserves_host_callbacks_and_private_payloads() {
+        let descriptor = crate::filtergraph_algorithm_registry()
+            .unwrap()
+            .find(c"ndarray-copy-f32");
+        assert!(!descriptor.is_null());
+        let executor = abi::Executor {
+            struct_size: size_of::<abi::Executor>() as u32,
+            version: abi::EXECUTOR_VERSION,
+            flags: 0,
+            n_lanes: 1,
+            data: std::ptr::null_mut(),
+            run_dense_f32: None,
+            run_lanes: None,
+            cache_line_size: 0,
+            reserved: 0,
+        };
+        let mut instances = [std::ptr::null_mut(); 2];
+        // SAFETY: descriptor, executor and both instances stay live through
+        // cleanup; callbacks are sequential and admission precedes processing.
+        unsafe {
+            let descriptor = &*descriptor;
+            for instance in &mut instances {
+                assert_eq!(
+                    (descriptor.instantiate.unwrap())(
+                        descriptor,
+                        c"{\"extent\":2,\"schema\":\"test.values/1\"}".as_ptr(),
+                        &executor,
+                        instance
+                    ),
+                    0
+                );
+            }
+            let first = [abi::GroupInput {
+                node: abi::GROUP_INPUT_EXTERNAL,
+                port: 0,
+                flags: 0,
+            }];
+            let second = [abi::GroupInput {
+                node: 0,
+                port: 0,
+                flags: 0,
+            }];
+            let private = [0];
+            let visible = [abi::GROUP_OUTPUT_EXTERNAL];
+            let nodes = [
+                abi::GroupNode {
+                    descriptor,
+                    instance: instances[0],
+                    inputs: first.as_ptr(),
+                    n_inputs: 1,
+                    outputs: private.as_ptr(),
+                    n_outputs: 1,
+                },
+                abi::GroupNode {
+                    descriptor,
+                    instance: instances[1],
+                    inputs: second.as_ptr(),
+                    n_inputs: 1,
+                    outputs: visible.as_ptr(),
+                    n_outputs: 1,
+                },
+            ];
+            assert_eq!(spa_fgn_prepare_group_v1(nodes.as_ptr(), 2), 0);
+            assert_eq!(spa_fgn_prepare_group_v1(nodes.as_ptr(), 2), -abi::ENOTSUP);
+            let mut format = std::ptr::null();
+            assert_eq!(
+                (descriptor.get_port_format.unwrap())(instances[0], 0, &mut format),
+                0
+            );
+            let mut input = Buffer::new([99.0, 2.0, -3.0, 99.0], format);
+            input.header.seq = 42;
+            input.header.pts = 1234;
+            let mut middle = Buffer::new([77.0; 4], format);
+            let mut output = Buffer::new([88.0; 4], format);
+            output.chunk.size = 0;
+            assert_eq!(
+                (descriptor.process.unwrap())(
+                    instances[0],
+                    &input.view(),
+                    1,
+                    &mut middle.view(),
+                    1
+                ),
+                0
+            );
+            assert_eq!(middle.values.as_ref(), &[77.0; 4]);
+            assert_eq!(middle.chunk.size, 8);
+            assert_eq!((middle.header.seq, middle.header.pts), (42, 1234));
+            assert_eq!(
+                (descriptor.process.unwrap())(
+                    instances[1],
+                    &middle.view(),
+                    1,
+                    &mut output.view(),
+                    1
+                ),
+                0
+            );
+            assert_eq!(output.values.as_ref(), &[88.0, 2.0, -3.0, 88.0]);
+            assert_eq!((output.chunk.offset, output.chunk.size), (4, 8));
+            assert_eq!((output.header.seq, output.header.pts), (42, 1234));
+            for instance in instances {
+                (descriptor.cleanup.unwrap())(instance);
+            }
+        }
+    }
+}

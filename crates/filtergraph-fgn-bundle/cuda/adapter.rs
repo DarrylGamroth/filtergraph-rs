@@ -68,18 +68,19 @@ impl From<Error> for Failure {
 pub(super) struct Cuda<D>(PhantomData<D>);
 
 pub(super) struct Plan<D: Execution> {
-    scientific: D::Plan,
+    pub(super) scientific: D::Plan,
     // Only declarations whose configuration carries extra construction state
     // retain it across updates (for example the leaky integrator's initial value).
-    initial: Option<D::Configuration>,
+    pub(super) initial: Option<D::Configuration>,
     // Control installs a new graph. The data loop hands back the old one
     // before the publication store admits another preparation.
     exchange: AtomicCell<Option<Box<Device<D::Device>>>>,
 }
 
 pub(super) struct Workspace<D: Execution> {
-    device: Box<Device<D::Device>>,
-    failed: bool,
+    pub(super) device: Option<Box<Device<D::Device>>>,
+    pub(super) failed: bool,
+    pub(super) group: Option<super::group::Member>,
 }
 
 impl<D: Execution> Plan<D> {
@@ -140,8 +141,9 @@ impl<D: Execution> AlgorithmDeclaration for Cuda<D> {
                 exchange: AtomicCell::new(None),
             },
             Workspace {
-                device,
+                device: Some(device),
                 failed: false,
+                group: None,
             },
             formats,
         ))
@@ -167,7 +169,11 @@ impl<D: Execution> AlgorithmDeclaration for Cuda<D> {
 
     fn reset(_: &Self::Plan, state: &mut Self::Workspace) {
         if !state.failed {
-            D::clear(state.device.get_mut());
+            if let Some(member) = &state.group {
+                member.reset::<D>();
+            } else if let Some(device) = &mut state.device {
+                D::clear(device.get_mut());
+            }
         }
     }
 
@@ -180,7 +186,12 @@ impl<D: Execution> AlgorithmDeclaration for Cuda<D> {
         if state.failed {
             return Err(Failure::Device);
         }
-        let result = context::preserve(|| D::execute(state.device.get_mut(), inputs, outputs));
+        let result = if let Some(member) = &state.group {
+            member.process::<D>(inputs, outputs)
+        } else {
+            let device = state.device.as_mut().ok_or(Invalid)?;
+            context::preserve(|| D::execute(device.get_mut(), inputs, outputs))
+        };
         state.failed = matches!(result, Err(Failure::Device));
         result
     }
@@ -191,15 +202,18 @@ impl<D: Execution> Cuda<D> {
         if state.failed {
             return Err(Failure::Device);
         }
+        let Some(current) = &mut state.device else {
+            return Err(Invalid);
+        };
         let Some(mut next) = plan.exchange.take() else {
             state.failed = true;
             return Err(Invalid);
         };
         let result = context::preserve(|| {
-            D::inherit(next.get_mut(), state.device.get()).map_err(Failure::from)
+            D::inherit(next.get_mut(), current.get()).map_err(Failure::from)
         });
         if result.is_ok() {
-            std::mem::swap(&mut next, &mut state.device);
+            std::mem::swap(&mut next, current);
         } else {
             state.failed = true;
         }

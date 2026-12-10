@@ -810,3 +810,28 @@ impl CudaClosedLoopIntegrator {
         )
     }
 }
+
+impl CudaClosedLoopIntegrator {
+    pub(crate) fn group_step(
+        &self,
+        phase: crate::group::Phase,
+    ) -> Result<crate::group::Step<'_>, Error> {
+        let b = &self.replay.prepared.buffers;
+        let controller = b
+            .closed_loop
+            .as_ref()
+            .ok_or(Error::Invalid("missing feedback"))?;
+        if controller.validity.is_some() {
+            return Err(Error::Invalid("controller needs a validity decision"));
+        }
+        let mut step = self.replay.group_step(phase, &b.input)?;
+        step.feedback = Some(slice(&controller.feedback));
+        step.outputs.push(slice(&controller.state[phase.slot]));
+        Ok(step)
+    }
+
+    pub(crate) fn accept_group_slot(&mut self, slot: usize) {
+        self.replay.accept_group_slot(slot);
+        self.plan.publish();
+    }
+}

@@ -355,3 +355,30 @@ impl CudaGraph {
         })
     }
 }
+
+impl<I> CudaHostGraph<I, f32> {
+    pub(crate) fn group_step(&self, calibration: bool) -> Result<crate::group::Step<'_>, Error> {
+        let builder = &self.graph.prepared.builder;
+        if self.graph.faulted {
+            return Err(Error::Faulted);
+        }
+        match (calibration, builder.operations.as_slice()) {
+            (true, [Operation::Calibrate { .. }]) | (false, [Operation::Copy { .. }]) => {}
+            _ => return Err(Error::Invalid("expected one calibration or array copy")),
+        }
+        Ok(crate::group::Step::new(
+            &builder.stream,
+            [self.input.address, self.input.len as u64],
+            [self.output.address, self.output.len as u64],
+        ))
+    }
+}
+
+impl CudaHostGraph<u16, f32> {
+    pub(crate) fn enqueue_calibration(&self, stream: &Arc<Stream>) -> Result<(), Error> {
+        let builder = &self.graph.prepared.builder;
+        // SAFETY: Group admission checks for a single calibration in the same
+        // context. The group owns the builder until the capture stream is idle.
+        unsafe { builder.operations[0].enqueue(stream) }
+    }
+}
