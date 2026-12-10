@@ -42,6 +42,7 @@ pub use resident_vector::curvature::CudaCurvature;
 pub use resident_vector::differential_pupils::{CudaBiOEdgeImage, CudaPyramidImage};
 pub use resident_vector::exposure_mean::CudaExposureMean;
 pub use resident_vector::indexed_reconstruction::CudaIncrementalDenseReconstructor;
+pub use resident_vector::mirror_projection::CudaMirrorProjection;
 pub use resident_vector::ml_llowfs::CudaMlLlowfs;
 pub use resident_vector::pyramid_reconstruction::CudaPyramidReconstructor;
 pub use resident_vector::reconstruction::CudaDenseVectorReconstructor;
@@ -76,6 +77,18 @@ use gpu::{DeviceMatrix, Gpu};
 pub enum Error {
     #[error("{0}")]
     Invalid(&'static str),
+    #[error(transparent)]
+    ControllerProjection(#[from] filtergraph_algorithms::ControllerProjectionError),
+    #[error(transparent)]
+    ControllerToVdm(#[from] filtergraph_algorithms::ControllerToVdmError),
+    #[error(transparent)]
+    VdmFeedbackToController(#[from] filtergraph_algorithms::VdmFeedbackToControllerError),
+    #[error(transparent)]
+    PdmProjection(#[from] filtergraph_algorithms::PdmProjectionError),
+    #[error(transparent)]
+    VdmToPdm(#[from] filtergraph_algorithms::VdmToPdmError),
+    #[error(transparent)]
+    PdmFeedbackToVdm(#[from] filtergraph_algorithms::PdmFeedbackToVdmError),
     #[error(transparent)]
     PyramidPixels(#[from] filtergraph_algorithms::PyramidPixelError),
     #[error(transparent)]

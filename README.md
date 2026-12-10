@@ -278,7 +278,7 @@ the column-major signal from `output_device_address()` after completion.
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Fifty-eight have Rust CUDA execution paths with the scopes shown below.
+declarations. Sixty-two have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
@@ -292,6 +292,7 @@ declarations. Fifty-eight have Rust CUDA execution paths with the scopes shown b
 | `CudaVectorGraph` | `vector-linear-combination-f32`, `vector-offset-f32` | Resident operands, standalone or fused execution, and conditional publication |
 | `CudaPdmOffsetGraph` | `pdm-system-flat-f32`, `pdm-engineering-offset-f32` | Physical actuator commands, standalone or fused in system-flat then engineering-offset order |
 | `CudaVdmShapeOffset` | `vdm-shape-offset-f32` | Resident independent VDM commands with a prepared physical shape offset |
+| `CudaMirrorProjection` | `controller-to-vdm-f32`, `vdm-feedback-to-controller-f32`, `vdm-to-pdm-f32`, `pdm-feedback-to-vdm-f32` | Resident controller and mirror projections with identity, dense and sparse storage, active actuator roles and grouped extrapolation |
 | `CudaCommandConditioning` | `pdm-command-f32`, `tip-tilt-command-f32`, `vector-conditioning-f32` | Range and optional slew conditioning with resident demanded command, feedback and history |
 | `CudaModalCorrection` | `optical-gain-correction-f32`, `physical-offset-reference-f32` | Standalone or fused modal correction with resident operands and matched physical-offset telemetry |
 | `CudaCurvature` | `curvature-paired-image-f32`, `curvature-paired-channel-f32` | Signature-admitted, complete-frame curvature signal with resident calibration and direct GPU input and output |
