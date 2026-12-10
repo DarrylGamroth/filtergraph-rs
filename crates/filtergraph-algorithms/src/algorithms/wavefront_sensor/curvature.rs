@@ -3,7 +3,7 @@
 //! column-then-row order, the source epsilon policy, and finite-overflow scaling.
 use super::pyramid_image::{area, column_major_to_row_major, finite, support};
 use crate::AlgorithmPlan;
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::fmt;
 
 /// Invalid paired-curvature calibration/storage or a rejected acquired sample.
@@ -33,11 +33,12 @@ impl fmt::Display for CurvaturePairedSignalError {
 }
 impl core::error::Error for CurvaturePairedSignalError {}
 
+/// Support, reference, branch scaling and signature shared by both curvature geometries.
 #[derive(Clone, Debug)]
-struct CurvatureCalibration {
+pub struct CurvatureCalibration {
     signal_size: (usize, usize),
-    support: Box<[bool]>,
-    reference_signal: Box<[f32]>,
+    support: Arc<[bool]>,
+    reference_signal: Arc<[f32]>,
     branch_scales: [f32; 2],
     calibration_signature: u64,
 }
@@ -65,13 +66,30 @@ impl CurvatureCalibration {
         }
         Ok(Self {
             signal_size,
-            support: mask,
-            reference_signal: reference.into_boxed_slice(),
+            support: mask.into(),
+            reference_signal: reference.into(),
             branch_scales: scales,
             calibration_signature: signature,
         })
     }
-    fn with_support(&self, v: &[bool]) -> Result<Self, CurvaturePairedSignalError> {
+    /// Full-grid support in row-major calibration storage order.
+    pub fn support(&self) -> &[bool] {
+        &self.support
+    }
+    /// Full-grid reference in row-major calibration storage order.
+    pub fn reference_signal(&self) -> &[f32] {
+        &self.reference_signal
+    }
+    /// Positive and negative defocus scales, respectively.
+    pub const fn branch_scales(&self) -> &[f32; 2] {
+        &self.branch_scales
+    }
+    /// Signature admitted for the next acquired frame.
+    pub const fn calibration_signature(&self) -> u64 {
+        self.calibration_signature
+    }
+    /// Replace the full row-major support.
+    pub fn with_support(&self, v: &[bool]) -> Result<Self, CurvaturePairedSignalError> {
         if v.len() != self.support.len() {
             return Err(CurvaturePairedSignalError::Configuration);
         }
@@ -79,7 +97,8 @@ impl CurvatureCalibration {
         c.support = v.into();
         Ok(c)
     }
-    fn with_reference(&self, v: &[f32]) -> Result<Self, CurvaturePairedSignalError> {
+    /// Replace the finite row-major reference.
+    pub fn with_reference(&self, v: &[f32]) -> Result<Self, CurvaturePairedSignalError> {
         if v.len() != self.reference_signal.len() || !finite(v) {
             return Err(CurvaturePairedSignalError::Configuration);
         }
@@ -87,7 +106,8 @@ impl CurvatureCalibration {
         c.reference_signal = v.into();
         Ok(c)
     }
-    fn with_scales(&self, v: &[f32]) -> Result<Self, CurvaturePairedSignalError> {
+    /// Replace the finite positive branch scales.
+    pub fn with_branch_scales(&self, v: &[f32]) -> Result<Self, CurvaturePairedSignalError> {
         if v.len() != 2 || v.iter().any(|&v| !v.is_finite() || v <= 0.0) {
             return Err(CurvaturePairedSignalError::Configuration);
         }
@@ -95,13 +115,12 @@ impl CurvatureCalibration {
         c.branch_scales = [v[0], v[1]];
         Ok(c)
     }
-    fn with_signature(&self, v: &[u64]) -> Result<Self, CurvaturePairedSignalError> {
-        if v.len() != 1 {
-            return Err(CurvaturePairedSignalError::Configuration);
+    /// Adopt the calibration signature accepted by subsequent frames.
+    pub fn with_calibration_signature(&self, signature: u64) -> Self {
+        Self {
+            calibration_signature: signature,
+            ..self.clone()
         }
-        let mut c = self.clone();
-        c.calibration_signature = v[0];
-        Ok(c)
     }
     fn check(
         &self,
@@ -192,6 +211,14 @@ impl CurvaturePairedImagePlan {
             calibration,
         })
     }
+    /// Extent of each branch in detector rows and columns.
+    pub const fn branch_size(&self) -> (usize, usize) {
+        self.branch_size
+    }
+    /// Positive then negative branch origin, each in detector row and column.
+    pub const fn branch_origins(&self) -> [[usize; 2]; 2] {
+        self.branch_origins
+    }
     /// Full detector rows and columns.
     pub const fn image_size(&self) -> (usize, usize) {
         self.image_size
@@ -244,6 +271,14 @@ impl CurvaturePairedChannelPlan {
             calibration,
         })
     }
+    /// Input row for each branch, positive then negative.
+    pub const fn branch_rows(&self) -> [usize; 2] {
+        self.branch_rows
+    }
+    /// Input channel for each signal coordinate in column-major signal order.
+    pub fn channel_offsets(&self) -> &[usize] {
+        &self.channel_offsets
+    }
     /// Complete branch-by-channel input dimensions.
     pub const fn input_size(&self) -> (usize, usize) {
         self.input_size
@@ -262,6 +297,10 @@ impl CurvaturePairedChannelPlan {
 macro_rules! calibration_replacements {
     ($plan:ty) => {
         impl $plan {
+            /// Active calibration with construction-order conversion already applied.
+            pub const fn calibration(&self) -> &CurvatureCalibration {
+                &self.calibration
+            }
             /// Replace row-major full-grid support; an empty support is allowed.
             pub fn with_support(&self, v: &[bool]) -> Result<Self, CurvaturePairedSignalError> {
                 let mut p = self.clone();
@@ -280,7 +319,7 @@ macro_rules! calibration_replacements {
                 v: &[f32],
             ) -> Result<Self, CurvaturePairedSignalError> {
                 let mut p = self.clone();
-                p.calibration = p.calibration.with_scales(v)?;
+                p.calibration = p.calibration.with_branch_scales(v)?;
                 Ok(p)
             }
             /// Replace the active calibration signature.
@@ -288,8 +327,11 @@ macro_rules! calibration_replacements {
                 &self,
                 v: &[u64],
             ) -> Result<Self, CurvaturePairedSignalError> {
+                let &[signature] = v else {
+                    return Err(CurvaturePairedSignalError::Configuration);
+                };
                 let mut p = self.clone();
-                p.calibration = p.calibration.with_signature(v)?;
+                p.calibration = p.calibration.with_calibration_signature(signature);
                 Ok(p)
             }
         }

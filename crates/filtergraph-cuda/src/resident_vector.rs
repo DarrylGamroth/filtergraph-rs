@@ -1,4 +1,7 @@
 //! Captured single-kernel replay with failure-atomic vector publication.
+#[forbid(unsafe_code)]
+pub(crate) mod curvature;
+
 use std::sync::Arc;
 
 use cuda_core::{DriverError, launch_kernel_on_stream};
@@ -75,22 +78,86 @@ struct CommandBuffers {
     slew: Option<Slew>,
 }
 
-struct Prepared {
+pub(crate) struct VectorBuffers {
+    operands: Vec<DeviceBuffer<f32>>,
+    command: Option<CommandBuffers>,
+    scales: Option<(f32, f32)>,
+}
+
+// Every implementation pairs its argument order with one of the embedded kernel entries.
+// Slice packets precede the 32-bit scalar arguments. FP32 scalars retain their exact bits.
+struct Arguments {
+    slices: Vec<[u64; 2]>,
+    scalars: Vec<u32>,
+}
+
+fn slice<T>(buffer: &DeviceBuffer<T>) -> [u64; 2] {
+    kernel_slice::<T>(buffer.cu_deviceptr(), buffer.len() as u64)
+}
+
+trait Bindings {
+    fn arguments(
+        &self,
+        slot: usize,
+        previous: Option<&DeviceBuffer<f32>>,
+        output: &DeviceBuffer<f32>,
+        status: &DeviceBuffer<u32>,
+    ) -> Arguments;
+    fn initial_current(&self) -> Option<&DeviceBuffer<f32>> {
+        None
+    }
+}
+
+impl Bindings for VectorBuffers {
+    fn arguments(
+        &self,
+        slot: usize,
+        previous: Option<&DeviceBuffer<f32>>,
+        output: &DeviceBuffer<f32>,
+        status: &DeviceBuffer<u32>,
+    ) -> Arguments {
+        let mut slices: Vec<_> = self.operands.iter().map(slice).collect();
+        if let Some(command) = &self.command {
+            let empty = kernel_slice::<f32>(0, 0);
+            slices.push(
+                command
+                    .slew
+                    .as_ref()
+                    .map_or(empty, |slew| slice(&slew.limits)),
+            );
+            slices.push(previous.map_or(empty, slice));
+        }
+        slices.push(slice(output));
+        if let Some(command) = &self.command {
+            slices.push(slice(&command.feedback[slot]));
+        }
+        slices.push(slice(status));
+        let scalars = self
+            .scales
+            .map_or_else(Vec::new, |(a, b)| vec![a.to_bits(), b.to_bits()]);
+        Arguments { slices, scalars }
+    }
+
+    fn initial_current(&self) -> Option<&DeviceBuffer<f32>> {
+        Some(&self.command.as_ref()?.slew.as_ref()?.initial)
+    }
+}
+
+struct Prepared<B> {
     // Destroy graph executables before buffers referenced by their nodes.
     graphs: [Graph; 2],
     initial_graphs: Option<[Graph; 2]>,
     _function: Function,
     stream: Arc<Stream>,
-    operands: Vec<DeviceBuffer<f32>>,
+    buffers: B,
     outputs: [DeviceBuffer<f32>; 2],
-    command: Option<CommandBuffers>,
     _status: DeviceBuffer<u32>,
     host_status: PinnedHostBuffer<u32>,
     staging: PinnedHostBuffer<f32>,
 }
 
-pub(crate) struct ResidentVector {
-    prepared: GraphResources<Prepared>,
+pub(crate) struct ResidentVector<B = VectorBuffers> {
+    prepared: GraphResources<Prepared<B>>,
     published: Option<usize>,
     use_initial_current: bool,
     faulted: bool,
@@ -103,7 +170,6 @@ impl ResidentVector {
         extent: usize,
         operation: VectorOperation<'_>,
     ) -> Result<Self, Error> {
-        byte_extent::<f32>(extent)?;
         // Select the entry point and its complete ABI together before capture.
         use VectorOperation::*;
         let (kernel, scales, parameters): (_, _, &[&[f32]]) = match operation {
@@ -139,82 +205,117 @@ impl ResidentVector {
         if parameters.iter().any(|p| p.len() != extent) {
             return Err(Error::Invalid("vector parameter extent differs from input"));
         }
+        Self::prepare(device, extent, extent, kernel, |stream| {
+            let mut operands = vec![DeviceBuffer::<f32>::zeroed(stream, extent)?];
+            if scales.is_some() {
+                operands.push(DeviceBuffer::zeroed(stream, extent)?);
+            }
+            for parameter in parameters {
+                operands.push(parameter_buffer(stream, parameter)?);
+            }
+            let command = if let CommandConditioning(plan, initial) = operation {
+                if initial.len() != extent {
+                    return Err(Error::Invalid(
+                        "initial command extent differs from request",
+                    ));
+                }
+                let slew = plan
+                    .slew_limits()
+                    .map(|limits| -> Result<_, Error> {
+                        Ok(Slew {
+                            limits: parameter_buffer(stream, limits)?,
+                            initial: parameter_buffer(stream, initial)?,
+                        })
+                    })
+                    .transpose()?;
+                Some(CommandBuffers {
+                    feedback: [
+                        DeviceBuffer::zeroed(stream, extent)?,
+                        DeviceBuffer::zeroed(stream, extent)?,
+                    ],
+                    slew,
+                })
+            } else {
+                None
+            };
+            Ok(VectorBuffers {
+                operands,
+                command,
+                scales,
+            })
+        })
+    }
+
+    pub(crate) fn address(&self, index: usize) -> u64 {
+        self.prepared.buffers.operands[index].cu_deviceptr()
+    }
+
+    pub(crate) fn upload(
+        &mut self,
+        index: usize,
+        values: &[f32],
+        extent_error: Error,
+    ) -> Result<(), Error> {
+        self.upload_operand(|b| &b.operands[index], values, extent_error)
+    }
+
+    pub(crate) fn feedback_device_address(&self) -> Result<u64, Error> {
+        let slot = self.published_slot()?;
+        let command = self
+            .prepared
+            .buffers
+            .command
+            .as_ref()
+            .ok_or(Error::Invalid("vector has no constraint feedback"))?;
+        Ok(command.feedback[slot].cu_deviceptr())
+    }
+
+    pub(crate) fn download_feedback(
+        &mut self,
+        output: &mut [f32],
+        extent_error: Error,
+    ) -> Result<(), Error> {
+        self.download(self.feedback_device_address()?, output, extent_error)
+    }
+}
+
+impl<B> ResidentVector<B> {
+    fn prepare(
+        device: usize,
+        input_len: usize,
+        output_len: usize,
+        kernel: &str,
+        prepare_buffers: impl FnOnce(&Arc<Stream>) -> Result<B, Error>,
+    ) -> Result<Self, Error>
+    where
+        B: Bindings,
+    {
+        let lanes = input_len.max(output_len);
+        byte_extent::<f32>(lanes)?;
         let lifecycle = lock_lifecycle();
         let stream = kernel_stream(device)?;
         let function = load_kernels(&stream)?.load_function(kernel)?;
-        let mut operands = vec![DeviceBuffer::<f32>::zeroed(&stream, extent)?];
-        if scales.is_some() {
-            operands.push(DeviceBuffer::zeroed(&stream, extent)?);
-        }
-        for parameter in parameters {
-            operands.push(parameter_buffer(&stream, parameter)?);
-        }
+        let buffers = prepare_buffers(&stream)?;
         let outputs = [
-            DeviceBuffer::zeroed(&stream, extent)?,
-            DeviceBuffer::zeroed(&stream, extent)?,
+            DeviceBuffer::zeroed(&stream, output_len)?,
+            DeviceBuffer::zeroed(&stream, output_len)?,
         ];
-        let command = if let CommandConditioning(plan, initial) = operation {
-            if initial.len() != extent {
-                return Err(Error::Invalid(
-                    "initial command extent differs from request",
-                ));
-            }
-            let slew = plan
-                .slew_limits()
-                .map(|limits| -> Result<_, Error> {
-                    Ok(Slew {
-                        limits: parameter_buffer(&stream, limits)?,
-                        initial: parameter_buffer(&stream, initial)?,
-                    })
-                })
-                .transpose()?;
-            Some(CommandBuffers {
-                feedback: [
-                    DeviceBuffer::zeroed(&stream, extent)?,
-                    DeviceBuffer::zeroed(&stream, extent)?,
-                ],
-                slew,
-            })
-        } else {
-            None
-        };
         let status = DeviceBuffer::<u32>::zeroed(&stream, 1)?;
         let mut host_status = pinned::<u32>(stream.context(), 1)?;
-        let staging = pinned::<f32>(stream.context(), extent)?;
+        let staging = pinned::<f32>(stream.context(), lanes)?;
         stream.synchronize()?;
 
-        let blocks = (extent as u32).div_ceil(THREADS);
-        let mut capture_output = |slot: usize, previous: u64| {
-            let len = extent as u64;
-            let mut slices: Vec<_> = operands
-                .iter()
-                .map(|buffer| kernel_slice::<f32>(buffer.cu_deviceptr(), buffer.len() as u64))
-                .collect();
-            if let Some(command) = &command {
-                if let Some(slew) = &command.slew {
-                    slices.extend([
-                        kernel_slice::<f32>(slew.limits.cu_deviceptr(), slew.limits.len() as u64),
-                        kernel_slice::<f32>(previous, len),
-                    ]);
-                } else {
-                    // Rust requires a non-null aligned pointer even for an empty slice.
-                    let empty = kernel_slice::<f32>(0, 0);
-                    slices.extend([empty, empty]);
-                }
-            }
-            slices.push(kernel_slice::<f32>(outputs[slot].cu_deviceptr(), len));
-            if let Some(command) = &command {
-                slices.push(kernel_slice::<f32>(
-                    command.feedback[slot].cu_deviceptr(),
-                    len,
-                ));
-            }
-            slices.push(kernel_slice::<u32>(status.cu_deviceptr(), 1));
+        let blocks = (lanes as u32).div_ceil(THREADS);
+        let mut capture_output = |slot: usize, previous: Option<&DeviceBuffer<f32>>| {
+            let args = buffers.arguments(slot, previous, &outputs[slot], &status);
             capture(&stream, || {
-                let mut args: Vec<_> = slices.iter().flatten().map(kernel_arg).collect();
-                if let Some((a, b)) = &scales {
-                    args.extend([kernel_arg(a), kernel_arg(b)]);
-                }
+                let mut args: Vec<_> = args
+                    .slices
+                    .iter()
+                    .flatten()
+                    .map(kernel_arg)
+                    .chain(args.scalars.iter().map(kernel_arg))
+                    .collect();
                 // SAFETY: The selected entry and slice order match the embedded PTX.
                 // Launch one 256-thread block per chunk, satisfying its 1D contract.
                 // The candidate and atomic status are disjoint from every input.
@@ -237,14 +338,16 @@ impl ResidentVector {
         };
         // Each candidate reads the last publication in the opposite slot. A reset
         // instead selects the immutable initial state until the next successful frame.
-        let slew = command.as_ref().and_then(|c| c.slew.as_ref());
+        let initial = buffers.initial_current();
         let graphs = [
-            capture_output(0, slew.map_or(0, |_| outputs[1].cu_deviceptr()))?,
-            capture_output(1, slew.map_or(0, |_| outputs[0].cu_deviceptr()))?,
+            capture_output(0, initial.map(|_| &outputs[1]))?,
+            capture_output(1, initial.map(|_| &outputs[0]))?,
         ];
-        let initial_graphs = if let Some(slew) = slew {
-            let initial = slew.initial.cu_deviceptr();
-            Some([capture_output(0, initial)?, capture_output(1, initial)?])
+        let initial_graphs = if let Some(initial) = initial {
+            Some([
+                capture_output(0, Some(initial))?,
+                capture_output(1, Some(initial))?,
+            ])
         } else {
             None
         };
@@ -257,9 +360,8 @@ impl ResidentVector {
                     initial_graphs,
                     _function: function,
                     stream,
-                    operands,
+                    buffers,
                     outputs,
-                    command,
                     _status: status,
                     host_status,
                     staging,
@@ -282,11 +384,7 @@ impl ResidentVector {
     }
 
     pub(crate) fn extent(&self) -> usize {
-        self.prepared.staging.len()
-    }
-
-    pub(crate) fn address(&self, index: usize) -> u64 {
-        self.prepared.operands[index].cu_deviceptr()
+        self.prepared.outputs[0].len()
     }
 
     pub(crate) fn ensure_healthy(&self) -> Result<(), Error> {
@@ -297,19 +395,20 @@ impl ResidentVector {
         }
     }
 
-    pub(crate) fn upload(
+    fn upload_operand(
         &mut self,
-        index: usize,
+        operand: impl FnOnce(&B) -> &DeviceBuffer<f32>,
         values: &[f32],
         extent_error: Error,
     ) -> Result<(), Error> {
         self.ensure_healthy()?;
-        let address = self.address(index);
         let prepared = &mut *self.prepared;
-        if values.len() != prepared.staging.len() {
+        let buffer = operand(&prepared.buffers);
+        if values.len() != buffer.len() {
             return Err(extent_error);
         }
-        prepared.staging.copy_from_slice(values);
+        let address = buffer.cu_deviceptr();
+        prepared.staging[..values.len()].copy_from_slice(values);
         // The full-sized destination is an input or adopted parameter of this graph.
         // Wait for a submitted DMA before making staging available for another call.
         let transfer = unsafe {
@@ -373,16 +472,6 @@ impl ResidentVector {
         Ok(self.prepared.outputs[self.published_slot()?].cu_deviceptr())
     }
 
-    pub(crate) fn feedback_device_address(&self) -> Result<u64, Error> {
-        let slot = self.published_slot()?;
-        let command = self
-            .prepared
-            .command
-            .as_ref()
-            .ok_or(Error::Invalid("vector has no constraint feedback"))?;
-        Ok(command.feedback[slot].cu_deviceptr())
-    }
-
     /// Copy the last published vector to the host on request.
     pub(crate) fn download_output(
         &mut self,
@@ -392,14 +481,6 @@ impl ResidentVector {
         self.download(self.output_device_address()?, output, extent_error)
     }
 
-    pub(crate) fn download_feedback(
-        &mut self,
-        output: &mut [f32],
-        extent_error: Error,
-    ) -> Result<(), Error> {
-        self.download(self.feedback_device_address()?, output, extent_error)
-    }
-
     fn download(
         &mut self,
         address: u64,
@@ -407,10 +488,10 @@ impl ResidentVector {
         extent_error: Error,
     ) -> Result<(), Error> {
         let prepared = &mut *self.prepared;
-        if output.len() != prepared.staging.len() {
+        if output.len() != prepared.outputs[0].len() {
             return Err(extent_error);
         }
-        // Output and staging cover the same full vector. Staging remains owned
+        // Staging covers the full published output. It remains owned
         // through DMA completion and the caller sees only a completed download.
         let transfer = unsafe {
             memcpy_dtoh_async(
@@ -421,7 +502,7 @@ impl ResidentVector {
             )
         };
         self.finish(transfer)?;
-        output.copy_from_slice(&self.prepared.staging);
+        output.copy_from_slice(&self.prepared.staging[..output.len()]);
         Ok(())
     }
 }
