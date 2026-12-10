@@ -6,6 +6,7 @@ mod command_conditioning;
 mod curvature;
 mod detector;
 mod mirror_offset;
+mod ml_llowfs;
 mod modal_correction;
 mod pyramid;
 mod reconstruction;

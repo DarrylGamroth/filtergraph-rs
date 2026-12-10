@@ -32,6 +32,7 @@ pub use replay::PyramidPupilReconstruction;
 #[cfg(feature = "device-buffers")]
 pub use replay::device::DevicePyramidPupilReconstruction;
 pub use resident_vector::curvature::CudaCurvature;
+pub use resident_vector::ml_llowfs::CudaMlLlowfs;
 pub use resident_vector::reconstruction::CudaDenseVectorReconstructor;
 pub use signed_calibration::CudaPixelCalibrationF32;
 pub use vdm_shape_offset::CudaVdmShapeOffset;
@@ -55,6 +56,8 @@ pub enum Error {
     Curvature(#[from] filtergraph_algorithms::CurvaturePairedSignalError),
     #[error(transparent)]
     ReconstructorPreparation(#[from] filtergraph_algorithms::PreparedGemvError),
+    #[error(transparent)]
+    MlLlowfs(#[from] filtergraph_algorithms::MlLlowfsError),
     #[error(transparent)]
     Reconstruction(#[from] filtergraph_algorithms::GemvError),
     #[error(transparent)]

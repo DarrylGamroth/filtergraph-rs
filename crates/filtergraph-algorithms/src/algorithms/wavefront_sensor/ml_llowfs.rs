@@ -69,6 +69,16 @@ impl MlLlowfsPlan {
             parameters: None,
         }
     }
+
+    /// Topology used by the prepared plan.
+    pub const fn model(&self) -> &MlLlowfsModel {
+        &self.model
+    }
+
+    #[doc(hidden)]
+    pub fn packed_parameters(&self) -> Option<&[f32]> {
+        self.parameters.as_deref()
+    }
     /// Copy a complete finite parameter replacement in SimpleChains flat order.
     ///
     /// Consume each parameterized layer in model order. Convolution weights have

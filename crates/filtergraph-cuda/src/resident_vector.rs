@@ -2,6 +2,8 @@
 #[forbid(unsafe_code)]
 pub(crate) mod curvature;
 #[forbid(unsafe_code)]
+pub(crate) mod ml_llowfs;
+#[forbid(unsafe_code)]
 pub(crate) mod reconstruction;
 
 use std::sync::Arc;
@@ -341,7 +343,7 @@ impl<B> ResidentVector<B> {
         input_len: usize,
         output_len: usize,
         kernel: &str,
-        prepare_buffers: impl FnOnce(&Arc<Stream>, &Module) -> Result<B, Error>,
+        prepare_buffers: impl FnOnce(&Arc<Stream>, &Arc<Module>) -> Result<B, Error>,
     ) -> Result<Self, Error>
     where
         B: Bindings,

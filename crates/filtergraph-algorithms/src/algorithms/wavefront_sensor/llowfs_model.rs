@@ -58,7 +58,8 @@ fn deserialize_flatten<'de, D: Deserializer<'de>>(deserializer: D) -> Result<(),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum Operation {
+#[doc(hidden)]
+pub enum Operation {
     Convolution {
         input_rows: usize,
         output: [usize; 3],
@@ -74,10 +75,11 @@ pub(super) enum Operation {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct Layer {
-    pub(super) operation: Operation,
-    pub(super) output_elements: usize,
-    pub(super) parameters: Range<usize>,
+#[doc(hidden)]
+pub struct Layer {
+    pub operation: Operation,
+    pub output_elements: usize,
+    pub parameters: Range<usize>,
 }
 
 /// Validated SimpleChains model topology without parameter values.
@@ -274,6 +276,16 @@ impl MlLlowfsModel {
     /// Size of the flat SimpleChains parameter vector.
     pub const fn parameter_count(&self) -> usize {
         self.parameter_count
+    }
+
+    #[doc(hidden)]
+    pub fn prepared_layers(&self) -> &[Layer] {
+        &self.layers
+    }
+
+    #[doc(hidden)]
+    pub const fn is_legacy(&self) -> bool {
+        self.legacy
     }
 
     pub(super) fn preset(name: &str) -> Result<Self, MlLlowfsError> {
