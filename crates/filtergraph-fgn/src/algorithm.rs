@@ -1683,11 +1683,7 @@ where
             }
             sum > 0.0
         } else {
-            let AlgorithmOperationPlan::ShackHartmannImageF32(plan) =
-                D::operation_plan(self.plans.active_plan())
-            else {
-                return None;
-            };
+            let active = D::active_subapertures(self.plans.active_plan())?;
             let (index, elements, _) = measurement_output::<D>(&self.portable_formats, "validity")?;
             let sample = outputs.sample_metadata(index).ok().flatten()?;
             !sample.is_corrupted()
@@ -1696,18 +1692,19 @@ where
                     .slice::<Bool8>(index, elements)
                     .ok()?
                     .iter()
-                    .zip(plan.measurement().active())
+                    .zip(active)
                     .any(|(valid, active)| *active && valid.get() == Some(true))
         };
         usable.then_some(identity)
     }
 
     fn adopt_plan(&self, workspace: &mut D::Workspace) {
-        if self.plans.adopt() {
-            D::plan_adopted(self.plans.active_plan(), workspace);
-            if let Some(priming) = &self.priming {
-                priming.plan_adopted(&self.plans);
-            }
+        if self
+            .plans
+            .adopt_with(|plan| D::plan_adopted(plan, workspace))
+            && let Some(priming) = &self.priming
+        {
+            priming.plan_adopted(&self.plans);
         }
     }
 

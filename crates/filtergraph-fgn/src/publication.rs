@@ -225,7 +225,14 @@ where
     ///
     /// `begin` and `finish` bracket the active-plan change for externally
     /// observable counters. They must not allocate, block, destroy, or panic.
-    pub(crate) fn adopt(&self, begin: impl FnOnce(), finish: impl FnOnce(&K)) -> bool {
+    /// The workspace hook runs after the observation bracket closes and before
+    /// control can reclaim the old slot or prepare the next generation.
+    pub(crate) fn adopt(
+        &self,
+        begin: impl FnOnce(),
+        finish: impl FnOnce(&K),
+        adopted: impl FnOnce(&P),
+    ) -> bool {
         let requested = self.requested_slot.swap(SLOT_NONE, Ordering::AcqRel);
         if requested == SLOT_NONE {
             return false;
@@ -250,6 +257,7 @@ where
         begin();
         let previous = self.active_slot.swap(requested as u32, Ordering::AcqRel) as usize;
         finish(kind);
+        adopted(self.active());
         // Reclamation becomes visible only after the complete observation
         // bracket closes, so no plan is destroyed on this data-loop call.
         self.slots[previous]

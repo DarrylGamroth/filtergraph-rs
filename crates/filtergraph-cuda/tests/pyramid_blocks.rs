@@ -94,6 +94,59 @@ fn image_replay_preserves_calibration_history_and_both_outputs() {
 
 #[test]
 #[ignore = "requires a CUDA device"]
+fn replacement_image_inherits_gain_across_calibration_and_reset() {
+    let mut cpu = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        image_size: SHAPE,
+        pupil_size: (2, 2),
+        pupil_origins: ORIGINS.to_vec(),
+        pupil_mask: Some(MASK.to_vec()),
+    })
+    .unwrap();
+    let mut gpu = CudaPyramidPupils::image(0, cpu.plan()).unwrap();
+    let (mut actual, mut actual_mean) = ([0.; 12], [0.]);
+    let (mut expected, mut expected_mean) = ([0.; 12], [0.]);
+    let first = input(1);
+    PyramidPupilImageF32::process(&mut cpu, &first, &mut expected, &mut expected_mean).unwrap();
+    gpu.process_host(&first, None).unwrap();
+    cpu.replace_parameter(3, AlgorithmInput::from(&[4u32, 0, 2, 2, 4, 2, 2, 0][..]))
+        .unwrap()
+        .unwrap();
+    cpu.replace_parameter(4, AlgorithmInput::from(&[false, true, true, true][..]))
+        .unwrap()
+        .unwrap();
+
+    for sequence in 2..=3 {
+        if sequence == 3 {
+            gpu.reset();
+            cpu.reset();
+        }
+        let mut replacement = CudaPyramidPupils::image(0, cpu.plan()).unwrap();
+        replacement.inherit_history(&gpu).unwrap();
+        drop(gpu);
+        assert!(replacement.pixels_device_address().is_err());
+        let mut rejected = input(sequence);
+        rejected[9] = f32::NAN;
+        assert!(replacement.process_host(&rejected, None).is_err());
+        assert!(replacement.mean_device_address().is_err());
+
+        let image = input(sequence);
+        PyramidPupilImageF32::process(&mut cpu, &image, &mut expected, &mut expected_mean).unwrap();
+        assert!(
+            replacement
+                .process_host(&image, None)
+                .unwrap()
+                .is_complete()
+        );
+        replacement
+            .download_pupils(&mut actual, &mut actual_mean)
+            .unwrap();
+        assert_eq!((actual, actual_mean), (expected, expected_mean));
+        gpu = replacement;
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
 fn row_replays_match_sparse_batches_and_terminal_reconstruction() {
     let mut cpu = PyramidRowReconstructorF32::prepare(PyramidRowReconstructorF32Configuration {
         image_size: SHAPE,

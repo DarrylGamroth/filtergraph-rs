@@ -212,7 +212,7 @@ where
         unsafe { self.publication.discard(prepared) }
     }
 
-    fn adopt_requested(&self) -> bool {
+    fn adopt_requested(&self, adopted: impl FnOnce(&P)) -> bool {
         self.publication.adopt(
             || {
                 self.revision.fetch_add(1, Ordering::AcqRel);
@@ -228,6 +228,7 @@ where
                 }
                 self.revision.fetch_add(1, Ordering::Release);
             },
+            |active| adopted(active.plan()),
         )
     }
 }
@@ -286,7 +287,11 @@ where
     }
 
     fn adopt(&self) -> bool {
-        self.adopt_requested()
+        self.adopt_with(|_| {})
+    }
+
+    fn adopt_with(&self, adopted: impl FnOnce(&P)) -> bool {
+        self.adopt_requested(adopted)
     }
 
     fn prepare_parameter_with<E>(

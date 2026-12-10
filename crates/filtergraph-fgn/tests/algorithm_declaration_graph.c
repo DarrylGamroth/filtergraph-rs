@@ -1382,6 +1382,26 @@ int main(int argc, char *argv[])
 	char config[4096];
 	int res;
 
+	if (argc == 3 && strcmp(argv[2], "--cuda") == 0) {
+		/* Use the same native fixtures and assertions for both plugins. */
+#ifdef SPA_FGN_MEASUREMENT_SOURCE_SUPPORTED
+		test_sensor_priming(argv[1], true);
+		test_sensor_priming(argv[1], false);
+		test_scc_rejection_withdraws_priming(argv[1]);
+		test_independent_controller_retention(argv[1]);
+#endif
+		test_controller_priming(argv[1]);
+		test_acquisition_chopped_declaration(argv[1]);
+		test_ndarray_copy(argv[1]);
+		test_vector_arithmetic(argv[1]);
+		test_closed_loop_integrator(argv[1]);
+		test_leaky_rejection_and_reset(argv[1]);
+		test_tip_tilt_command(argv[1]);
+		test_mirror_command_units(argv[1]);
+		test_pdm_system_flat(argv[1]);
+		test_pdm_engineering_offset(argv[1]);
+		return 0;
+	}
 	assert(argc == 2);
 	test_catalog_additions_declarations(argv[1]);
 	test_remaining_production_declarations(argv[1]);

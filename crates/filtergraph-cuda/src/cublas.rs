@@ -42,6 +42,12 @@ pub(crate) struct Blas {
     _library: Library,
 }
 
+// SAFETY: The handle is bound to the retained CUDA context and stream, not to
+// the creating thread. Both GEMV and destruction bind that context on the
+// calling thread. Moving this sole owner does not allow concurrent submission
+// or concurrent access to the fixed cuBLAS workspace. Blas remains !Sync.
+unsafe impl Send for Blas {}
+
 impl Blas {
     pub(crate) fn stream(&self) -> &Arc<Stream> {
         &self.stream

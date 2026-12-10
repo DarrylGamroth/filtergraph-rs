@@ -279,7 +279,9 @@ the column-major signal from `output_device_address()` after completion.
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
 declarations. All 88 have CUDA Oxide execution paths through the Rust API.
-The released FGN bundle selects CPU implementations.
+The default FGN library runs all 88 on CPU. The optional
+[CUDA FGN plugin](docs/fgn-plugin.md#cuda-nodes-in-a-pipewire-filter-chain)
+exposes 26 declarations to PipeWireAO. Select the library per node.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |

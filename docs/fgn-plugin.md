@@ -70,6 +70,70 @@ commit, failure, and numerical behavior continue to follow the existing
 [declaration contract](algorithm-declaration-contract.md) and
 [property contract](scalar-property-contract.md).
 
+## CUDA nodes in a PipeWire filter chain
+
+The experimental CUDA plugin uses the same FGN ABI, `type = ndarray`,
+declaration labels, configuration, property names, parameters and ports.
+PipeWireAO still owns the graph, feedback delay and publication. Each node
+selects its implementation through the absolute `plugin` path. CPU and CUDA
+nodes can coexist. A missing CUDA device or unsupported declaration fails
+preparation. There is no automatic CPU fallback.
+
+Follow the [CUDA build and runtime prerequisites](../README.md#run-the-pyramid-wavefront-sensor-chain-on-cuda).
+Install alongside the CPU plugin and render the existing four-node example
+with the CUDA library for every node.
+
+```sh
+python3 scripts/install_fgn_bundle.py --cuda --prefix "$HOME/.local"
+plugin="$HOME/.local/lib/pipewire-ao/filter-graph/libfiltergraph-fgn-cuda.so"
+sed "s|@FILTERGRAPH_FGN_PLUGIN@|$plugin|g" examples/shwfs-filter-chain.conf > shwfs-cuda.conf
+```
+
+Use the rendered module arguments with
+`libpipewire-module-ndarray-filter-chain`. For the single-node example above,
+change only the `plugin` path. To build without installing, use
+
+```sh
+cargo build --release --locked -p filtergraph-fgn-bundle \
+    --no-default-features --features cuda --example filtergraph_fgn_cuda
+```
+
+The artifact is `release/examples/libfiltergraph_fgn_cuda.so` under the Cargo
+target directory. The host process must be able to load the CUDA driver and
+cuBLAS. It uses CUDA ordinal 0, so select the visible device before starting
+the host. The CPU library and its default build dependencies are unchanged.
+
+| Stage | CUDA FGN labels |
+| --- | --- |
+| Detector and array operations | `pixel-calibration-u16-f32`, `pixel-selection-f32`, `pixel-validity-f32`, `ndarray-copy-f32` |
+| Sensing | `pyramid-pupil-image-f32`, `shack-hartmann-image-f32`, `chopped-image-difference-f32`, `scc-pixel-residual-f32` |
+| Reconstruction | `pwfs-pupil-reconstructor-f32`, `shwfs-reconstructor-f32`, `dense-vector-reconstructor-f32` |
+| Control | `leaky-integrator-f32`, `closed-loop-correction-f32`, `closed-loop-integrator-f32`, `biquad-cascade-f32`, `vector-linear-combination-f32`, `vector-offset-f32` |
+| Mirror projection and feedback | `controller-to-vdm-f32`, `vdm-shape-offset-f32`, `vdm-to-pdm-f32`, `pdm-feedback-to-vdm-f32`, `vdm-feedback-to-controller-f32` |
+| Command | `pdm-system-flat-f32`, `pdm-engineering-offset-f32`, `pdm-command-f32`, `tip-tilt-command-f32` |
+
+**Completion and memory.** Use ordinary host-accessible ndarray buffers,
+including mapped MemFd. The plugin uploads each node's inputs, replays its
+prepared CUDA graph, waits for completion and downloads the outputs before
+returning success. The host can then read or reuse its buffers without an
+additional GPU fence. Neighboring CUDA nodes still exchange host data.
+Device allocations, calibration and recurrent state persist across frames.
+The plugin does not import DMA-BUFs or use GPUDirect RDMA.
+
+**Updates and faults.** The control thread validates replacements using the
+same scientific plans as CPU, prepares new device storage, and reclaims the
+retired graph before preparing another replacement. Budget for both active
+and replacement storage. At adoption, pyramid normalization and integrators
+transfer committed history on the device. Biquad coefficient updates reset
+history as on CPU. If history transfer fails, the host may already report
+the new generation. Processing fails closed until the host recreates the
+instance. A reset does not clear this fault.
+
+**Timing.** The data loop waits for CUDA, including during history transfer.
+This path is experimental and does not meet the nonblocking execution and
+adoption requirements in CAL-DECL-007 and CAL-PROP-008. Verify end-to-end
+latency under the target load before considering instrument use.
+
 ## SCC residual sample rejection
 
 `scc-pixel-residual-f32` rejects the graph sample when `pair-status` is
@@ -186,6 +250,18 @@ python3 scripts/test_fgn_declaration.py \
     --fgn-source /absolute/path/to/PipeWireAO \
     --fgn-build /absolute/path/to/PipeWireAO/build
 python3 scripts/test_fgn_release_panic.py
+```
+
+On a GPU host add `--cuda` to the declaration command to exercise the second
+shared library against the same C host. A host with
+`SPA_FGN_MEASUREMENT_SOURCE_SUPPORTED` also tests active-subaperture priming,
+pyramid priming and rejection of incomplete SCC pairs. Run the CUDA adapter
+tests separately with
+
+```sh
+cargo test --release --locked -p filtergraph-fgn-bundle \
+    --no-default-features --features cuda --example filtergraph_fgn_cuda \
+    -- --include-ignored
 ```
 
 The tests exercise the public host's ABI, graph preparation, and numerical

@@ -111,7 +111,7 @@ where
         unsafe { self.publication.discard(prepared) }
     }
 
-    fn adopt_requested(&self) -> bool {
+    fn adopt_requested(&self, adopted: impl FnOnce(&P)) -> bool {
         self.publication.adopt(
             || {
                 self.revision.fetch_add(1, Ordering::AcqRel);
@@ -120,6 +120,7 @@ where
                 self.active_sequence.store(*sequence, Ordering::Release);
                 self.revision.fetch_add(1, Ordering::Release);
             },
+            adopted,
         )
     }
 }
@@ -139,7 +140,11 @@ where
     }
 
     fn adopt(&self) -> bool {
-        self.adopt_requested()
+        self.adopt_with(|_| {})
+    }
+
+    fn adopt_with(&self, adopted: impl FnOnce(&P)) -> bool {
+        self.adopt_requested(adopted)
     }
 
     fn prepare_parameter_with<E>(
@@ -238,5 +243,32 @@ pub(crate) fn long_value(value: u64) -> abi::Value {
         value: abi::ValueBody {
             long_integer: value as i64,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_cannot_reclaim_a_slot_during_workspace_adoption() {
+        let store = ParameterRuntime::new(0u32);
+        let token = store.prepare_next_with(|_| Ok::<_, ()>(1)).unwrap();
+        // SAFETY: this store created the token and consumes it only once.
+        unsafe { store.commit(token) };
+        assert!(store.adopt_with(|plan| {
+            assert_eq!(*plan, 1);
+            assert_eq!(
+                store.prepare_next_with(|_| -> Result<u32, ()> { panic!("early preparation") }),
+                Err(abi::EBUSY)
+            );
+        }));
+        let token = store
+            .prepare_next_with(|plan| Ok::<_, ()>(*plan + 1))
+            .unwrap();
+        // SAFETY: the newly prepared token belongs to this store and is unused.
+        unsafe { store.commit(token) };
+        assert!(store.adopt());
+        assert_eq!(*store.active_plan(), 2);
     }
 }

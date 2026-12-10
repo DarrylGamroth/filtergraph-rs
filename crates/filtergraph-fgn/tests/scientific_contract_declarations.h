@@ -110,9 +110,12 @@ static void test_acquisition_chopped_declaration(const char *plugin)
 		input.header.seq = sequences[i]; image[0] = (float)sequences[i];
 		acquisition.sequence = sequences[i];
         optical.classification = kinds[i];
+        input.header.dts_offset = -41;
 		assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 3) == 0);
 		assert(status[0] == statuses[i] && output_validity[0] == statuses[i]);
 		assert(output.header.seq == sequences[i]);
+		assert(output.header.dts_offset == -41 && validity_output.header.dts_offset == -41 &&
+				status_output.header.dts_offset == -41);
 	}
 	float retained_difference = difference[0];
 	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 3) < 0);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and install the production FilterGraph FGN shared library."""
+"""Build and install a CPU or CUDA FilterGraph FGN shared library."""
 
 from __future__ import annotations
 
@@ -72,6 +72,10 @@ def main() -> None:
         action="store_true",
         help="install an existing release artifact using its matching Rust toolchain",
     )
+    parser.add_argument(
+        "--cuda", action="store_true",
+        help="install the experimental CUDA plugin alongside the CPU library",
+    )
     options = parser.parse_args()
 
     try:
@@ -80,6 +84,9 @@ def main() -> None:
         )
     except ValueError as error:
         parser.error(str(error))
+
+    if options.cuda:
+        destination = destination.with_name("libfiltergraph-fgn-cuda.so")
 
     if not options.no_build:
         command = [
@@ -90,11 +97,16 @@ def main() -> None:
             "-p",
             "filtergraph-fgn-bundle",
         ]
+        if options.cuda:
+            command.extend(["--no-default-features", "--features", "cuda",
+                            "--example", "filtergraph_fgn_cuda"])
         print(f"+ {' '.join(command)}", flush=True)
         subprocess.run(command, cwd=repository, check=True)
 
     target = repository / os.environ.get("CARGO_TARGET_DIR", "target")
-    artifact = target / "release/libfiltergraph_fgn_bundle.so"
+    artifact = target / "release" / (
+        "examples/libfiltergraph_fgn_cuda.so" if options.cuda else "libfiltergraph_fgn_bundle.so"
+    )
     if not artifact.is_file():
         raise SystemExit(f"missing release artifact: {artifact}")
 

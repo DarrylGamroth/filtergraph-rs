@@ -8,6 +8,7 @@ description = "Production FGN bundle selected from portable FilterGraph declarat
 build = "build.rs"
 
 [features]
+cuda = ["dep:filtergraph-cuda", "dep:crossbeam-utils"]
 default = ["blas"]
 blas = ["filtergraph-fgn/blas"]
 # Compatibility feature; the selected backend is now OpenBLAS.
@@ -18,8 +19,17 @@ experimental-compact-projection = ["blas", "filtergraph-algorithms/experimental-
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+crossbeam-utils = { version = "0.8", optional = true }
+filtergraph-cuda = { path = "../filtergraph-cuda", optional = true, features = ["cuda"] }
 filtergraph-algorithms = { path = "../filtergraph-algorithms", default-features = false }
 filtergraph-fgn = { path = "../filtergraph-fgn", default-features = false }
 
 [lints.rust]
 missing_docs = "warn"
+
+# Build alongside the default CPU cdylib without replacing its filename or registry.
+[[example]]
+name = "filtergraph_fgn_cuda"
+path = "cuda/lib.rs"
+crate-type = ["cdylib"]
+required-features = ["cuda"]

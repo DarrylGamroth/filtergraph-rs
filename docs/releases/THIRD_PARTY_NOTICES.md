@@ -52,3 +52,32 @@ sources. This inventory does not grant a license for filtergraph-rs itself.
 
 The openblas-src crate omits its workspace license from the registry archive;
 its notice is copied from [the exact packaged Git revision](https://github.com/blas-lapack-rs/openblas-src/blob/98ff41d8b2dd8f881517a2c25c8db19a0ab0f722/LICENSE.md).
+
+## Optional CUDA plugin
+
+The CUDA plugin also uses the following normal dependencies. The listed MIT
+notices cover crates offering MIT as a license choice. The separate CUDA
+driver and cuBLAS runtime are supplied by the host.
+
+NVIDIA's `cuda-bindings`, `cuda-core`, `cuda-core-derive` and `cuda-repr` 0.5.0
+come from CUDA Rust revision `acce4737795773a89c2fb8d6e737566f4bfcdede`.
+The [NVIDIA Apache 2.0 license](third-party-licenses/cuda-rust-0.5.0/LICENSE)
+also provides the Apache 2.0 license text for `oxide-artifacts` 0.2.1,
+Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+
+| Crate | Version | Declared license | Included notice files |
+|---|---|---|---|
+| anyhow | 1.0.104 | MIT OR Apache-2.0 | LICENSE-MIT |
+| bytemuck | 1.25.2 | Zlib OR Apache-2.0 OR MIT | LICENSE-MIT |
+| bytemuck_derive | 1.12.1 | Zlib OR Apache-2.0 OR MIT | LICENSE-MIT |
+| crc32fast | 1.5.3 | MIT OR Apache-2.0 | LICENSE-MIT |
+| crossbeam-utils | 0.8.23 | MIT OR Apache-2.0 | LICENSE-MIT |
+| equivalent | 1.0.2 | Apache-2.0 OR MIT | LICENSE-MIT |
+| foldhash | 0.1.5 | Zlib | LICENSE |
+| hashbrown | 0.15.5 | MIT OR Apache-2.0 | LICENSE-MIT |
+| hashbrown | 0.17.1 | MIT OR Apache-2.0 | LICENSE-MIT |
+| indexmap | 2.14.0 | Apache-2.0 OR MIT | LICENSE-MIT |
+| libloading | 0.8.9 | ISC | LICENSE |
+| object | 0.36.7 | Apache-2.0 OR MIT | LICENSE-MIT |
+| thiserror | 2.0.21 | MIT OR Apache-2.0 | LICENSE-MIT |
+| thiserror-impl | 2.0.21 | MIT OR Apache-2.0 | LICENSE-MIT |

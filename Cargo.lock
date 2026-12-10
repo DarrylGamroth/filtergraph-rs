@@ -153,6 +153,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-utils"
+version = "0.8.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
+
+[[package]]
 name = "crunchy"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -298,7 +304,9 @@ dependencies = [
 name = "filtergraph-fgn-bundle"
 version = "0.3.4"
 dependencies = [
+ "crossbeam-utils",
  "filtergraph-algorithms",
+ "filtergraph-cuda",
  "filtergraph-fgn",
 ]
 

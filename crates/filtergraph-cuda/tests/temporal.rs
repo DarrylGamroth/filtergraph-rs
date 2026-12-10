@@ -233,6 +233,46 @@ fn leaky_integrator_rejects_before_adoption_and_holds_while_open() {
 
 #[test]
 #[ignore = "requires a CUDA device"]
+fn replacement_leaky_integrator_inherits_history_on_another_thread() {
+    let plan = LeakyIntegratorPlan::new(0.5, 0.75).unwrap();
+    let mut previous = CudaLeakyIntegrator::new(0, &plan, 2, 2.0).unwrap();
+    previous.upload_input(&[4.0, -4.0]).unwrap();
+    previous.process().unwrap();
+
+    let new_plan = LeakyIntegratorPlan::new(0.25, 0.5).unwrap();
+    let mut next = CudaLeakyIntegrator::new(0, &new_plan, 2, 2.0).unwrap();
+    std::thread::spawn(move || {
+        next.inherit_history(&previous).unwrap();
+        drop(previous);
+        assert!(next.output_device_address().is_err());
+        assert!(next.published_plan().is_none());
+
+        next.upload_input(&[4.0, f32::NAN]).unwrap();
+        assert!(matches!(
+            next.process(),
+            Err(Error::LeakyIntegrator(LeakyIntegratorError::NonFiniteInput))
+        ));
+        assert!(next.output_device_address().is_err());
+        next.upload_input(&[4.0, -2.0]).unwrap();
+        assert!(next.process().unwrap().is_complete());
+        let mut output = [0.0; 2];
+        next.download_output(&mut output).unwrap();
+        assert_eq!(output, [2.75, -0.75]);
+
+        next.reset();
+        let mut reset = CudaLeakyIntegrator::new(0, &new_plan, 2, 2.0).unwrap();
+        reset.inherit_history(&next).unwrap();
+        reset.upload_input(&[4.0, -2.0]).unwrap();
+        assert!(reset.process().unwrap().is_complete());
+        reset.download_output(&mut output).unwrap();
+        assert_eq!(output, [2.0, 0.5]);
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
 fn closed_loop_integrator_adopts_feedback_and_state_together() {
     let mut plan = ClosedLoopCorrectionPlan::new(0.5, 0.75, 0.5, 3).unwrap();
     let mut workspace = plan.workspace();

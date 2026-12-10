@@ -1710,6 +1710,19 @@ pub trait AlgorithmDeclaration: Sized + 'static {
         AlgorithmOperationPlan::General
     }
 
+    /// Active Shack–Hartmann subapertures used to evaluate a measurement.
+    /// Optical validity alone does not imply that a subaperture participates.
+    /// Backends can expose this mask independently of host execution support.
+    #[doc(hidden)]
+    fn active_subapertures(plan: &Self::Plan) -> Option<&[bool]> {
+        match Self::operation_plan(plan) {
+            AlgorithmOperationPlan::ShackHartmannImageF32(image) => {
+                Some(image.measurement().active())
+            }
+            _ => None,
+        }
+    }
+
     /// Project the exact mutable workspace selected by [`Self::OPERATION`].
     #[doc(hidden)]
     fn operation_workspace(_workspace: &mut Self::Workspace) -> AlgorithmOperationWorkspace<'_> {
