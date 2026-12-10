@@ -9,7 +9,7 @@ const HOLD_CORRECTION: u32 = u32::MAX - 1;
 
 #[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
-pub fn frame_delay_validate_f32(input: &[f32], status: &[DeviceAtomicU32]) {
+pub fn validate_temporal_input_f32(input: &[f32], status: &[DeviceAtomicU32]) {
     let i = thread::index_1d().get();
     if input.get(i).is_some_and(|value| !value.is_finite()) {
         status[0].fetch_min(NONFINITE_INPUT, Relaxed);

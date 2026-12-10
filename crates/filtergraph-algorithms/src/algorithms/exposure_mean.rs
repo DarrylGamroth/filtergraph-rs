@@ -110,6 +110,57 @@ pub struct ExposureMeanPlan {
     input_rate: (u32, u32),
 }
 
+/// Exposure timing carried between successful input ticks.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExposureMeanProgress {
+    active_exposure: Option<u64>,
+    last_tick: Option<u64>,
+    last_output: Option<u64>,
+    discontinuity: bool,
+}
+
+/// Portion of one exposure covered by a held input vector.
+#[derive(Clone, Copy, Debug)]
+pub struct ExposureMeanOverlap {
+    /// Fast input overlap with the exposure, measured in nanoseconds.
+    pub duration_ns: u64,
+    /// Clear the sums before accumulating this overlap.
+    pub starts_exposure: bool,
+    /// Publish the mean after accumulating this overlap.
+    pub completes_exposure: bool,
+}
+
+/// Prepared exposure timing for one input tick, before numerical admission.
+#[derive(Clone, Copy, Debug)]
+pub struct ExposureMeanStep {
+    progress: ExposureMeanProgress,
+    overlaps: [Option<ExposureMeanOverlap>; 2],
+    result: AlgorithmProcessResult,
+    requires_finite_input: bool,
+}
+
+impl ExposureMeanStep {
+    /// Return the overlaps in exposure order.
+    pub fn overlaps(&self) -> impl Iterator<Item = ExposureMeanOverlap> + '_ {
+        self.overlaps.iter().flatten().copied()
+    }
+
+    /// Return whether this tick requires finite input before it can be adopted.
+    pub const fn requires_finite_input(&self) -> bool {
+        self.requires_finite_input
+    }
+
+    /// Return the publication result once the tick's numeric work succeeds.
+    pub const fn result(&self) -> AlgorithmProcessResult {
+        self.result
+    }
+
+    /// Return the timing state to adopt after the tick succeeds.
+    pub const fn progress(&self) -> ExposureMeanProgress {
+        self.progress
+    }
+}
+
 impl ExposureMeanPlan {
     /// Prepare the exposure and its exact relative input rate.
     pub fn new(
@@ -156,10 +207,7 @@ impl ExposureMeanPlan {
         ExposureMeanWorkspace {
             plan: *self,
             sums: vec![0.0; self.extent].into_boxed_slice(),
-            active_exposure: None,
-            last_tick: None,
-            last_output: None,
-            discontinuity: false,
+            progress: ExposureMeanProgress::default(),
         }
     }
 
@@ -167,6 +215,96 @@ impl ExposureMeanPlan {
         let start = u128::from(sequence) * u128::from(self.slow_period_ns)
             + u128::from(self.exposure_offset_ns);
         start..start + u128::from(self.exposure_ns)
+    }
+
+    /// Return the number of independent Float32 coordinates.
+    pub const fn extent(&self) -> usize {
+        self.extent
+    }
+
+    /// Return the duration of each complete exposure in nanoseconds.
+    pub const fn exposure_ns(&self) -> u64 {
+        self.exposure_ns
+    }
+
+    /// Prepare timing for one tick without advancing the admitted exposure.
+    /// Adopt the returned progress only after any required finite-input check
+    /// and accumulation succeed.
+    pub fn prepare_step(
+        &self,
+        mut progress: ExposureMeanProgress,
+        sample: SampleMetadata,
+    ) -> Result<ExposureMeanStep, ExposureMeanError> {
+        if sample.offset() != 0 {
+            return Err(ExposureMeanError::Offset);
+        }
+        let tick = sample.sequence();
+        if progress.last_tick.is_some_and(|last| tick <= last) {
+            return Err(ExposureMeanError::Sequence);
+        }
+
+        let adjacent = progress.last_tick.is_some_and(|last| tick - last == 1);
+        progress.last_tick = Some(tick);
+        progress.discontinuity |= sample.is_discontinuous();
+        if !adjacent || sample.is_discontinuous() || sample.is_corrupted() {
+            progress.active_exposure = None;
+        }
+        let mut step = ExposureMeanStep {
+            progress,
+            overlaps: [None; 2],
+            result: AlgorithmProcessResult::deferred(),
+            requires_finite_input: false,
+        };
+        if sample.is_corrupted() {
+            return Ok(step);
+        }
+
+        let fast = u128::from(self.fast_period_ns);
+        let slow = u128::from(self.slow_period_ns);
+        let start = u128::from(tick) * fast;
+        let end = start + fast;
+        // F <= S bounds both period indices by the original tick and limits
+        // the tick to two overlapping periods.
+        let first = (start / slow) as u64;
+        let last = ((end - 1) / slow) as u64;
+        for (sequence, slot) in (first..=last).zip(&mut step.overlaps) {
+            let exposure = self.exposure(sequence);
+            let overlap_start = start.max(exposure.start);
+            let overlap_end = end.min(exposure.end);
+            if overlap_start >= overlap_end {
+                continue;
+            }
+            step.requires_finite_input = true;
+            let starts_exposure = step.progress.active_exposure != Some(sequence);
+            if starts_exposure {
+                if overlap_start != exposure.start {
+                    continue;
+                }
+                step.progress.active_exposure = Some(sequence);
+            }
+            let completes_exposure = overlap_end == exposure.end;
+            *slot = Some(ExposureMeanOverlap {
+                duration_ns: (overlap_end - overlap_start) as u64,
+                starts_exposure,
+                completes_exposure,
+            });
+            if completes_exposure {
+                let discontinuity = step.progress.discontinuity
+                    || step
+                        .progress
+                        .last_output
+                        .is_some_and(|last| sequence - last != 1);
+                step.progress.active_exposure = None;
+                step.progress.last_output = Some(sequence);
+                step.progress.discontinuity = false;
+                step.result = AlgorithmProcessResult::complete_with_metadata(
+                    SampleMetadata::new(sequence, 0)
+                        .with_terminal(true)
+                        .with_discontinuity(discontinuity),
+                );
+            }
+        }
+        Ok(step)
     }
 
     /// Integrate one held vector, writing `mean` only on complete exposure coverage.
@@ -196,83 +334,29 @@ impl ExposureMeanPlan {
                 actual: mean.len(),
             }));
         }
-        if sample.offset() != 0 {
-            return Err(ExposureMeanError::Offset);
-        }
-        let tick = sample.sequence();
-        if workspace.last_tick.is_some_and(|last| tick <= last) {
-            return Err(ExposureMeanError::Sequence);
-        }
-
-        let fast = u128::from(self.fast_period_ns);
-        let slow = u128::from(self.slow_period_ns);
-        let start = u128::from(tick) * fast;
-        let end = start + fast;
-        // F <= S bounds both period indices by the original u64 tick.
-        let first = (start / slow) as u64;
-        let last = ((end - 1) / slow) as u64;
-        let overlaps = |sequence| {
-            let exposure = self.exposure(sequence);
-            start < exposure.end && exposure.start < end
-        };
-        if !sample.is_corrupted()
-            && (first..=last).any(overlaps)
-            && input.iter().any(|value| !value.is_finite())
-        {
+        let step = self.prepare_step(workspace.progress, sample)?;
+        if step.requires_finite_input() && input.iter().any(|value| !value.is_finite()) {
             return Err(ExposureMeanError::NonFiniteInput);
         }
-
-        let adjacent = workspace.last_tick.is_some_and(|last| tick - last == 1);
-        workspace.last_tick = Some(tick);
-        workspace.discontinuity |= sample.is_discontinuous();
-        if !adjacent || sample.is_discontinuous() || sample.is_corrupted() {
-            workspace.active_exposure = None;
-        }
-        if sample.is_corrupted() {
-            return Ok(AlgorithmProcessResult::deferred());
-        }
-
-        let mut result = AlgorithmProcessResult::deferred();
-        for sequence in first..=last {
-            let exposure = self.exposure(sequence);
-            let overlap_start = start.max(exposure.start);
-            let overlap_end = end.min(exposure.end);
-            if overlap_start >= overlap_end {
-                continue;
-            }
-            if workspace.active_exposure != Some(sequence) {
-                if overlap_start != exposure.start {
-                    continue;
-                }
-                workspace.active_exposure = Some(sequence);
+        for overlap in step.overlaps() {
+            if overlap.starts_exposure {
                 workspace.sums.fill(0.0);
             }
-            let duration = (overlap_end - overlap_start) as f64;
+            let duration = overlap.duration_ns as f64;
             for (sum, &value) in workspace.sums.iter_mut().zip(input) {
                 *sum += f64::from(value) * duration;
             }
-            if overlap_end == exposure.end {
+            if overlap.completes_exposure {
                 let exposure_ns = self.exposure_ns as f64;
                 let limit = f64::from(f32::MAX);
                 for (value, &sum) in mean.iter_mut().zip(&workspace.sums) {
                     // The exact mean lies within the finite input range.
                     *value = (sum / exposure_ns).clamp(-limit, limit) as f32;
                 }
-                let discontinuity = workspace.discontinuity
-                    || workspace
-                        .last_output
-                        .is_some_and(|last| sequence - last != 1);
-                workspace.active_exposure = None;
-                workspace.last_output = Some(sequence);
-                workspace.discontinuity = false;
-                result = AlgorithmProcessResult::complete_with_metadata(
-                    SampleMetadata::new(sequence, 0)
-                        .with_terminal(true)
-                        .with_discontinuity(discontinuity),
-                );
             }
         }
-        Ok(result)
+        workspace.progress = step.progress();
+        Ok(step.result())
     }
 }
 
@@ -281,19 +365,13 @@ impl ExposureMeanPlan {
 pub struct ExposureMeanWorkspace {
     plan: ExposureMeanPlan,
     sums: Box<[f64]>,
-    active_exposure: Option<u64>,
-    last_tick: Option<u64>,
-    last_output: Option<u64>,
-    discontinuity: bool,
+    progress: ExposureMeanProgress,
 }
 
 impl ExposureMeanWorkspace {
     /// Begin a new stream epoch, discarding the unfinished exposure.
     pub fn reset(&mut self) {
-        self.active_exposure = None;
-        self.last_tick = None;
-        self.last_output = None;
-        self.discontinuity = false;
+        self.progress = ExposureMeanProgress::default();
     }
 }
 
