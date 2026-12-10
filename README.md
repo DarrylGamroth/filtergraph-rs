@@ -256,7 +256,7 @@ the column-major signal from `output_device_address()` after completion.
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Thirty-eight have Rust CUDA execution paths with the scopes shown below.
+declarations. Forty-two have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
@@ -272,6 +272,8 @@ declarations. Thirty-eight have Rust CUDA execution paths with the scopes shown 
 | `CudaModalCorrection` | `optical-gain-correction-f32`, `physical-offset-reference-f32` | Standalone or fused modal correction with resident operands and matched physical-offset telemetry |
 | `CudaCurvature` | `curvature-paired-image-f32`, `curvature-paired-channel-f32` | Signature-admitted, complete-frame curvature signal with resident calibration and direct GPU input and output |
 | `CudaCenterOfGravity`, `CudaWeightedCenterOfGravity` and `CudaShackHartmannWeightedCentroid` | `center-of-gravity-f32`, `weighted-center-of-gravity-f32`, `shack-hartmann-weighted-centroid-f32` | One ordered measurement per region with resident offsets or slopes, flux and validity |
+| `CudaShackHartmannImage` | `shack-hartmann-image-f32` | Complete unweighted detector image with resident slopes, flux and validity. The optional summary consumes all three device ports directly |
+| `CudaShackHartmannMeasurementBlock` | `shack-hartmann-measurement-block-f32`, `shack-hartmann-weighted-measurement-block-f32`, `shwfs-readout-measurement-block-f32` | Progressive measurement, canonical column indices and count in detector row or acquisition order |
 | `CudaShackHartmannSummary` | `shack-hartmann-summary-f32` | Eight diagnostic fields from resident slopes, flux and validity. `CudaShackHartmannWeightedCentroid::with_summary` captures both stages in one graph |
 | `CudaPyramidImage` and `CudaBiOEdgeImage` | `pyramid-image-f32`, `bi-o-edge-image-f32` | Differential signals and normalization divisor with resident pupil geometry and live calibration |
 | `CudaZernikePupilSignal` | `zernike-pupil-signal-f32` | Signature-admitted reference-relative signal and normalization divisor |
@@ -282,7 +284,7 @@ declarations. Thirty-eight have Rust CUDA execution paths with the scopes shown 
 | `CudaLeakyIntegrator` | `leaky-integrator-f32` | Runtime properties with committed recurrence state retained on the device |
 | `CudaClosedLoopIntegrator` | `closed-loop-integrator-f32` | Paired device correction and controller state with preceding-frame constraint feedback |
 
-The other 50 declarations still require CUDA implementations. The released FGN
+The other 46 declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
 
@@ -293,6 +295,17 @@ and summary graphs each run one. Pyramid, Bi-O-edge and Zernike use one
 kernel for incidence-flux normalization and two for mean-valid-flux
 normalization. They read back a four-byte status for conditional publication
 while both scientific outputs stay on the device.
+
+For progressive Shack–Hartmann sensing, producers can write each detector
+block directly to its acquisition slot and call `process_device` with the
+sample metadata. Rows publish the longest ready prefix in scientific order.
+Readout blocks can complete nonadjacent subapertures. Each nonempty group
+uses one centroid kernel. An accepted block with no ready subapertures
+publishes a zero count without a launch. Column indices and counts are
+prepared once per geometry and remain on the GPU. The host-input API uploads
+one block, and an explicit download copies only the published FP32
+measurements. Weights, thresholds, coordinates, reference slopes and active
+flags can change without recapturing the graph.
 
 Zernike mean normalization adds selected pixels in the order used by the
 Rust and Julia CPU references. Julia CUDA at `2242406` uses a reduction tree.

@@ -11,6 +11,7 @@ pub(crate) mod ml_llowfs;
 pub(crate) mod reconstruction;
 #[forbid(unsafe_code)]
 pub(crate) mod scc_correction;
+pub(crate) mod shack_hartmann_block;
 #[forbid(unsafe_code)]
 pub(crate) mod shack_hartmann_summary;
 #[forbid(unsafe_code)]

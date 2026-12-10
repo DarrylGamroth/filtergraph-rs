@@ -601,8 +601,8 @@ pub enum DetectorReadoutResult {
 }
 
 /// Common single-owner acquisition-order state for detector readout blocks.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct DetectorReadoutFrame {
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DetectorReadoutFrame {
     sequence: Option<u64>,
     expected_ordinal: usize,
     pending_discontinuity: bool,
@@ -610,7 +610,8 @@ pub(crate) struct DetectorReadoutFrame {
 }
 
 impl DetectorReadoutFrame {
-    pub(crate) const fn new() -> Self {
+    /// Start without a partial detector frame or pending discontinuity.
+    pub const fn new() -> Self {
         Self {
             sequence: None,
             expected_ordinal: 0,
@@ -619,15 +620,18 @@ impl DetectorReadoutFrame {
         }
     }
 
-    pub(crate) const fn sequence(&self) -> Option<u64> {
+    /// Return the identity of the detector frame in progress.
+    pub const fn sequence(&self) -> Option<u64> {
         self.sequence
     }
 
-    pub(crate) const fn discontinuity(&self) -> bool {
+    /// Report whether the admitted detector frame follows a discontinuity.
+    pub const fn discontinuity(&self) -> bool {
         self.current_discontinuity
     }
 
-    pub(crate) fn accept(
+    /// Admit the next block for the prepared number of readout blocks.
+    pub fn accept(
         &mut self,
         info: DetectorReadoutBlockInfo,
         blocks: usize,
@@ -685,14 +689,16 @@ impl DetectorReadoutFrame {
         Ok(())
     }
 
-    pub(crate) fn abandon(&mut self) {
+    /// Abandon the partial frame and mark the next frame discontinuous.
+    pub fn abandon(&mut self) {
         self.sequence = None;
         self.expected_ordinal = 0;
         self.pending_discontinuity = true;
         self.current_discontinuity = false;
     }
 
-    pub(crate) fn complete(&mut self) {
+    /// Clear the frame after successful terminal publication.
+    pub fn complete(&mut self) {
         self.sequence = None;
         self.expected_ordinal = 0;
         self.pending_discontinuity = false;

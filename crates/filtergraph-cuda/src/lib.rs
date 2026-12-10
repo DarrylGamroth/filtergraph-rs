@@ -32,13 +32,15 @@ pub use replay::PyramidPupilReconstruction;
 #[cfg(feature = "device-buffers")]
 pub use replay::device::DevicePyramidPupilReconstruction;
 pub use resident_vector::centroid::{
-    CudaCenterOfGravity, CudaShackHartmannWeightedCentroid, CudaWeightedCenterOfGravity,
+    CudaCenterOfGravity, CudaShackHartmannImage, CudaShackHartmannWeightedCentroid,
+    CudaWeightedCenterOfGravity,
 };
 pub use resident_vector::curvature::CudaCurvature;
 pub use resident_vector::differential_pupils::{CudaBiOEdgeImage, CudaPyramidImage};
 pub use resident_vector::ml_llowfs::CudaMlLlowfs;
 pub use resident_vector::reconstruction::CudaDenseVectorReconstructor;
 pub use resident_vector::scc_correction::CudaSccCorrection;
+pub use resident_vector::shack_hartmann_block::CudaShackHartmannMeasurementBlock;
 pub use resident_vector::shack_hartmann_summary::CudaShackHartmannSummary;
 pub use resident_vector::temporal::{
     CudaClosedLoopIntegrator, CudaFrameDelay, CudaIntegrator, CudaLeakyIntegrator,
@@ -68,6 +70,32 @@ pub enum Error {
     CenterOfGravity(#[from] filtergraph_algorithms::CenterOfGravityPlanError),
     #[error(transparent)]
     WeightedCenterOfGravity(#[from] filtergraph_algorithms::WeightedCenterOfGravityPlanError),
+    #[error(transparent)]
+    ShackHartmannRows(
+        #[from] filtergraph_algorithms::ShackHartmannMeasurementBlockPreparationError,
+    ),
+    #[error(transparent)]
+    ShackHartmannReadout(
+        #[from] filtergraph_algorithms::ShackHartmannReadoutMeasurementBlockPreparationError,
+    ),
+    #[error(transparent)]
+    ShackHartmannWeightedRows(
+        #[from] filtergraph_algorithms::ShackHartmannWeightedMeasurementBlockPreparationError,
+    ),
+    #[error(transparent)]
+    ShackHartmannRowSample(
+        #[from] filtergraph_algorithms::ShackHartmannMeasurementBlockProcessError,
+    ),
+    #[error(transparent)]
+    ShackHartmannReadoutSample(
+        #[from] filtergraph_algorithms::ShackHartmannReadoutMeasurementBlockProcessError,
+    ),
+    #[error(transparent)]
+    ShackHartmannWeightedRowSample(
+        #[from] filtergraph_algorithms::ShackHartmannWeightedMeasurementBlockProcessError,
+    ),
+    #[error(transparent)]
+    ShackHartmannImage(#[from] filtergraph_algorithms::ShackHartmannImagePreparationError),
     #[error(transparent)]
     ShackHartmannWeightedCentroid(
         #[from] filtergraph_algorithms::ShackHartmannWeightedCentroidError,
