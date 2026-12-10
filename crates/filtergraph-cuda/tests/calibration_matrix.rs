@@ -217,6 +217,16 @@ fn stability_preserves_column_ties_and_ordered_frobenius_norms() {
                     plan = plan.prepare_properties(&[assign(0.1)]).unwrap();
                     b.iter_mut().for_each(|x| *x *= 1.4);
                 }
+                9 if n == 3 => {
+                    // At this boundary a one-ULP change in the column norm changes the status.
+                    let threshold = PropertyAssignment {
+                        id: 0,
+                        value: PropertyValue::Float(f32::from_bits(0x3d47_ce07)),
+                    };
+                    gpu.replace_properties(&[threshold]).unwrap();
+                    plan = plan.prepare_properties(&[threshold]).unwrap();
+                    b.iter_mut().for_each(|x| *x *= 1.05);
+                }
                 _ => {}
             }
             let cpu = plan.process(
@@ -241,6 +251,13 @@ fn stability_preserves_column_ties_and_ordered_frobenius_norms() {
                 (code + 8, norms + 8, code + 16, norms + 12)
             );
             assert_eq!(gpu.download_diagnostics().unwrap(), expected);
+            if n == 3 && frame == 9 {
+                assert_eq!(
+                    expected.maximum_relative_column_difference().to_bits(),
+                    0x3d47_ce07
+                );
+                assert!(expected.status().is_valid());
+            }
             assert_eq!(gpu.published_metadata(), published);
         }
     }
