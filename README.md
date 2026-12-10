@@ -278,7 +278,7 @@ the column-major signal from `output_device_address()` after completion.
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Seventy-seven have Rust CUDA execution paths with the scopes shown below.
+declarations. Eighty-one have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
@@ -309,6 +309,9 @@ declarations. Seventy-seven have Rust CUDA execution paths with the scopes shown
 | `CudaDenseVectorReconstructor` | `dense-vector-reconstructor-f32`, `shwfs-reconstructor-f32`, `scc-reconstructor-f32` | Resident ordered input and output with FP32 or row-scaled FP16 coefficients. The generic declaration also supports structured FP32. |
 | `CudaMlLlowfs` | `ml-llowfs-f32` | Normalization and inference for the legacy preset or a prepared SimpleChains topology with resident model parameters |
 | `CudaSccCorrection` | `scc-correction-f32` | Rolling correction with explicit exposure metadata, resident exposure history, phase response, integration and command limits |
+| `CudaStructuredInteractionMatrix` | `zonal-interaction-matrix-f32`, `hadamard-interaction-matrix-f32` | Complete response cycles in acquisition order with replaceable probe amplitudes |
+| `CudaMatchedCalibrationDifferencing` | `matched-calibration-differencing-f32` | Exposure-associated measurement and corrector pairs with resident input history and a priming flag |
+| `CudaInteractionMatrixStability` | `interaction-matrix-stability-f32` | Ordered column and Frobenius diagnostics with replaceable relative-difference criteria |
 | `CudaCalibrationProbe` | `modal-push-pull-f32`, `zonal-push-pull-f32`, `hadamard-push-pull-f32` | Excitation, zero-based pattern index, polarity and cycle completion share one replay |
 | `CudaDocrimeExcitation` | `docrime-excitation-f32`, `docrime-binary-excitation-f32` | Continuous and binary DO-CRIME sources with deterministic resident SplitMix64 state |
 | `CudaChoppedImageDifference` | `chopped-image-difference-f32`, `chopped-detector-difference-f32` | Rolling fringed-minus-unfringed difference and pair status from adjacent admitted exposures. Labeled images have explicit validity ports. Detector differences use NaN for invalid pixels. |
@@ -326,7 +329,7 @@ declarations. Seventy-seven have Rust CUDA execution paths with the scopes shown
 | `CudaPseudoOpenLoopReconstruction` | `pseudo-open-loop-reconstruction-f32` | Paired pseudo-open-loop measurements and residual error from the exposure-associated corrector shape |
 | `CudaModalLqg` | `modal-lqg-f32` | Two-state modal estimation with resident predictor state, measurement validity and reacquisition |
 
-The other 11 declarations still require CUDA implementations. The released FGN
+The other seven declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
 
@@ -364,6 +367,13 @@ For selected FP32 pixels `[16777216, 1, -16777216, 2]`, the ordered mean
 is 0.5 and the tree mean is 0.75. For `[MAX, MAX, -MAX, -MAX]`, ordered
 summation rejects the nonfinite normalization. The tree publishes an epsilon
 divisor and a zero signal.
+
+Calibration matrix decoding, matched differencing and stability each run one
+kernel and read back one four-byte numerical status. Matched differencing
+rotates the accepted inputs into history. A producer must refresh both
+writable addresses after a successful replay. Stability sums each column
+in measurement order and combines the columns in coordinate order. Its
+Float32 products and additions round separately, as in the CPU reference.
 
 Calibration sources publish with one kernel and zero replay transfers.
 Push/pull calibration computes each command coordinate from its calibrated

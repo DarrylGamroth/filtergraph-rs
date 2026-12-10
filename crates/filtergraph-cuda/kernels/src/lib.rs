@@ -3,6 +3,7 @@
 
 mod assembler;
 mod biquad;
+mod calibration_matrix;
 mod calibration_probe;
 mod centroid;
 mod chopped_difference;

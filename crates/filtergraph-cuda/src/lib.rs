@@ -34,6 +34,10 @@ pub use replay::PyramidPupilReconstruction;
 #[cfg(feature = "device-buffers")]
 pub use replay::device::DevicePyramidPupilReconstruction;
 pub use resident_vector::biquad::CudaBiquadCascade;
+pub use resident_vector::calibration_matrix::{
+    CudaInteractionMatrixStability, CudaMatchedCalibrationDifferencing,
+    CudaStructuredInteractionMatrix,
+};
 pub use resident_vector::calibration_probe::{CudaCalibrationProbe, CudaDocrimeExcitation};
 pub use resident_vector::centroid::{
     CudaCenterOfGravity, CudaShackHartmannImage, CudaShackHartmannWeightedCentroid,
@@ -84,6 +88,25 @@ use gpu::{DeviceMatrix, Gpu};
 pub enum Error {
     #[error("{0}")]
     Invalid(&'static str),
+    #[error(transparent)]
+    StructuredInteractionMatrix(#[from] filtergraph_algorithms::StructuredInteractionMatrixError),
+    #[error(transparent)]
+    StructuredInteractionMatrixPlan(
+        #[from] filtergraph_algorithms::StructuredInteractionMatrixPlanError,
+    ),
+    #[error(transparent)]
+    MatchedCalibrationDifferencing(
+        #[from] filtergraph_algorithms::MatchedCalibrationDifferencingError,
+    ),
+    #[error(transparent)]
+    InteractionMatrixStability(#[from] filtergraph_algorithms::InteractionMatrixStabilityError),
+    #[error(transparent)]
+    InteractionMatrixStabilityProperty(
+        #[from]
+        filtergraph_algorithms::PropertyError<
+            filtergraph_algorithms::InteractionMatrixStabilityCriteriaError,
+        >,
+    ),
     #[error(transparent)]
     CalibrationProbe(#[from] filtergraph_algorithms::CalibrationProbePlanError),
     #[error(transparent)]
