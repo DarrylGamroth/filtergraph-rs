@@ -19,6 +19,8 @@ pub(crate) mod ml_llowfs;
 #[forbid(unsafe_code)]
 pub(crate) mod modal_lqg;
 #[forbid(unsafe_code)]
+pub(crate) mod pdm_limits;
+#[forbid(unsafe_code)]
 pub(crate) mod pseudo_open_loop;
 #[forbid(unsafe_code)]
 pub(crate) mod pyramid_reconstruction;

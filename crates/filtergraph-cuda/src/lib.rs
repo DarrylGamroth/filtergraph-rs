@@ -46,6 +46,7 @@ pub use resident_vector::indexed_reconstruction::CudaIncrementalDenseReconstruct
 pub use resident_vector::mirror_projection::CudaMirrorProjection;
 pub use resident_vector::ml_llowfs::CudaMlLlowfs;
 pub use resident_vector::modal_lqg::CudaModalLqg;
+pub use resident_vector::pdm_limits::CudaPdmLimit;
 pub use resident_vector::pseudo_open_loop::CudaPseudoOpenLoopReconstruction;
 pub use resident_vector::pyramid_reconstruction::CudaPyramidReconstructor;
 pub use resident_vector::reconstruction::CudaDenseVectorReconstructor;
@@ -98,6 +99,12 @@ pub enum Error {
     VdmToPdm(#[from] filtergraph_algorithms::VdmToPdmError),
     #[error(transparent)]
     PdmFeedbackToVdm(#[from] filtergraph_algorithms::PdmFeedbackToVdmError),
+    #[error(transparent)]
+    InterActuatorStrokeLimitPlan(#[from] filtergraph_algorithms::InterActuatorStrokeLimitPlanError),
+    #[error(transparent)]
+    InterActuatorStrokeLimit(#[from] filtergraph_algorithms::InterActuatorStrokeLimitError),
+    #[error(transparent)]
+    PdmCommandPowerLimit(#[from] filtergraph_algorithms::PdmCommandPowerLimitError),
     #[error(transparent)]
     PyramidPixels(#[from] filtergraph_algorithms::PyramidPixelError),
     #[error(transparent)]

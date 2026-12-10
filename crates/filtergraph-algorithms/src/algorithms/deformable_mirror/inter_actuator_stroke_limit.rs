@@ -1,10 +1,11 @@
 //! Shape-preserving physical-DM inter-actuator stroke limiting.
 
 use alloc::{sync::Arc, vec::Vec};
-use core::fmt;
+use core::{any::TypeId, fmt};
 
 use num_traits::Float;
 
+use super::rounded_limits::{stroke_gain, stroke_product};
 use crate::{AlgorithmPlan, NoWorkspace};
 
 /// One undirected physical-actuator stroke-difference constraint.
@@ -292,6 +293,29 @@ where
         }
         if input.iter().any(|value| !value.is_finite()) {
             return Err(InterActuatorStrokeLimitError::NonFiniteInput);
+        }
+        if TypeId::of::<T>() == TypeId::of::<f32>() {
+            let gain = stroke_gain(
+                self.limits.len(),
+                |i| {
+                    let limit = &self.limits[i];
+                    (
+                        input[limit.first].to_f32().expect("Float32 input"),
+                        input[limit.second].to_f32().expect("Float32 input"),
+                        limit.max_difference.to_f32().expect("Float32 stroke bound"),
+                    )
+                },
+                <f64 as Float>::mul_add,
+            );
+            for (destination, source) in output.iter_mut().zip(input) {
+                let rounded = stroke_product(
+                    source.to_f32().expect("Float32 input"),
+                    gain,
+                    <f64 as Float>::mul_add,
+                );
+                *destination = T::from(rounded).expect("Float32 output");
+            }
+            return Ok(());
         }
         let mut gain = T::one();
         for limit in self.limits.iter() {

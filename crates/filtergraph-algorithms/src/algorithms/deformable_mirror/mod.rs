@@ -29,6 +29,7 @@ mod pdm_feedback_to_vdm;
 mod pdm_projection;
 mod pdm_stroke_optimization;
 mod pdm_system_flat;
+mod rounded_limits;
 mod vdm_actuator_partition;
 mod vdm_feedback_to_controller;
 mod vdm_to_pdm;
