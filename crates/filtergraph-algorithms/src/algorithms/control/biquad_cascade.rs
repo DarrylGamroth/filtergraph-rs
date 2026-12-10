@@ -233,6 +233,10 @@ impl<T: Float> BiquadCascadePlan<T> {
     pub fn coefficients(&self) -> &[T] {
         &self.coefficients
     }
+    /// Borrow the coefficient bank with mode contiguous, then coefficient and section.
+    pub fn mode_coefficients(&self) -> &[T] {
+        &self.mode_coefficients
+    }
     /// Return the independent input/output coordinate count.
     pub const fn extent(&self) -> usize {
         self.extent
@@ -449,27 +453,30 @@ impl<T: Float + 'static> AlgorithmPlan for BiquadCascadePlan<T> {
     }
 }
 
-fn replace_coefficients(
-    plan: &BiquadCascadePlan<f32>,
-    values: &[f32],
-) -> Result<BiquadCascadePlan<f32>, BiquadCascadePlanError> {
-    if values.len() != plan.coefficients.len() {
-        return Err(BiquadCascadePlanError::CoefficientExtent);
-    }
-    // Rust ndarray Port [coefficient,section,set] is row-major; internal tuples
-    // and construction vectors retain the reference's coefficient-fastest order.
-    let mut tuples = vec![0.0; values.len()];
-    for set in 0..plan.coefficient_set_count {
-        for section in 0..plan.section_count {
-            for coefficient in 0..5 {
-                tuples[coefficient + 5 * (section + plan.section_count * set)] =
-                    values[(coefficient * plan.section_count + section)
-                        * plan.coefficient_set_count
-                        + set];
+impl BiquadCascadePlan<f32> {
+    /// Prepare a replacement from the declaration's row-major coefficient port.
+    /// Clear the workspace history after adopting the replacement.
+    pub fn with_row_major_coefficients(
+        &self,
+        values: &[f32],
+    ) -> Result<Self, BiquadCascadePlanError> {
+        if values.len() != self.coefficients.len() {
+            return Err(BiquadCascadePlanError::CoefficientExtent);
+        }
+        // Rust ndarray Port [coefficient,section,set] is row-major; internal tuples
+        // and construction vectors retain the reference's coefficient-fastest order.
+        let mut tuples = vec![0.0; values.len()];
+        for set in 0..self.coefficient_set_count {
+            for section in 0..self.section_count {
+                for coefficient in 0..5 {
+                    tuples[coefficient + 5 * (section + self.section_count * set)] = values
+                        [(coefficient * self.section_count + section) * self.coefficient_set_count
+                            + set];
+                }
             }
         }
+        self.with_coefficients(tuples)
     }
-    plan.with_coefficients(tuples)
 }
 crate::filtergraph_algorithm! {
     /// CPU Float32 DF2T cascade; valid coefficient replacement clears history.
@@ -492,7 +499,7 @@ crate::filtergraph_algorithm! {
         inputs { input: f32 [extent] = "input", schema = configuration.input_schema.as_str(); }
         outputs { output: f32 [extent] = "output", schema = configuration.output_schema.as_str(), metadata_from = "input"; }
         parameters { coefficients: f32 [5,section_count,coefficient_set_count] = "coefficients", schema = crate::schemas::BIQUAD_COEFFICIENTS_V1,
-            replace |plan, values| { replace_coefficients(plan, values) }; }
+            replace |plan, values| { plan.with_row_major_coefficients(values) }; }
         parameter_error = BiquadCascadePlanError;
         prepare |configuration| {
             if configuration.extent == 0 { return Err(BiquadCascadePlanError::EmptyExtent); }

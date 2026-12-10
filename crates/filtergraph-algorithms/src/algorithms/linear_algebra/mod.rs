@@ -22,7 +22,7 @@ pub use incremental_dense_reconstruction::{
     IncrementalDenseReconstructionPlan, IncrementalDenseReconstructionPreparationError,
     IncrementalDenseReconstructionProcessError, IncrementalDenseReconstructionWorkspace,
     IncrementalDenseReconstructorF32, IncrementalDenseReconstructorF32Configuration,
-    IncrementalDenseReconstructorF32Plan,
+    IncrementalDenseReconstructorF32Plan, IndexedCoefficients, IndexedSample,
 };
 
 mod dense_vector_reconstruction;
