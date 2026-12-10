@@ -44,6 +44,10 @@ pub use resident_vector::ml_llowfs::CudaMlLlowfs;
 pub use resident_vector::pyramid_reconstruction::CudaPyramidReconstructor;
 pub use resident_vector::reconstruction::CudaDenseVectorReconstructor;
 pub use resident_vector::scc_correction::CudaSccCorrection;
+pub use resident_vector::scc_pixel_residual::CudaSccPixelResidual;
+pub use resident_vector::scc_push_pull::CudaSccPushPullResponse;
+pub use resident_vector::scc_spatial_carrier::CudaSccSpatialCarrierDemodulation;
+pub use resident_vector::scc_weighted_reconstruction::CudaSccWeightedRegularizedReconstructor;
 pub use resident_vector::shack_hartmann_block::{
     CudaShackHartmannMeasurementBlock, CudaShackHartmannReconstruction,
 };
@@ -139,6 +143,28 @@ pub enum Error {
     ShackHartmannSummary(#[from] filtergraph_algorithms::ShackHartmannSummaryError),
     #[error(transparent)]
     Curvature(#[from] filtergraph_algorithms::CurvaturePairedSignalError),
+    #[error(transparent)]
+    SccPixelResidual(#[from] filtergraph_algorithms::SccPixelResidualError),
+    #[error(transparent)]
+    SccPixelResidualParameter(#[from] filtergraph_algorithms::SccPixelResidualPlanError),
+    #[error(transparent)]
+    SccPushPullResponse(#[from] filtergraph_algorithms::SccPushPullResponseError),
+    #[error(transparent)]
+    SccSpatialCarrierDemodulation(
+        #[from] filtergraph_algorithms::SccSpatialCarrierDemodulationError,
+    ),
+    #[error(transparent)]
+    SccSpatialCarrierParameter(
+        #[from] filtergraph_algorithms::SccSpatialCarrierDemodulationPlanError,
+    ),
+    #[error(transparent)]
+    SccWeightedRegularizedReconstruction(
+        #[from] filtergraph_algorithms::SccWeightedRegularizedReconstructionError,
+    ),
+    #[error(transparent)]
+    SccWeightedRegularizedParameter(
+        #[from] filtergraph_algorithms::SccWeightedRegularizedReconstructionPlanError,
+    ),
     #[error(transparent)]
     ReconstructorPreparation(#[from] filtergraph_algorithms::PreparedGemvError),
     #[error(transparent)]

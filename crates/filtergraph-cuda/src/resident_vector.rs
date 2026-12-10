@@ -14,6 +14,14 @@ pub(crate) mod pyramid_reconstruction;
 pub(crate) mod reconstruction;
 #[forbid(unsafe_code)]
 pub(crate) mod scc_correction;
+#[forbid(unsafe_code)]
+pub(crate) mod scc_pixel_residual;
+#[forbid(unsafe_code)]
+pub(crate) mod scc_push_pull;
+#[forbid(unsafe_code)]
+pub(crate) mod scc_spatial_carrier;
+#[forbid(unsafe_code)]
+pub(crate) mod scc_weighted_reconstruction;
 pub(crate) mod shack_hartmann_block;
 #[forbid(unsafe_code)]
 pub(crate) mod shack_hartmann_summary;
@@ -163,6 +171,7 @@ pub(crate) trait Bindings {
     }
 
     const CHECK_STATUS: bool = true;
+    const STATUS_WORDS: usize = 1;
 
     fn launch_lanes(&self) -> Option<usize> {
         None
@@ -415,9 +424,9 @@ impl<B> ResidentVector<B> {
             DeviceBuffer::zeroed(&stream, output_len)?,
             DeviceBuffer::zeroed(&stream, output_len)?,
         ];
-        let status = DeviceBuffer::<u32>::zeroed(&stream, 1)?;
-        let mut host_status = pinned::<u32>(stream.context(), 1)?;
-        host_status[0] = u32::MAX;
+        let status = DeviceBuffer::<u32>::zeroed(&stream, B::STATUS_WORDS)?;
+        let mut host_status = pinned::<u32>(stream.context(), B::STATUS_WORDS)?;
+        host_status.fill(u32::MAX);
         let staging_len = lanes.max(buffers.staging_bytes().div_ceil(size_of::<f32>()));
         let staging = pinned::<f32>(stream.context(), staging_len)?;
         let warmup = buffers.warmup(&outputs[0]);
@@ -439,9 +448,14 @@ impl<B> ResidentVector<B> {
             let args = buffers.arguments(slot, previous, &outputs[slot], &status);
             capture(&stream, || {
                 if B::CHECK_STATUS {
-                    // SAFETY: status owns one writable u32 on this stream.
+                    // SAFETY: status owns this many writable words on the stream.
                     unsafe {
-                        memset_d8_async(status.cu_deviceptr(), 0xff, size_of::<u32>(), &stream)?;
+                        memset_d8_async(
+                            status.cu_deviceptr(),
+                            0xff,
+                            status.len() * size_of::<u32>(),
+                            &stream,
+                        )?;
                     }
                 }
                 if let Some(Companion::Before(prepass)) = &companion {
@@ -457,12 +471,12 @@ impl<B> ResidentVector<B> {
                         .launch(reduction, buffers.companion_blocks(), &stream)?;
                 }
                 if B::CHECK_STATUS {
-                    // SAFETY: Both status buffers hold one u32 and outlive capture and replay.
+                    // SAFETY: Both status buffers have the same extent and outlive capture and replay.
                     unsafe {
                         memcpy_dtoh_async(
                             host_status.as_mut_ptr(),
                             status.cu_deviceptr(),
-                            1,
+                            status.len(),
                             &stream,
                         )?;
                     }
@@ -574,6 +588,16 @@ impl<B> ResidentVector<B> {
     where
         B: Bindings,
     {
+        self.process_rank(|rank| u32::try_from(rank).ok().and_then(decode_failure))
+    }
+
+    fn process_rank(
+        &mut self,
+        decode_failure: impl FnOnce(u64) -> Option<Error>,
+    ) -> Result<AlgorithmProcessResult, Error>
+    where
+        B: Bindings,
+    {
         self.ensure_healthy()?;
         let candidate = self.published.map_or(0, |slot| 1 - slot);
         let prepared = &*self.prepared;
@@ -585,9 +609,15 @@ impl<B> ResidentVector<B> {
         // SAFETY: Prepared retains the buffers captured for this candidate and its status.
         let launch = unsafe { graphs[candidate].launch() };
         self.finish(launch)?;
-        let status = self.prepared.host_status[0];
-        if !self.prepared.buffers.successful_status(status) {
-            if let Some(error) = decode_failure(status) {
+        let status = &self.prepared.host_status[..];
+        let success = if B::STATUS_WORDS == 1 {
+            self.prepared.buffers.successful_status(status[0])
+        } else {
+            status.iter().all(|&word| word == u32::MAX)
+        };
+        if !success {
+            let rank = u64::from(status[0]) | (u64::from(*status.get(1).unwrap_or(&0)) << 32);
+            if let Some(error) = decode_failure(rank) {
                 return Err(error);
             }
             self.faulted = true;

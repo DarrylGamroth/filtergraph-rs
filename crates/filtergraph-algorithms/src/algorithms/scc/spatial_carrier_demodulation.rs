@@ -195,6 +195,30 @@ impl SccSpatialCarrierDemodulationPlan {
     pub fn fir(&self) -> &[f32] {
         &self.fir
     }
+    /// Rows and columns of the column-major detector vectors.
+    pub const fn image_size(&self) -> (usize, usize) {
+        self.image_size
+    }
+    /// Finite detector reference used before carrier demodulation.
+    pub fn reference_difference(&self) -> &[f32] {
+        &self.reference_difference
+    }
+    /// Static detector validity in complete-image order.
+    pub fn static_validity(&self) -> &[bool] {
+        &self.static_validity
+    }
+    /// Complex conjugate of the calibrated spatial carrier at each pixel.
+    pub fn carrier_conjugate(&self) -> &[[f32; 2]] {
+        &self.carrier_conjugate
+    }
+    /// Ordered complete-image indices selected by the ROI.
+    pub fn selected_indices(&self) -> &[usize] {
+        &self.selected_indices
+    }
+    /// Minimum normalized FIR support for a valid complex measurement.
+    pub const fn minimum_support(&self) -> f32 {
+        self.minimum_support
+    }
     /// Allocate all frame and candidate-output scratch once.
     pub fn workspace(&self) -> SccSpatialCarrierDemodulationWorkspace {
         let n = self.pixel_count();
