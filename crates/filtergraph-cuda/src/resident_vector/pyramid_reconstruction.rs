@@ -44,7 +44,7 @@ enum Matrix {
     ScaledHalf(ScaledHalfMatrix),
 }
 
-fn column_major(values: &[f32], rows: usize, columns: usize) -> Vec<f32> {
+pub(super) fn column_major(values: &[f32], rows: usize, columns: usize) -> Vec<f32> {
     let mut matrix = vec![0.; values.len()];
     for (i, output) in values.chunks_exact(columns).enumerate() {
         for (j, &value) in output.iter().enumerate() {

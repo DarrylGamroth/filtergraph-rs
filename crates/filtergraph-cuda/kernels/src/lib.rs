@@ -15,6 +15,8 @@ mod mirror_offset;
 mod mirror_projection;
 mod ml_llowfs;
 mod modal_correction;
+mod modal_lqg;
+mod pseudo_open_loop;
 mod pyramid;
 mod pyramid_blocks;
 mod pyramid_reconstruction;

@@ -17,6 +17,10 @@ pub(crate) mod mirror_projection;
 #[forbid(unsafe_code)]
 pub(crate) mod ml_llowfs;
 #[forbid(unsafe_code)]
+pub(crate) mod modal_lqg;
+#[forbid(unsafe_code)]
+pub(crate) mod pseudo_open_loop;
+#[forbid(unsafe_code)]
 pub(crate) mod pyramid_reconstruction;
 #[forbid(unsafe_code)]
 pub(crate) mod reconstruction;
@@ -216,6 +220,7 @@ pub(crate) trait Bindings {
     fn companion_arguments(
         &self,
         _slot: usize,
+        _previous: Option<&DeviceBuffer<f32>>,
         _output: &DeviceBuffer<f32>,
         _status: &DeviceBuffer<u32>,
     ) -> Arguments {
@@ -508,14 +513,14 @@ impl<B> ResidentVector<B> {
                 }
                 if let Some(Companion::Before(prepass)) = &companion {
                     buffers
-                        .companion_arguments(slot, &outputs[slot], &status)
+                        .companion_arguments(slot, previous, &outputs[slot], &status)
                         .launch(prepass, buffers.companion_blocks(), &stream)?;
                 }
                 buffers.enqueue_before(mode, slot, &stream, &outputs[slot], &status)?;
                 args.launch(&function, blocks, &stream)?;
                 if let Some(Companion::After(reduction)) = &companion {
                     buffers
-                        .companion_arguments(slot, &outputs[slot], &status)
+                        .companion_arguments(slot, previous, &outputs[slot], &status)
                         .launch(reduction, buffers.companion_blocks(), &stream)?;
                 }
                 if B::CHECK_STATUS {

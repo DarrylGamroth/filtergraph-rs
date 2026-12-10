@@ -278,7 +278,7 @@ the column-major signal from `output_device_address()` after completion.
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Sixty-eight have Rust CUDA execution paths with the scopes shown below.
+declarations. Seventy-one have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
@@ -318,8 +318,11 @@ declarations. Sixty-eight have Rust CUDA execution paths with the scopes shown b
 | `CudaExposureMean` | `exposure-mean-f32` | Resident Float64 accumulation over timestamped fast samples with conditional slow-exposure publication |
 | `CudaLeakyIntegrator` | `leaky-integrator-f32` | Runtime properties with committed recurrence state retained on the device |
 | `CudaClosedLoopIntegrator` | `closed-loop-integrator-f32`, `validity-gated-closed-loop-integrator-f32` | Paired device correction and controller state with preceding-frame constraint feedback. The gated form also reads device measurement validity |
+| `CudaClosedLoopIntegrator::with_hidden_modes` | `closed-loop-correction-f32` | Paired correction and state with resident bidirectional hidden-mode projections |
+| `CudaPseudoOpenLoopReconstruction` | `pseudo-open-loop-reconstruction-f32` | Paired pseudo-open-loop measurements and residual error from the exposure-associated corrector shape |
+| `CudaModalLqg` | `modal-lqg-f32` | Two-state modal estimation with resident predictor state, measurement validity and reacquisition |
 
-The other 20 declarations still require CUDA implementations. The released FGN
+The other 17 declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
 
@@ -401,6 +404,15 @@ the same order as Rust and Julia CPU. Pinned Julia eager CUDA fuses these
 operations. With fast ticks of 2⁵³ + 3 ns and two symmetric input samples
 ±(1 + 2⁻²³) spanning one exposure, both CPU paths and Rust CUDA publish
 positive zero. Julia CUDA publishes −2⁻⁷⁵.
+
+Hidden-mode closed-loop correction projects the realized preceding shape
+into the configured hidden modes and subtracts the back-projection before
+integration. Pseudo-open-loop reconstruction publishes both the ordered
+measurement-space sum and residualized estimate with the residual metadata.
+Modal LQG uses the applied command associated with the residual acquisition.
+An invalid measurement advances only the prediction. The next successful
+valid measurement corrects from a zero prior. These replays retain candidate
+state and results on the device and read back a four-byte status.
 
 Metadata follows the declaration on a completed replay. The frame-delay
 and leaky-integrator declarations propagate metadata from the current input,

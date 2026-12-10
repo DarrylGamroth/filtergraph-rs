@@ -45,6 +45,8 @@ pub use resident_vector::exposure_mean::CudaExposureMean;
 pub use resident_vector::indexed_reconstruction::CudaIncrementalDenseReconstructor;
 pub use resident_vector::mirror_projection::CudaMirrorProjection;
 pub use resident_vector::ml_llowfs::CudaMlLlowfs;
+pub use resident_vector::modal_lqg::CudaModalLqg;
+pub use resident_vector::pseudo_open_loop::CudaPseudoOpenLoopReconstruction;
 pub use resident_vector::pyramid_reconstruction::CudaPyramidReconstructor;
 pub use resident_vector::reconstruction::CudaDenseVectorReconstructor;
 pub use resident_vector::scc_correction::CudaSccCorrection;
@@ -192,6 +194,14 @@ pub enum Error {
     #[error(transparent)]
     MlLlowfs(#[from] filtergraph_algorithms::MlLlowfsError),
     #[error(transparent)]
+    ModalLqg(#[from] filtergraph_algorithms::ModalLqgError),
+    #[error(transparent)]
+    ModalLqgPlan(#[from] filtergraph_algorithms::ModalLqgPlanError),
+    #[error(transparent)]
+    PseudoOpenLoop(#[from] filtergraph_algorithms::PseudoOpenLoopReconstructionError),
+    #[error(transparent)]
+    PseudoOpenLoopPlan(#[from] filtergraph_algorithms::PseudoOpenLoopReconstructionPlanError),
+    #[error(transparent)]
     Reconstruction(#[from] filtergraph_algorithms::GemvError),
     #[error(transparent)]
     SccCorrection(#[from] filtergraph_algorithms::SccCorrectionError),
@@ -278,6 +288,8 @@ pub enum Error {
     ),
     #[error(transparent)]
     ClosedLoopIntegrator(#[from] filtergraph_algorithms::ClosedLoopCorrectionError),
+    #[error(transparent)]
+    ClosedLoopCorrectionPlan(#[from] filtergraph_algorithms::ClosedLoopCorrectionPlanError),
     #[error(transparent)]
     ClosedLoopIntegratorProperty(
         #[from]
