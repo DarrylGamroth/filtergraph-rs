@@ -19,7 +19,7 @@ device-buffers = ["cuda"]
 cuda-bindings = { git = "https://github.com/NVIDIA/cuda-rust.git", rev = "acce4737795773a89c2fb8d6e737566f4bfcdede", optional = true }
 cuda-core = { git = "https://github.com/NVIDIA/cuda-rust.git", rev = "acce4737795773a89c2fb8d6e737566f4bfcdede", optional = true }
 filtergraph-algorithms = { path = "../filtergraph-algorithms", optional = true, default-features = false }
-libloading = { version = "0.8", optional = true }
+libloading = { version = "0.9", optional = true }
 thiserror = { version = "2", optional = true }
 
 [[example]]
