@@ -437,9 +437,11 @@ and no host transfers. The estimator commits quadrature history after
 validation and publishes its scientific estimates at the end of each window.
 The estimator and updater use two kernels each and read back four status
 bytes. For a rejected frame or phase index, the estimator reads back the
-offending UInt64 to report the mismatch. Rust retains the last accepted
-window progress on rejection. Pinned Julia at `2242406` marks an unexpected
-in-range frame as interrupted and requires frame zero to restart admission.
+offending UInt64 to report the mismatch. An unexpected in-range frame
+interrupts the estimator window. The next synchronized frame zero starts a
+new window, and the last completed estimate remains available in the meantime.
+The estimator also rescales normalization when the calibration and command
+product overflows or is subnormal, preserving valid representable gains.
 
 Metadata follows the declaration on a completed replay. The frame-delay
 and leaky-integrator declarations propagate metadata from the current input,

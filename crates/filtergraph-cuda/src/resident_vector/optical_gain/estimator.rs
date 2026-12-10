@@ -13,12 +13,16 @@ use crate::{
     },
 };
 
+const WINDOW_INTERRUPTED: u32 = 1 << 31;
+const WINDOW_RESTARTED: u32 = u32::MAX - 1;
+
 struct EstimatorBuffers {
     signals: [DeviceBuffer<f32>; 2],
     window_frame: DeviceBuffer<u64>,
     phases: DeviceBuffer<u64>,
     completes_window: DeviceBuffer<u8>,
     expected_frame: DeviceBuffer<u64>,
+    interrupted: DeviceBuffer<u32>,
     mode_periods: DeviceBuffer<[u64; 2]>,
     cosines: DeviceBuffer<f32>,
     sines: DeviceBuffer<f32>,
@@ -34,6 +38,10 @@ struct EstimatorBuffers {
 }
 
 impl Bindings for EstimatorBuffers {
+    fn successful_status(&self, status: u32) -> bool {
+        status == u32::MAX || status == WINDOW_RESTARTED
+    }
+
     fn staging_bytes(&self) -> usize {
         self.phases.len() * size_of::<u64>()
     }
@@ -61,6 +69,7 @@ impl Bindings for EstimatorBuffers {
                 slice(&self.staged),
                 slice(&self.committed),
                 slice(&self.expected_frame),
+                slice(&self.interrupted),
                 slice(&self.estimate_complete),
             ],
             scalars: vec![],
@@ -84,6 +93,7 @@ impl Bindings for EstimatorBuffers {
                 slice(&self.phases),
                 slice(&self.completes_window),
                 slice(&self.expected_frame),
+                slice(&self.interrupted),
                 slice(&self.mode_periods),
                 slice(&self.cosines),
                 slice(&self.sines),
@@ -114,6 +124,7 @@ pub struct CudaOpticalGainEstimator {
     plan: PublishedParameter<OpticalGainEstimatorPlan<f32>>,
     frames_per_estimate: usize,
     frame: usize,
+    window_interrupted: bool,
 }
 
 impl CudaOpticalGainEstimator {
@@ -122,6 +133,8 @@ impl CudaOpticalGainEstimator {
         let schedule = plan.shared_schedule();
         let extent = schedule.len();
         let frames_per_estimate = schedule.frames_per_estimate();
+        // The 16-byte descriptor bounds the mode count below 2^28. The
+        // largest error rank, 6 * extent + 3, fits below WINDOW_INTERRUPTED.
         byte_extent::<[u64; 2]>(extent)?;
         let (modes, cosines) = mode_quadratures(&schedule);
         byte_extent::<f32>(cosines.len())?;
@@ -152,6 +165,7 @@ impl CudaOpticalGainEstimator {
                     phases: DeviceBuffer::zeroed(stream, extent)?,
                     completes_window: DeviceBuffer::zeroed(stream, 1)?,
                     expected_frame: DeviceBuffer::zeroed(stream, 1)?,
+                    interrupted: DeviceBuffer::zeroed(stream, 1)?,
                     mode_periods: parameter_buffer(stream, &modes)?,
                     cosines: parameter_buffer(stream, &cosines)?,
                     sines: parameter_buffer(stream, &sines)?,
@@ -175,6 +189,7 @@ impl CudaOpticalGainEstimator {
             plan: PublishedParameter::new(plan.clone()),
             frames_per_estimate,
             frame: 0,
+            window_interrupted: false,
         })
     }
 
@@ -262,7 +277,11 @@ impl CudaOpticalGainEstimator {
 
     /// Return the currently expected zero-based frame.
     pub fn window_frame(&self) -> usize {
-        self.frame
+        if self.window_interrupted {
+            0
+        } else {
+            self.frame
+        }
     }
 
     /// Process one frame using metadata from the reconstructed response port.
@@ -271,59 +290,76 @@ impl CudaOpticalGainEstimator {
         response_metadata: Option<SampleMetadata>,
     ) -> Result<AlgorithmProcessResult, Error> {
         use OpticalGainEstimatorError as E;
-        let expected = self.frame;
-        let finishes = expected + 1 == self.frames_per_estimate;
+        let frame = self.frame;
+        let expected = self.window_frame();
+        let finishes = frame + 1 == self.frames_per_estimate;
         let n = self.replay.extent();
         let response = response_metadata.map_or(
             AlgorithmProcessResult::complete(),
             AlgorithmProcessResult::complete_with_metadata,
         );
-        let publication = if finishes {
-            response
-        } else {
-            AlgorithmProcessResult::deferred()
-        };
-        let result = self.replay.process_frame(publication, |rank| {
-            let rank = rank as usize;
-            let error = if rank < n {
-                E::NonFiniteInput {
-                    input: OpticalGainEstimatorInputKind::RealizedCommand,
-                    mode: rank,
+        let mut restarted = false;
+        let mut interrupted = self.window_interrupted;
+        let result = self.replay.process_frame_with(
+            0,
+            |status| {
+                restarted = status == u64::from(WINDOW_RESTARTED);
+                if finishes && !restarted {
+                    response
+                } else {
+                    AlgorithmProcessResult::deferred()
                 }
-            } else if rank < 2 * n {
-                E::NonFiniteInput {
-                    input: OpticalGainEstimatorInputKind::ReconstructedResponse,
-                    mode: rank - n,
-                }
-            } else if rank == 2 * n {
-                E::WindowFrameMismatch {
-                    expected,
-                    actual: 0,
-                }
-            } else if rank <= 3 * n {
-                E::PhaseIndexMismatch {
-                    mode: rank - 2 * n - 1,
-                    expected: 0,
-                    actual: 0,
-                }
-            } else if rank == 3 * n + 1 {
-                E::WindowCompletionMismatch {
-                    expected: finishes,
-                    actual: !finishes,
-                }
-            } else if rank < 4 * n + 2 {
-                E::NonFiniteAccumulation {
-                    mode: rank - 3 * n - 2,
-                }
-            } else if rank < 5 * n + 2 {
-                E::NonFiniteEstimate {
-                    mode: rank - 4 * n - 2,
-                }
-            } else {
-                return None;
-            };
-            Some(error.into())
-        });
+            },
+            |status| {
+                let status = status as u32;
+                interrupted = status & WINDOW_INTERRUPTED != 0;
+                let rank = (status & !WINDOW_INTERRUPTED) as usize;
+                let error = if rank == 0 {
+                    E::WindowFrameOutOfRange
+                } else if rank == 1 {
+                    E::WindowFrameMismatch {
+                        expected,
+                        actual: 0,
+                    }
+                } else if rank < 2 + 2 * n {
+                    let wrong_phase = rank - 2;
+                    let admitted_frame = if wrong_phase < n { frame } else { 0 };
+                    E::PhaseIndexMismatch {
+                        mode: wrong_phase % n,
+                        expected: admitted_frame as u64,
+                        actual: 0,
+                    }
+                } else if rank < 4 + 2 * n {
+                    let expected = rank == 3 + 2 * n;
+                    E::WindowCompletionMismatch {
+                        expected,
+                        actual: !expected,
+                    }
+                } else if rank < 4 + 4 * n {
+                    let input = if rank.is_multiple_of(2) {
+                        OpticalGainEstimatorInputKind::RealizedCommand
+                    } else {
+                        OpticalGainEstimatorInputKind::ReconstructedResponse
+                    };
+                    E::NonFiniteInput {
+                        input,
+                        mode: (rank - (4 + 2 * n)) / 2,
+                    }
+                } else if rank < 4 + 5 * n {
+                    E::NonFiniteAccumulation {
+                        mode: rank - 4 * n - 4,
+                    }
+                } else if rank < 4 + 6 * n {
+                    E::NonFiniteEstimate {
+                        mode: rank - 5 * n - 4,
+                    }
+                } else {
+                    return None;
+                };
+                Some(error.into())
+            },
+        );
+        self.window_interrupted = interrupted;
 
         match result {
             Err(Error::OpticalGainEstimator(E::WindowFrameMismatch { expected, .. })) => {
@@ -334,9 +370,9 @@ impl CudaOpticalGainEstimator {
                 let actual = usize::try_from(value[0]).map_err(|_| E::WindowFrameOutOfRange)?;
                 return Err(E::WindowFrameMismatch { expected, actual }.into());
             }
-            Err(Error::OpticalGainEstimator(E::PhaseIndexMismatch { mode, .. })) => {
+            Err(Error::OpticalGainEstimator(E::PhaseIndexMismatch { mode, expected, .. })) => {
                 let schedule = self.plan.adopted().shared_schedule();
-                let expected = (expected % schedule.modes()[mode].frames_per_period()) as u64;
+                let expected = expected % schedule.modes()[mode].frames_per_period() as u64;
                 let address = self.replay.prepared.buffers.phases.cu_deviceptr()
                     + (mode * size_of::<u64>()) as u64;
                 let mut value = [0u64];
@@ -352,7 +388,10 @@ impl CudaOpticalGainEstimator {
             Err(error) => return Err(error),
             Ok(_) => {}
         }
-        if finishes {
+        self.window_interrupted = false;
+        if restarted {
+            self.frame = 1;
+        } else if finishes {
             self.frame = 0;
             self.plan.publish();
         } else {
@@ -364,6 +403,7 @@ impl CudaOpticalGainEstimator {
     /// Discard the partial window, preserving the last completed estimate.
     pub fn reset(&mut self) {
         self.frame = 0;
+        self.window_interrupted = false;
         self.replay.reset_current();
     }
 
