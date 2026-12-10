@@ -256,7 +256,7 @@ the column-major signal from `output_device_address()` after completion.
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Thirty-eight have Rust CUDA execution paths with the scopes shown below.
+declarations. Thirty-nine have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
@@ -279,9 +279,9 @@ declarations. Thirty-eight have Rust CUDA execution paths with the scopes shown 
 | `CudaZernikePupilSignal` | `zernike-pupil-signal-f32` | Signature-admitted reference-relative signal and normalization divisor |
 | `CudaFrameDelay` | `frame-delay-f32` | Device-resident ring indexed by successful local adoptions |
 | `CudaLeakyIntegrator` | `leaky-integrator-f32` | Runtime properties with committed recurrence state retained on the device |
-| `CudaClosedLoopIntegrator` | `closed-loop-integrator-f32` | Paired device correction and controller state with preceding-frame constraint feedback |
+| `CudaClosedLoopIntegrator` | `closed-loop-integrator-f32`, `validity-gated-closed-loop-integrator-f32` | Paired device correction and controller state with preceding-frame constraint feedback. The gated form also reads device measurement validity |
 
-The other 50 declarations still require CUDA implementations. The released FGN
+The other 49 declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
 
@@ -318,6 +318,12 @@ only after numerical checks pass. The closed-loop integrator ignores the
 constraint-feedback port until it publishes the first correction after
 preparation or reset. The caller associates later feedback with the previous
 successful correction. Each replay reads back a four-byte status.
+
+The gated integrator holds correction and state whenever any current
+measurement is invalid. It consumes residual and constraint feedback only
+when all measurements are valid. A successful held startup publishes the
+construction values and establishes preceding-frame feedback for the next
+valid update.
 
 Metadata follows the declaration on a completed replay. The frame-delay
 and leaky-integrator declarations propagate metadata from the current input.

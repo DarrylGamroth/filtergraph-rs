@@ -123,6 +123,14 @@ trait Bindings {
         1
     }
 
+    fn staging_bytes(&self) -> usize {
+        0
+    }
+
+    fn successful_status(&self, status: u32) -> bool {
+        status == u32::MAX
+    }
+
     fn companion_arguments(
         &self,
         _slot: usize,
@@ -361,7 +369,8 @@ impl<B> ResidentVector<B> {
         let status = DeviceBuffer::<u32>::zeroed(&stream, 1)?;
         let mut host_status = pinned::<u32>(stream.context(), 1)?;
         host_status[0] = u32::MAX;
-        let staging = pinned::<f32>(stream.context(), lanes)?;
+        let staging_len = lanes.max(buffers.staging_bytes().div_ceil(size_of::<f32>()));
+        let staging = pinned::<f32>(stream.context(), staging_len)?;
         stream.synchronize()?;
 
         let launch_lanes = buffers.launch_lanes().unwrap_or(lanes);
@@ -532,7 +541,10 @@ impl<B> ResidentVector<B> {
     pub(crate) fn process(
         &mut self,
         decode_failure: impl FnOnce(u32) -> Option<Error>,
-    ) -> Result<AlgorithmProcessResult, Error> {
+    ) -> Result<AlgorithmProcessResult, Error>
+    where
+        B: Bindings,
+    {
         self.ensure_healthy()?;
         let candidate = self.published.map_or(0, |slot| 1 - slot);
         let prepared = &*self.prepared;
@@ -545,7 +557,7 @@ impl<B> ResidentVector<B> {
         let launch = unsafe { graphs[candidate].launch() };
         self.finish(launch)?;
         let status = self.prepared.host_status[0];
-        if status != u32::MAX {
+        if !self.prepared.buffers.successful_status(status) {
             if let Some(error) = decode_failure(status) {
                 return Err(error);
             }
