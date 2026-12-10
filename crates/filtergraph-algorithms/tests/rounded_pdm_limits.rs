@@ -36,3 +36,20 @@ fn inter_actuator_difference_is_bounded_after_rounding_both_endpoints() {
     );
     assert!(stroke > 0.80277);
 }
+
+#[test]
+fn zero_bound_preserves_sign_when_a_nonzero_actuator_is_rounded_to_zero() {
+    let command = [1.0, -2.0, -0.0];
+    let expected = [0.0f32, -0.0, -0.0].map(f32::to_bits);
+    let power = PdmCommandPowerLimitPlan::new(3, -0.0).unwrap();
+    let stroke = InterActuatorStrokeLimitPlan::from_edges_and_limits(3, &[(0, 1)], &[0.0]).unwrap();
+    let mut output = [71.0; 3];
+    power
+        .process(&mut output, &mut NoWorkspace, &command)
+        .unwrap();
+    assert_eq!(output.map(f32::to_bits), expected);
+    stroke
+        .process(&mut output, &mut NoWorkspace, &command)
+        .unwrap();
+    assert_eq!(output.map(f32::to_bits), expected);
+}
