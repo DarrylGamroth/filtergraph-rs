@@ -1,5 +1,7 @@
 //! Captured CUDA replay with failure-atomic vector publication.
 #[forbid(unsafe_code)]
+pub(crate) mod biquad;
+#[forbid(unsafe_code)]
 pub(crate) mod centroid;
 #[forbid(unsafe_code)]
 pub(crate) mod curvature;

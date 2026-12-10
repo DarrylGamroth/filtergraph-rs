@@ -33,6 +33,7 @@ pub use pyramid_blocks::CudaPyramidPupils;
 pub use replay::PyramidPupilReconstruction;
 #[cfg(feature = "device-buffers")]
 pub use replay::device::DevicePyramidPupilReconstruction;
+pub use resident_vector::biquad::CudaBiquadCascade;
 pub use resident_vector::centroid::{
     CudaCenterOfGravity, CudaShackHartmannImage, CudaShackHartmannWeightedCentroid,
     CudaWeightedCenterOfGravity,
@@ -237,6 +238,10 @@ pub enum Error {
             filtergraph_algorithms::ClosedLoopCorrectionPlanError,
         >,
     ),
+    #[error(transparent)]
+    BiquadCascadePlan(#[from] filtergraph_algorithms::BiquadCascadePlanError),
+    #[error(transparent)]
+    BiquadCascade(#[from] filtergraph_algorithms::BiquadCascadeError),
     #[error("missing CUDA library: {0}")]
     MissingLibrary(&'static str),
     #[error("incompatible CUDA driver or CUDA 13 library")]
