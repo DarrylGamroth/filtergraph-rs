@@ -97,7 +97,7 @@ impl CudaZernikePupilSignal {
             plan.selected_count(),
             kernel,
             companion,
-            |stream| {
+            |stream, _| {
                 Ok(Buffers {
                     input: DeviceBuffer::zeroed(stream, reference.len())?,
                     indices: parameter_buffer(stream, &device_indices(plan))?,

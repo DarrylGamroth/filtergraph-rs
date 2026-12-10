@@ -76,25 +76,17 @@ impl Reconstruction {
             slice(&self.status),
         ];
         let first = u32::from(first_column == 0);
-        let mut packet: Vec<_> = args
-            .iter()
-            .flatten()
-            .map(kernel_arg)
-            .chain([kernel_arg(&first)])
-            .collect();
-        // SAFETY: Fixed capture buffers cover this group's prepared coefficient
-        // columns and slopes. Each output lane owns its candidate element. Both
-        // status allocations are live across replay and host synchronization.
+        let arguments = Arguments {
+            slices: args.to_vec(),
+            scalars: vec![first],
+        };
+        // SAFETY: The captured status allocation owns one u32 on this stream.
         unsafe {
             memset_d8_async(self.status.cu_deviceptr(), 0, 4, stream)?;
-            launch_kernel_on_stream(
-                &self.function,
-                ((rows as u32).div_ceil(THREADS), 1, 1),
-                (THREADS, 1, 1),
-                0,
-                stream,
-                &mut packet,
-            )?;
+        }
+        arguments.launch(&self.function, (rows as u32).div_ceil(THREADS), stream)?;
+        // SAFETY: Both single-word buffers remain live through replay and synchronization.
+        unsafe {
             memcpy_dtoh_async(
                 self.host_status.as_mut_ptr(),
                 self.status.cu_deviceptr(),

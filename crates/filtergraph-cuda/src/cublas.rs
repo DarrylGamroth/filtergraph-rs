@@ -43,6 +43,10 @@ pub(crate) struct Blas {
 }
 
 impl Blas {
+    pub(crate) fn stream(&self) -> &Arc<Stream> {
+        &self.stream
+    }
+
     pub(crate) fn new(stream: &Arc<Stream>) -> Result<Self, Error> {
         #[cfg(windows)]
         let libraries = ["cublas64_13.dll"];

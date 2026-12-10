@@ -4,7 +4,7 @@ pub use reconstruction::CudaShackHartmannReconstruction;
 use reconstruction::Reconstruction;
 
 use super::{
-    PublishedParameter,
+    Arguments, PublishedParameter,
     centroid::{ImagePlan, coordinates, region_calibration},
     slice,
 };
@@ -12,13 +12,13 @@ use crate::{
     Error,
     block_input::{FrameInput, acquisition_indices},
     driver::{
-        DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_arg, kernel_slice,
+        DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_slice,
         kernel_stream, load_kernels, memcpy_dtoh_async, parameter_buffer, pinned, write_parameter,
     },
     gpu::{GraphResources, lock_lifecycle},
     graph::operations::THREADS,
 };
-use cuda_core::{bytemuck::cast_slice, launch_kernel_on_stream};
+use cuda_core::bytemuck::cast_slice;
 use filtergraph_algorithms::{
     AlgorithmProcessResult, DetectorReadoutBlockInfo, DetectorReadoutFrame, RowBlockFrame,
     RowBlockInfo, SampleMetadata, ShackHartmannImagePlan, ShackHartmannMeasurementBlockPlan,
@@ -287,29 +287,15 @@ impl Generation {
                 kernel_slice::<[f32; 2]>(output.cu_deviceptr(), group.len() as u64),
             ];
             let geometry = [height as u32, width as u32, regions.row_stride() as u32];
-            let mut packet: Vec<_> = args
-                .iter()
-                .flatten()
-                .map(kernel_arg)
-                .chain(geometry.iter().map(kernel_arg))
-                .collect();
+            let arguments = Arguments {
+                slices: args.to_vec(),
+                scalars: geometry.to_vec(),
+            };
             let mut variants = Vec::new();
             let slots = if reconstruction.is_some() { 2 } else { 1 };
             for slot in 0..slots {
                 let graph = capture(stream, || {
-                    // SAFETY: The fixed group contains indices into the prepared calibration.
-                    // Its writable XY prefix and every input are disjoint. The parent retains
-                    // the frame and output, and this generation retains the map and calibration.
-                    unsafe {
-                        launch_kernel_on_stream(
-                            function,
-                            ((group.len() as u32).div_ceil(THREADS), 1, 1),
-                            (THREADS, 1, 1),
-                            0,
-                            stream,
-                            &mut packet,
-                        )?;
-                    }
+                    arguments.launch(function, (group.len() as u32).div_ceil(THREADS), stream)?;
                     if let Some(r) = reconstruction.as_deref_mut() {
                         r.enqueue(stream, output, group, slot)?;
                     }

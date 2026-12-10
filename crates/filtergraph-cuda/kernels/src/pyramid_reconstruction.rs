@@ -1,0 +1,114 @@
+use cuda_device::atomic::{AtomicOrdering, DeviceAtomicU32};
+use cuda_device::convert::cvt_f32_f16x2_lo;
+use cuda_device::float::{add_rn_f32, fma_rn_f32, mul_rn_f32};
+use cuda_device::{DisjointSlice, kernel, launch_contract, thread};
+
+const NONFINITE_INPUT: u32 = 1;
+const NONFINITE_OUTPUT: u32 = 2;
+
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+pub fn pyramid_reconstruction_f32(
+    signal: &[[f32; 2]],
+    matrix: &[f32],
+    mut reconstructed: DisjointSlice<f32>,
+    status: &[DeviceAtomicU32],
+    rows: u32,
+) {
+    let index = thread::index_1d();
+    let row = index.get();
+    let status = &status[0];
+    if signal
+        .get(row)
+        .is_some_and(|&[x, y]| !(x.is_finite() & y.is_finite()))
+    {
+        status.fetch_min(NONFINITE_INPUT, AtomicOrdering::Relaxed);
+        return;
+    }
+    let Some(reconstructed) = reconstructed.get_mut(index) else {
+        return;
+    };
+    let rows = rows as usize;
+    let mut sum = 0.0;
+    // Matrix columns are all X coordinates followed by all Y coordinates.
+    // Read pairs in-place from the upstream signal without repacking a frame.
+    for (i, &[x, _]) in signal.iter().enumerate() {
+        sum = add_rn_f32(sum, mul_rn_f32(matrix[i * rows + row], x));
+    }
+    for (i, &[_, y]) in signal.iter().enumerate() {
+        sum = add_rn_f32(sum, mul_rn_f32(matrix[(i + signal.len()) * rows + row], y));
+    }
+    finish(reconstructed, sum, status);
+}
+
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+pub fn pyramid_pupil_reconstruction_f32(
+    pixels: &[f32],
+    matrix: &[f32],
+    mut reconstructed: DisjointSlice<f32>,
+    status: &[DeviceAtomicU32],
+    rows: u32,
+) {
+    let index = thread::index_1d();
+    let row = index.get();
+    let status = &status[0];
+    if reject_input(pixels, row, status) {
+        return;
+    }
+    let Some(reconstructed) = reconstructed.get_mut(index) else {
+        return;
+    };
+    let rows = rows as usize;
+    let mut sum = 0.0;
+    for (column, &value) in pixels.iter().enumerate() {
+        sum = add_rn_f32(sum, mul_rn_f32(matrix[column * rows + row], value));
+    }
+    finish(reconstructed, sum, status);
+}
+
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+pub fn pyramid_pupil_reconstruction_scaled_f16(
+    pixels: &[f32],
+    matrix: &[u16],
+    scales: &[f32],
+    mut reconstructed: DisjointSlice<f32>,
+    status: &[DeviceAtomicU32],
+) {
+    let index = thread::index_1d();
+    let row = index.get();
+    let status = &status[0];
+    if reject_input(pixels, row, status) {
+        return;
+    }
+    let Some(reconstructed) = reconstructed.get_mut(index) else {
+        return;
+    };
+    let rows = scales.len();
+    let scale = scales[row];
+    let mut sum = 0.0;
+    for (column, &value) in pixels.iter().enumerate() {
+        let coefficient = cvt_f32_f16x2_lo(matrix[column * rows + row] as u32);
+        sum = fma_rn_f32(mul_rn_f32(coefficient, scale), value, sum);
+    }
+    finish(reconstructed, sum, status);
+}
+
+#[inline(always)]
+fn reject_input(input: &[f32], index: usize, status: &DeviceAtomicU32) -> bool {
+    if input.get(index).is_some_and(|value| !value.is_finite()) {
+        status.fetch_min(NONFINITE_INPUT, AtomicOrdering::Relaxed);
+        return true;
+    }
+    false
+}
+
+#[inline(always)]
+fn finish(output: &mut f32, value: f32, status: &DeviceAtomicU32) {
+    if value.is_finite() {
+        *output = value;
+    } else {
+        status.fetch_min(NONFINITE_OUTPUT, AtomicOrdering::Relaxed);
+    }
+}

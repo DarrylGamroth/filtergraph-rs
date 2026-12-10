@@ -73,7 +73,7 @@ impl CudaShackHartmannSummary {
     /// Prepare for the plan's fixed subaperture count.
     pub fn new(device: usize, plan: &ShackHartmannSummaryPlan) -> Result<Self, Error> {
         let n = plan.subaperture_count();
-        let replay = ResidentVector::prepare(device, 2 * n, 8, KERNEL, |s| {
+        let replay = ResidentVector::prepare(device, 2 * n, 8, KERNEL, |s, _| {
             Ok(Inputs {
                 slopes: DeviceBuffer::zeroed(s, 2 * n)?,
                 flux: DeviceBuffer::zeroed(s, n)?,
