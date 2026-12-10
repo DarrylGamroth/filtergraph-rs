@@ -136,7 +136,7 @@ impl CudaMlLlowfs {
                 tensor_lengths[i % 2] = tensor_lengths[i % 2].max(layer.output_elements);
             }
         }
-        let replay = ResidentVector::prepare_with_module(
+        let replay = ResidentVector::prepare(
             device,
             input_elements,
             model.mode_count(),

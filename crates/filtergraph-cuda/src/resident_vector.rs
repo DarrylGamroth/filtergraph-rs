@@ -1,10 +1,18 @@
-//! Captured single-kernel replay with failure-atomic vector publication.
+//! Captured CUDA replay with failure-atomic vector publication.
+#[forbid(unsafe_code)]
+pub(crate) mod centroid;
 #[forbid(unsafe_code)]
 pub(crate) mod curvature;
+#[forbid(unsafe_code)]
+pub(crate) mod differential_pupils;
 #[forbid(unsafe_code)]
 pub(crate) mod ml_llowfs;
 #[forbid(unsafe_code)]
 pub(crate) mod reconstruction;
+#[forbid(unsafe_code)]
+pub(crate) mod shack_hartmann_summary;
+#[forbid(unsafe_code)]
+pub(crate) mod zernike;
 
 use std::sync::Arc;
 
@@ -125,6 +133,12 @@ fn slice<T>(buffer: &DeviceBuffer<T>) -> [u64; 2] {
     kernel_slice::<T>(buffer.cu_deviceptr(), buffer.len() as u64)
 }
 
+// A global reduction may supply an input to the main kernel or consume its results.
+enum Companion<T> {
+    Before(T),
+    After(T),
+}
+
 trait Bindings {
     fn warmup(&self, _output: &DeviceBuffer<f32>) -> Result<(), Error> {
         Ok(())
@@ -137,6 +151,21 @@ trait Bindings {
         _status: &DeviceBuffer<u32>,
     ) -> Result<(), Error> {
         Ok(())
+    }
+
+    const CHECK_STATUS: bool = true;
+
+    fn launch_lanes(&self) -> Option<usize> {
+        None
+    }
+
+    fn companion_arguments(
+        &self,
+        _slot: usize,
+        _output: &DeviceBuffer<f32>,
+        _status: &DeviceBuffer<u32>,
+    ) -> Arguments {
+        unreachable!("companion kernel selected without a corresponding ABI")
     }
 
     fn arguments(
@@ -191,6 +220,7 @@ struct Prepared<B> {
     graphs: [Graph; 2],
     initial_graphs: Option<[Graph; 2]>,
     _function: Function,
+    _companion: Option<Companion<Function>>,
     stream: Arc<Stream>,
     buffers: B,
     outputs: [DeviceBuffer<f32>; 2],
@@ -248,7 +278,7 @@ impl ResidentVector {
         if parameters.iter().any(|p| p.len() != extent) {
             return Err(Error::Invalid("vector parameter extent differs from input"));
         }
-        Self::prepare(device, extent, extent, kernel, |stream| {
+        Self::prepare(device, extent, extent, kernel, |stream, _| {
             let mut operands = vec![DeviceBuffer::<f32>::zeroed(stream, extent)?];
             if scales.is_some() {
                 operands.push(DeviceBuffer::zeroed(stream, extent)?);
@@ -318,7 +348,8 @@ impl ResidentVector {
         output: &mut [f32],
         extent_error: Error,
     ) -> Result<(), Error> {
-        self.download(self.feedback_device_address()?, output, extent_error)
+        let address = self.feedback_device_address()?;
+        self.download(address, self.extent(), output, extent_error)
     }
 }
 
@@ -328,21 +359,20 @@ impl<B> ResidentVector<B> {
         input_len: usize,
         output_len: usize,
         kernel: &str,
-        prepare_buffers: impl FnOnce(&Arc<Stream>) -> Result<B, Error>,
+        prepare_buffers: impl FnOnce(&Arc<Stream>, &Arc<Module>) -> Result<B, Error>,
     ) -> Result<Self, Error>
     where
         B: Bindings,
     {
-        Self::prepare_with_module(device, input_len, output_len, kernel, |stream, _| {
-            prepare_buffers(stream)
-        })
+        Self::prepare_with_companion(device, input_len, output_len, kernel, None, prepare_buffers)
     }
 
-    fn prepare_with_module(
+    fn prepare_with_companion(
         device: usize,
         input_len: usize,
         output_len: usize,
         kernel: &str,
+        companion: Option<Companion<&str>>,
         prepare_buffers: impl FnOnce(&Arc<Stream>, &Arc<Module>) -> Result<B, Error>,
     ) -> Result<Self, Error>
     where
@@ -354,6 +384,11 @@ impl<B> ResidentVector<B> {
         let stream = kernel_stream(device)?;
         let module = load_kernels(&stream)?;
         let function = module.load_function(kernel)?;
+        let companion = match companion {
+            Some(Companion::Before(entry)) => Some(Companion::Before(module.load_function(entry)?)),
+            Some(Companion::After(entry)) => Some(Companion::After(module.load_function(entry)?)),
+            None => None,
+        };
         let buffers = prepare_buffers(&stream, &module)?;
         let outputs = [
             DeviceBuffer::zeroed(&stream, output_len)?,
@@ -361,6 +396,7 @@ impl<B> ResidentVector<B> {
         ];
         let status = DeviceBuffer::<u32>::zeroed(&stream, 1)?;
         let mut host_status = pinned::<u32>(stream.context(), 1)?;
+        host_status[0] = u32::MAX;
         let staging = pinned::<f32>(stream.context(), lanes)?;
         let warmup = buffers.warmup(&outputs[0]);
         if let Err(error) = stream.synchronize() {
@@ -370,19 +406,44 @@ impl<B> ResidentVector<B> {
         }
         warmup?;
 
-        let blocks = (lanes as u32).div_ceil(THREADS);
+        let launch_lanes = buffers.launch_lanes().unwrap_or(lanes);
+        if launch_lanes == 0 || launch_lanes > lanes {
+            return Err(Error::Invalid(
+                "kernel launch extent exceeds prepared geometry",
+            ));
+        }
+        let blocks = (launch_lanes as u32).div_ceil(THREADS);
         let mut capture_output = |slot: usize, previous: Option<&DeviceBuffer<f32>>| {
             let args = buffers.arguments(slot, previous, &outputs[slot], &status);
             capture(&stream, || {
-                // SAFETY: status owns one writable u32 on this stream.
-                unsafe {
-                    memset_d8_async(status.cu_deviceptr(), 0xff, size_of::<u32>(), &stream)?;
+                if B::CHECK_STATUS {
+                    // SAFETY: status owns one writable u32 on this stream.
+                    unsafe {
+                        memset_d8_async(status.cu_deviceptr(), 0xff, size_of::<u32>(), &stream)?;
+                    }
+                }
+                if let Some(Companion::Before(prepass)) = &companion {
+                    buffers
+                        .companion_arguments(slot, &outputs[slot], &status)
+                        .launch(prepass, 1, &stream)?;
                 }
                 buffers.enqueue_before(&stream, &outputs[slot], &status)?;
                 args.launch(&function, blocks, &stream)?;
-                // SAFETY: Each status buffer holds one u32 and outlives replay.
-                unsafe {
-                    memcpy_dtoh_async(host_status.as_mut_ptr(), status.cu_deviceptr(), 1, &stream)?;
+                if let Some(Companion::After(reduction)) = &companion {
+                    buffers
+                        .companion_arguments(slot, &outputs[slot], &status)
+                        .launch(reduction, 1, &stream)?;
+                }
+                if B::CHECK_STATUS {
+                    // SAFETY: Both status buffers hold one u32 and outlive capture and replay.
+                    unsafe {
+                        memcpy_dtoh_async(
+                            host_status.as_mut_ptr(),
+                            status.cu_deviceptr(),
+                            1,
+                            &stream,
+                        )?;
+                    }
                 }
                 Ok(())
             })
@@ -410,6 +471,7 @@ impl<B> ResidentVector<B> {
                     graphs,
                     initial_graphs,
                     _function: function,
+                    _companion: companion,
                     stream,
                     buffers,
                     outputs,
@@ -446,27 +508,28 @@ impl<B> ResidentVector<B> {
         }
     }
 
-    fn upload_operand(
+    fn upload_operand<T: cuda_core::bytemuck::Pod>(
         &mut self,
-        operand: impl FnOnce(&B) -> &DeviceBuffer<f32>,
-        values: &[f32],
+        operand: impl FnOnce(&B) -> &DeviceBuffer<T>,
+        values: &[T],
         extent_error: Error,
     ) -> Result<(), Error> {
         self.ensure_healthy()?;
         let prepared = &mut *self.prepared;
         let buffer = operand(&prepared.buffers);
-        if values.len() != buffer.len() {
+        let bytes: &[u8] = cuda_core::bytemuck::cast_slice(values);
+        let staging: &mut [u8] = cuda_core::bytemuck::cast_slice_mut(&mut prepared.staging);
+        if values.len() != buffer.len() || bytes.len() > staging.len() {
             return Err(extent_error);
         }
-        let address = buffer.cu_deviceptr();
-        prepared.staging[..values.len()].copy_from_slice(values);
-        // The full-sized destination is an input or adopted parameter of this graph.
-        // Wait for a submitted DMA before making staging available for another call.
+        staging[..bytes.len()].copy_from_slice(bytes);
+        // SAFETY: The typed device allocation fits exactly these bytes.
+        // finish synchronizes the stream before staging can be reused.
         let transfer = unsafe {
             memcpy_htod_async(
-                address,
-                prepared.staging.as_ptr(),
-                values.len(),
+                buffer.cu_deviceptr(),
+                staging.as_ptr(),
+                bytes.len(),
                 &prepared.stream,
             )
         };
@@ -529,31 +592,45 @@ impl<B> ResidentVector<B> {
         output: &mut [f32],
         extent_error: Error,
     ) -> Result<(), Error> {
-        self.download(self.output_device_address()?, output, extent_error)
+        self.download(
+            self.output_device_address()?,
+            self.extent(),
+            output,
+            extent_error,
+        )
     }
 
-    fn download(
+    fn download_port<T: cuda_core::bytemuck::Pod>(
+        &mut self,
+        port: impl FnOnce(&B, usize) -> &DeviceBuffer<T>,
+        output: &mut [T],
+        extent_error: Error,
+    ) -> Result<(), Error> {
+        let slot = self.published_slot()?;
+        let buffer = port(&self.prepared.buffers, slot);
+        self.download(buffer.cu_deviceptr(), buffer.len(), output, extent_error)
+    }
+
+    fn download<T: cuda_core::bytemuck::Pod>(
         &mut self,
         address: u64,
-        output: &mut [f32],
+        elements: usize,
+        output: &mut [T],
         extent_error: Error,
     ) -> Result<(), Error> {
         let prepared = &mut *self.prepared;
-        if output.len() != prepared.outputs[0].len() {
+        let bytes = size_of_val(output);
+        let staging: &mut [u8] = cuda_core::bytemuck::cast_slice_mut(&mut prepared.staging);
+        if output.len() != elements || bytes > staging.len() {
             return Err(extent_error);
         }
-        // Staging covers the full published output. It remains owned
-        // through DMA completion and the caller sees only a completed download.
-        let transfer = unsafe {
-            memcpy_dtoh_async(
-                prepared.staging.as_mut_ptr(),
-                address,
-                output.len(),
-                &prepared.stream,
-            )
-        };
+        // SAFETY: The selected published port contains exactly these elements.
+        // The graph retains both allocations through finish.
+        let transfer =
+            unsafe { memcpy_dtoh_async(staging.as_mut_ptr(), address, bytes, &prepared.stream) };
         self.finish(transfer)?;
-        output.copy_from_slice(&self.prepared.staging[..output.len()]);
+        let staging: &[u8] = cuda_core::bytemuck::cast_slice(&self.prepared.staging);
+        cuda_core::bytemuck::cast_slice_mut(output).copy_from_slice(&staging[..bytes]);
         Ok(())
     }
 }

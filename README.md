@@ -256,7 +256,7 @@ the column-major signal from `output_device_address()` after completion.
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Twenty-four have Rust CUDA execution paths with the scopes shown below.
+declarations. Thirty-one have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
@@ -271,10 +271,29 @@ declarations. Twenty-four have Rust CUDA execution paths with the scopes shown b
 | `CudaCommandConditioning` | `pdm-command-f32`, `tip-tilt-command-f32`, `vector-conditioning-f32` | Range and optional slew conditioning with resident demanded command, feedback and history |
 | `CudaModalCorrection` | `optical-gain-correction-f32`, `physical-offset-reference-f32` | Standalone or fused modal correction with resident operands and matched physical-offset telemetry |
 | `CudaCurvature` | `curvature-paired-image-f32`, `curvature-paired-channel-f32` | Signature-admitted, complete-frame curvature signal with resident calibration and direct GPU input and output |
+| `CudaCenterOfGravity`, `CudaWeightedCenterOfGravity` and `CudaShackHartmannWeightedCentroid` | `center-of-gravity-f32`, `weighted-center-of-gravity-f32`, `shack-hartmann-weighted-centroid-f32` | One ordered measurement per region with resident offsets or slopes, flux and validity |
+| `CudaShackHartmannSummary` | `shack-hartmann-summary-f32` | Eight diagnostic fields from resident slopes, flux and validity. `CudaShackHartmannWeightedCentroid::with_summary` captures both stages in one graph |
+| `CudaPyramidImage` and `CudaBiOEdgeImage` | `pyramid-image-f32`, `bi-o-edge-image-f32` | Differential signals and normalization divisor with resident pupil geometry and live calibration |
+| `CudaZernikePupilSignal` | `zernike-pupil-signal-f32` | Signature-admitted reference-relative signal and normalization divisor |
 
-The other 64 declarations still require CUDA implementations. The released FGN
+The other 57 declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
+
+Centroid and summary replays require no transfers once their inputs are on
+the device. The combined graph reads the same three centroid output buffers
+that external consumers can access. It runs two kernels. Standalone centroid
+and summary graphs each run one. Pyramid, Bi-O-edge and Zernike use one
+kernel for incidence-flux normalization and two for mean-valid-flux
+normalization. They read back a four-byte status for conditional publication
+while both scientific outputs stay on the device.
+
+Zernike mean normalization adds selected pixels in the order used by the
+Rust and Julia CPU references. Julia CUDA at `2242406` uses a reduction tree.
+For selected FP32 pixels `[16777216, 1, -16777216, 2]`, the ordered mean
+is 0.5 and the tree mean is 0.75. For `[MAX, MAX, -MAX, -MAX]`, ordered
+summation rejects the nonfinite normalization. The tree publishes an epsilon
+divisor and a zero signal.
 
 For each additional CUDA declaration, use its existing CPU schemas, parameter
 semantics, state and rejection behavior. Exercise both backends on the same

@@ -92,6 +92,26 @@ impl ZernikePupilSignalPlan {
     pub fn selected_count(&self) -> usize {
         self.selected_offsets.len()
     }
+    /// Selected indices into the row-major detector plane, in column-major support order.
+    pub fn selected_image_indices(&self) -> impl ExactSizeIterator<Item = usize> + '_ {
+        self.selected_offsets.iter().map(|&o| self.image_index(o))
+    }
+    /// Complete reference pupil image in row-major storage.
+    pub fn reference_pupil_image(&self) -> &[f32] {
+        &self.reference_pupil_image
+    }
+    /// Configured normalization policy.
+    pub const fn normalization(&self) -> ZernikePupilSignalNormalization {
+        self.normalization
+    }
+    /// Configured incidence flux.
+    pub const fn incidence_flux(&self) -> f32 {
+        self.incidence_flux
+    }
+    /// Calibration signature expected on acquired frames.
+    pub const fn calibration_signature(&self) -> u64 {
+        self.calibration_signature
+    }
     /// Allocate fixed selected-coordinate staging.
     pub fn workspace(&self) -> ZernikePupilSignalWorkspace {
         ZernikePupilSignalWorkspace {
@@ -182,8 +202,8 @@ impl AlgorithmPlan for ZernikePupilSignalPlan {
             ZernikePupilSignalNormalization::IncidenceFlux => self.incidence_flux,
             ZernikePupilSignalNormalization::MeanValidFlux => {
                 let mut total = 0.0;
-                for &offset in &self.selected_offsets {
-                    total += image[self.image_index(offset)];
+                for index in self.selected_image_indices() {
+                    total += image[index];
                 }
                 let mean = total / self.selected_count() as f32;
                 if mean.is_nan() {
@@ -199,8 +219,7 @@ impl AlgorithmPlan for ZernikePupilSignalPlan {
         if d <= f32::EPSILON {
             w.staged_signal.fill(0.0);
         } else {
-            for (i, &offset) in self.selected_offsets.iter().enumerate() {
-                let index = self.image_index(offset);
+            for (i, index) in self.selected_image_indices().enumerate() {
                 let value = image[index] / d - self.reference_pupil_image[index];
                 if !value.is_finite() {
                     return Err(E::NonFiniteOutput);

@@ -64,7 +64,7 @@ impl CudaDenseVectorReconstructor {
             matrix.columns(),
             matrix.rows(),
             "validate_dense_reconstruction_f32",
-            |stream| {
+            |stream, _| {
                 Ok(Buffers {
                     blas: Blas::new(stream)?,
                     matrix: DeviceMatrix::new(stream, matrix)?,
