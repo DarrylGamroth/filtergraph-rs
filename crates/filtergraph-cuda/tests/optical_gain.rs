@@ -192,6 +192,7 @@ fn estimator_rejects_wrong_phase_and_preserves_partial_and_completed_windows() {
 
     for (index, label) in [
         "valid",
+        "frame-out-of-range",
         "wrong-frame",
         "wrong-phase",
         "wrong-completion",
@@ -230,6 +231,10 @@ fn estimator_rejects_wrong_phase_and_preserves_partial_and_completed_windows() {
         ];
         let mut response = [command[0] * 0.5, table.sines(1).unwrap()[t] * 0.25];
         let rejection = match label {
+            "frame-out-of-range" => {
+                frame = u64::MAX;
+                Some(E::WindowFrameOutOfRange)
+            }
             "wrong-frame" => {
                 frame = 8;
                 Some(E::WindowFrameMismatch {
