@@ -3,6 +3,7 @@
 
 mod assembler;
 mod biquad;
+mod calibration_probe;
 mod centroid;
 mod command_conditioning;
 mod curvature;
