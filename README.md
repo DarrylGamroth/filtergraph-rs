@@ -278,7 +278,7 @@ the column-major signal from `output_device_address()` after completion.
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Fifty-two have Rust CUDA execution paths with the scopes shown below.
+declarations. Fifty-four have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
@@ -307,10 +307,12 @@ declarations. Fifty-two have Rust CUDA execution paths with the scopes shown bel
 | `CudaSccCorrection` | `scc-correction-f32` | Rolling correction with explicit exposure metadata, resident exposure history, phase response, integration and command limits |
 | `CudaIncrementalDenseReconstructor` | `incremental-dense-reconstructor-f32` | Indexed measurement packets with resident column coverage and FP32 or row-scaled binary16 calibration. Output rows accumulate in packet order |
 | `CudaFrameDelay` | `frame-delay-f32` | Device-resident ring indexed by successful local adoptions |
+| `CudaBiquadCascade` | `biquad-cascade-f32` | Ordered Float32 sections with resident per-mode history and broadcast or per-mode coefficients |
+| `CudaExposureMean` | `exposure-mean-f32` | Resident Float64 accumulation over timestamped fast samples with conditional slow-exposure publication |
 | `CudaLeakyIntegrator` | `leaky-integrator-f32` | Runtime properties with committed recurrence state retained on the device |
 | `CudaClosedLoopIntegrator` | `closed-loop-integrator-f32`, `validity-gated-closed-loop-integrator-f32` | Paired device correction and controller state with preceding-frame constraint feedback. The gated form also reads device measurement validity |
 
-The other 36 declarations still require CUDA implementations. The released FGN
+The other 34 declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
 
@@ -373,8 +375,22 @@ when all measurements are valid. A successful held startup publishes the
 construction values and establishes preceding-frame feedback for the next
 valid update.
 
+Biquad replay adopts section history with its output after numerical checks.
+Accepted coefficient replacements and reset start from zero history. Exposure
+mean reads the fast-tick timestamp on the host, supplies up to two overlap
+intervals in a 32-byte descriptor and keeps its Float64 sums on the device.
+Corrupted or disjoint ticks need no numerical replay. A complete exposure
+publishes its own acquisition metadata. Replays read back a four-byte status.
+
+Exposure accumulation uses separate Float64 multiplication and addition in
+the same order as Rust and Julia CPU. Pinned Julia eager CUDA fuses these
+operations. With fast ticks of 2⁵³ + 3 ns and two symmetric input samples
+±(1 + 2⁻²³) spanning one exposure, both CPU paths and Rust CUDA publish
+positive zero. Julia CUDA publishes −2⁻⁷⁵.
+
 Metadata follows the declaration on a completed replay. The frame-delay
-and leaky-integrator declarations propagate metadata from the current input.
+and leaky-integrator declarations propagate metadata from the current input,
+as does the biquad cascade.
 Both closed-loop outputs propagate metadata from the current residual error.
 Frame delay therefore aligns metadata with the current tick while delaying
 the data. After a driver failure, establish device quiescence before reusing
