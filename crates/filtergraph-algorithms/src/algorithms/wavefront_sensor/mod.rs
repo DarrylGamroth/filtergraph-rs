@@ -29,7 +29,8 @@ pub use pyramid_image::*;
 
 mod llowfs_model;
 pub use llowfs_model::{
-    ML_LLOWFS_MODEL, ML_LLOWFS_PARAMETER_COUNT, MlLlowfsActivation, MlLlowfsLayer, MlLlowfsModel,
+    Layer as MlLlowfsLayerPlan, ML_LLOWFS_MODEL, ML_LLOWFS_PARAMETER_COUNT, MlLlowfsActivation,
+    MlLlowfsLayer, MlLlowfsModel, Operation as MlLlowfsOperation,
 };
 mod ml_llowfs;
 pub use ml_llowfs::*;

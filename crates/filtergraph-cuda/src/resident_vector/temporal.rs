@@ -88,7 +88,7 @@ impl CudaFrameDelay {
             extent,
             "frame_delay_f32",
             companion,
-            |stream| {
+            |stream, _| {
                 Ok(DelayBuffers {
                     input: DeviceBuffer::zeroed(stream, extent)?,
                     history: DeviceBuffer::zeroed(stream, extent * delay_frames)?,
@@ -250,7 +250,7 @@ impl<P> CudaIntegrator<P> {
         } else {
             "leaky_integrator_f32"
         };
-        let replay = ResidentVector::prepare(device, extent, extent, kernel, |stream| {
+        let replay = ResidentVector::prepare(device, extent, extent, kernel, |stream, _| {
             let initial = if initial_state.to_bits() == 0 {
                 DeviceBuffer::zeroed(stream, extent)?
             } else {

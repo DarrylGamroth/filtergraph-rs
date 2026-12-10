@@ -3,8 +3,8 @@
 use cuda_core::bytemuck::cast_slice;
 use filtergraph_algorithms::{
     AlgorithmProcessResult, AlgorithmProperties, CenterOfGravityPlan, ProcessError,
-    PropertyAssignment, RegionExtractionPlan, ShackHartmannWeightedCentroidPlan,
-    WeightedCenterOfGravityPlan,
+    PropertyAssignment, RegionExtractionPlan, ShackHartmannImagePlan,
+    ShackHartmannWeightedCentroidPlan, WeightedCenterOfGravityPlan,
 };
 
 use super::{Arguments, Bindings, PublishedParameter, ResidentVector, slice};
@@ -19,6 +19,9 @@ pub type CudaCenterOfGravity = CudaCentroid<CenterOfGravityPlan<f32>>;
 
 /// Prepared weighted Float32 center of gravity of one selected-pixel vector.
 pub type CudaWeightedCenterOfGravity = CudaCentroid<WeightedCenterOfGravityPlan>;
+
+/// Prepared unweighted Float32 centroids of rectangular detector subapertures.
+pub type CudaShackHartmannImage = CudaCentroid<ShackHartmannImagePlan<f32>>;
 
 /// Prepared weighted Float32 centroids of rectangular subapertures in a detector image.
 pub type CudaShackHartmannWeightedCentroid = CudaCentroid<ShackHartmannWeightedCentroidPlan>;
@@ -137,7 +140,7 @@ fn prepare(
         2 * regions,
         "centroid_f32",
         companion,
-        |stream| {
+        |stream, _| {
             Ok(Buffers {
                 input: DeviceBuffer::zeroed(stream, input_len)?,
                 origins: parameter_buffer(stream, calibration.origins)?,
@@ -200,7 +203,7 @@ fn output_extent(expected: usize, actual: usize) -> Error {
     ProcessError::OutputExtent { expected, actual }.into()
 }
 
-fn coordinates(x: &[f32], y: &[f32]) -> Vec<[f32; 2]> {
+pub(super) fn coordinates(x: &[f32], y: &[f32]) -> Vec<[f32; 2]> {
     x.iter().zip(y).map(|(&x, &y)| [x, y]).collect()
 }
 
@@ -223,8 +226,8 @@ fn origins(regions: &RegionExtractionPlan<f32>) -> Vec<u32> {
         .collect()
 }
 
-fn region_calibration(plan: &ShackHartmannWeightedCentroidPlan) -> Vec<[f32; 4]> {
-    let measurement = plan.sensing().measurement();
+pub(super) fn region_calibration(plan: &ShackHartmannImagePlan<f32>) -> Vec<[f32; 4]> {
+    let measurement = plan.measurement();
     measurement
         .reference_slopes()
         .as_chunks::<2>()
@@ -354,150 +357,190 @@ impl CudaWeightedCenterOfGravity {
     }
 }
 
-impl CudaShackHartmannWeightedCentroid {
-    /// Prepare the image layout and one ordered weighted measurement per subaperture.
-    pub fn new(device: usize, plan: &ShackHartmannWeightedCentroidPlan) -> Result<Self, Error> {
-        Self::prepare_image(device, plan, false)
+// Both declarations use the same detector geometry and five calibration ports.
+pub(super) trait ImagePlan: Clone {
+    fn image_plan(&self) -> &ShackHartmannImagePlan<f32>;
+    fn weights_for_upload(&self) -> Result<Vec<f32>, Error> {
+        Ok(Vec::new())
+    }
+}
+
+impl ImagePlan for ShackHartmannImagePlan<f32> {
+    fn image_plan(&self) -> &Self {
+        self
+    }
+}
+
+impl ImagePlan for ShackHartmannWeightedCentroidPlan {
+    fn image_plan(&self) -> &ShackHartmannImagePlan<f32> {
+        self.sensing()
     }
 
-    /// Capture weighted centroids followed by their eight-field diagnostic.
-    /// The summary kernel reads the candidate slopes, flux and validity in device memory.
-    pub fn with_summary(
-        device: usize,
-        plan: &ShackHartmannWeightedCentroidPlan,
-    ) -> Result<Self, Error> {
-        Self::prepare_image(device, plan, true)
-    }
-
-    fn prepare_image(
-        device: usize,
-        plan: &ShackHartmannWeightedCentroidPlan,
-        with_summary: bool,
-    ) -> Result<Self, Error> {
-        let regions = plan.sensing().regions();
-        let input_len = regions.image_extent();
-        let (rows, columns) = regions.region_size();
-        let measurement = plan.sensing().measurement();
-
-        byte_extent::<f32>(input_len)?;
+    fn weights_for_upload(&self) -> Result<Vec<f32>, Error> {
+        let regions = self.sensing().regions().len();
+        let pixels = self.sensing().measurement().pixel_count();
         byte_extent::<f32>(
             regions
-                .len()
-                .checked_mul(measurement.pixel_count())
+                .checked_mul(pixels)
                 .ok_or(Error::Invalid("Shack-Hartmann weight extent overflow"))?,
         )?;
-        let weights: Vec<_> = (0..regions.len())
-            .flat_map(|region| plan.weights(region).unwrap().iter().copied())
-            .collect();
-        // A region with several rows bounds its stride by the validated image extent.
-        let geometry = Geometry {
-            rows: rows as u32,
-            columns: columns as u32,
-            row_stride: if rows == 1 {
-                0
-            } else {
-                regions.row_stride() as u32
-            },
-            allow_input_padding: true,
-        };
-        let replay = prepare(
-            device,
-            input_len,
-            geometry,
-            Calibration {
-                origins: &origins(regions),
-                coordinates: &coordinates(measurement.x_coordinates(), measurement.y_coordinates()),
-                reference_and_thresholds: &region_calibration(plan),
-                weights: &weights,
-                active: cast_slice(measurement.active()),
-            },
-            with_summary,
-        )?;
-        Ok(Self {
-            replay,
-            plan: PublishedParameter::new(plan.clone()),
-        })
+        Ok((0..regions)
+            .flat_map(|region| self.weights(region).unwrap().iter().copied())
+            .collect())
     }
+}
 
-    /// Read-only address of the last complete diagnostic from a graph prepared with
-    /// `with_summary`. Refresh after replay and complete reads before replay or destruction.
-    pub fn summary_device_address(&self) -> Result<u64, Error> {
-        let slot = self.replay.published_slot()?;
-        let summary = self
-            .replay
-            .prepared
-            .buffers
-            .summary
-            .as_ref()
-            .ok_or(Error::Invalid(
-                "centroid graph was prepared without a summary",
-            ))?;
-        Ok(summary[slot].cu_deviceptr())
-    }
+fn prepare_image<P: ImagePlan>(
+    device: usize,
+    plan: &P,
+    with_summary: bool,
+) -> Result<CudaCentroid<P>, Error> {
+    let image = plan.image_plan();
+    let regions = image.regions();
+    let input_len = regions.image_extent();
+    let (rows, columns) = regions.region_size();
+    let measurement = image.measurement();
+    byte_extent::<f32>(input_len)?;
+    let geometry = Geometry {
+        rows: rows as u32,
+        columns: columns as u32,
+        row_stride: if rows == 1 {
+            0
+        } else {
+            regions.row_stride() as u32
+        },
+        allow_input_padding: true,
+    };
+    let replay = prepare(
+        device,
+        input_len,
+        geometry,
+        Calibration {
+            origins: &origins(regions),
+            coordinates: &coordinates(measurement.x_coordinates(), measurement.y_coordinates()),
+            reference_and_thresholds: &region_calibration(image),
+            weights: &plan.weights_for_upload()?,
+            active: cast_slice(measurement.active()),
+        },
+        with_summary,
+    )?;
+    Ok(CudaCentroid {
+        replay,
+        plan: PublishedParameter::new(plan.clone()),
+    })
+}
 
-    /// Download the optional eight-field diagnostic.
-    pub fn download_summary(&mut self, values: &mut [f32]) -> Result<(), Error> {
-        let address = self.summary_device_address()?;
-        let extent_error = output_extent(8, values.len());
-        self.replay.download(address, 8, values, extent_error)
-    }
+macro_rules! image_centroid {
+    ($graph:ty, $plan:ty) => {
+        impl $graph {
+            /// Prepare one ordered measurement per detector subaperture.
+            pub fn new(device: usize, plan: &$plan) -> Result<Self, Error> {
+                prepare_image(device, plan, false)
+            }
+            /// Capture subaperture centroids and their summary in one graph.
+            pub fn with_summary(device: usize, plan: &$plan) -> Result<Self, Error> {
+                prepare_image(device, plan, true)
+            }
+            /// Read-only address of the last complete diagnostic from a graph prepared with
+            /// `with_summary`. Refresh after replay and complete reads before replay or destruction.
+            pub fn summary_device_address(&self) -> Result<u64, Error> {
+                let slot = self.replay.published_slot()?;
+                let summary =
+                    self.replay
+                        .prepared
+                        .buffers
+                        .summary
+                        .as_ref()
+                        .ok_or(Error::Invalid(
+                            "centroid graph was prepared without a summary",
+                        ))?;
+                Ok(summary[slot].cu_deviceptr())
+            }
 
-    /// Adopt zero-based, pair-interleaved detector row and column origins.
-    pub fn replace_subaperture_origins(&mut self, values: &[u32]) -> Result<(), Error> {
-        self.replace(
-            |plan| Ok(plan.with_u32_subaperture_origins(values)?),
-            |buffers, plan| write_parameter(&buffers.origins, &origins(plan.sensing().regions())),
-        )
-    }
+            /// Download the optional eight-field diagnostic.
+            pub fn download_summary(&mut self, values: &mut [f32]) -> Result<(), Error> {
+                let address = self.summary_device_address()?;
+                let extent_error = output_extent(8, values.len());
+                self.replay.download(address, 8, values, extent_error)
+            }
 
-    /// Adopt pair-interleaved X/Y coordinates shared across subapertures.
-    pub fn replace_coordinates(&mut self, values: &[f32]) -> Result<(), Error> {
-        self.replace(
-            |plan| Ok(plan.with_pair_interleaved_coordinates(values)?),
-            |buffers, _| write_parameter(&buffers.coordinates, cast_slice(values)),
-        )
-    }
+            /// Adopt zero-based, pair-interleaved detector row and column origins.
+            pub fn replace_subaperture_origins(&mut self, values: &[u32]) -> Result<(), Error> {
+                self.replace(
+                    |plan| Ok(plan.with_u32_subaperture_origins(values)?),
+                    |buffers, plan| {
+                        write_parameter(&buffers.origins, &origins(plan.image_plan().regions()))
+                    },
+                )
+            }
 
-    /// Adopt pair-interleaved reference X/Y slopes.
-    pub fn replace_reference_slopes(&mut self, values: &[f32]) -> Result<(), Error> {
-        self.replace(
-            |plan| Ok(plan.with_reference_slopes(values)?),
-            |buffers, plan| write_parameter(&buffers.calibration, &region_calibration(plan)),
-        )
-    }
+            /// Adopt pair-interleaved X/Y coordinates shared across subapertures.
+            pub fn replace_coordinates(&mut self, values: &[f32]) -> Result<(), Error> {
+                self.replace(
+                    |plan| Ok(plan.with_pair_interleaved_coordinates(values)?),
+                    |buffers, _| write_parameter(&buffers.coordinates, cast_slice(values)),
+                )
+            }
 
-    /// Adopt pair-interleaved pixel and flux thresholds for each subaperture.
-    pub fn replace_thresholds(&mut self, values: &[f32]) -> Result<(), Error> {
-        self.replace(
-            |plan| Ok(plan.with_pair_interleaved_thresholds(values)?),
-            |buffers, plan| write_parameter(&buffers.calibration, &region_calibration(plan)),
-        )
-    }
+            /// Adopt pair-interleaved reference X/Y slopes.
+            pub fn replace_reference_slopes(&mut self, values: &[f32]) -> Result<(), Error> {
+                self.replace(
+                    |plan| Ok(plan.with_reference_slopes(values)?),
+                    |buffers, plan| {
+                        write_parameter(
+                            &buffers.calibration,
+                            &region_calibration(plan.image_plan()),
+                        )
+                    },
+                )
+            }
 
-    /// Adopt the active mask. Inactive subapertures keep their measured flux and validity.
-    pub fn replace_active(&mut self, values: &[bool]) -> Result<(), Error> {
-        self.replace(
-            |plan| Ok(plan.with_active(values)?),
-            |buffers, _| write_parameter(&buffers.active, cast_slice(values)),
-        )
-    }
+            /// Adopt pair-interleaved pixel and flux thresholds for each subaperture.
+            pub fn replace_thresholds(&mut self, values: &[f32]) -> Result<(), Error> {
+                self.replace(
+                    |plan| Ok(plan.with_pair_interleaved_thresholds(values)?),
+                    |buffers, plan| {
+                        write_parameter(
+                            &buffers.calibration,
+                            &region_calibration(plan.image_plan()),
+                        )
+                    },
+                )
+            }
 
+            /// Adopt the active mask. Inactive subapertures keep their measured flux and validity.
+            pub fn replace_active(&mut self, values: &[bool]) -> Result<(), Error> {
+                self.replace(
+                    |plan| Ok(plan.with_active(values)?),
+                    |buffers, _| write_parameter(&buffers.active, cast_slice(values)),
+                )
+            }
+
+            /// Read-only pair-interleaved Float32 X/Y slopes in the last published image measurement.
+            pub fn slopes_device_address(&self) -> Result<u64, Error> {
+                self.replay.output_device_address()
+            }
+
+            /// Download pair-interleaved Float32 X/Y subaperture slopes.
+            pub fn download_slopes(&mut self, values: &mut [f32]) -> Result<(), Error> {
+                self.download_offsets(values)
+            }
+        }
+    };
+}
+image_centroid!(CudaShackHartmannImage, ShackHartmannImagePlan<f32>);
+image_centroid!(
+    CudaShackHartmannWeightedCentroid,
+    ShackHartmannWeightedCentroidPlan
+);
+
+impl CudaShackHartmannWeightedCentroid {
     /// Adopt one row-major dimensionless weight bank in subaperture, selected-pixel order.
     pub fn replace_weights(&mut self, values: &[f32]) -> Result<(), Error> {
         self.replace(
             |plan| Ok(plan.with_weights(values)?),
             |buffers, _| write_parameter(&buffers.weights, values),
         )
-    }
-
-    /// Read-only pair-interleaved Float32 X/Y slopes in the last published image measurement.
-    pub fn slopes_device_address(&self) -> Result<u64, Error> {
-        self.replay.output_device_address()
-    }
-
-    /// Download pair-interleaved Float32 X/Y subaperture slopes.
-    pub fn download_slopes(&mut self, values: &mut [f32]) -> Result<(), Error> {
-        self.download_offsets(values)
     }
 }
 

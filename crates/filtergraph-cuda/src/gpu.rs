@@ -1,9 +1,12 @@
 use crate::{
     Error,
     cublas::Blas,
-    driver::{DeviceBuffer, Module, Stream, kernel_stream, load_kernels, parameter_buffer},
+    driver::{
+        DeviceBuffer, Module, Stream, kernel_stream, load_kernels, parameter_buffer,
+        write_parameter,
+    },
 };
-use filtergraph_algorithms::PreparedGemv;
+use filtergraph_algorithms::{PreparedGemv, PreparedGemvError};
 use std::{
     ops::{Deref, DerefMut},
     sync::{Arc, Mutex, MutexGuard},
@@ -66,7 +69,7 @@ impl<T> Drop for GraphResources<T> {
 }
 
 pub(crate) struct Gpu {
-    blas: Blas,
+    pub(crate) blas: Blas,
     pub(crate) stream: Arc<Stream>,
     pub(crate) module: Arc<Module>,
 }
@@ -91,9 +94,9 @@ pub(crate) struct DeviceMatrix {
 }
 
 impl DeviceMatrix {
-    pub(crate) fn new(gpu: &Gpu, matrix: &PreparedGemv<f32>) -> Result<Self, Error> {
+    pub(crate) fn new(stream: &Arc<Stream>, matrix: &PreparedGemv<f32>) -> Result<Self, Error> {
         Ok(Self {
-            values: parameter_buffer(&gpu.stream, matrix.matrix())?,
+            values: parameter_buffer(stream, matrix.matrix())?,
             rows: i32::try_from(matrix.rows())
                 .map_err(|_| Error::Invalid("too many reconstruction outputs"))?,
             columns: i32::try_from(matrix.columns())
@@ -103,16 +106,21 @@ impl DeviceMatrix {
 
     pub(crate) fn multiply(
         &self,
-        gpu: &Gpu,
+        blas: &Blas,
         input: &DeviceBuffer<f32>,
-        output: &mut DeviceBuffer<f32>,
+        output: &DeviceBuffer<f32>,
     ) -> Result<(), Error> {
         assert_eq!(input.len(), self.columns as usize);
         assert_eq!(output.len(), self.rows as usize);
-        // The checked dimensions cover the disjoint allocations on the private
-        // stream. Replay retains them until every launch using them completes.
+        assert_ne!(input.cu_deviceptr(), output.cu_deviceptr());
+        assert!(Arc::ptr_eq(blas.stream(), self.values.stream()));
+        assert!(Arc::ptr_eq(blas.stream(), input.stream()));
+        assert!(Arc::ptr_eq(blas.stream(), output.stream()));
+        // DeviceBuffer owns a complete allocation, so distinct bases establish
+        // disjointness. These buffers belong to the GPU stream, and replay retains
+        // them until every launch using them completes.
         unsafe {
-            gpu.blas.gemv(
+            blas.gemv(
                 self.rows,
                 self.columns,
                 self.values.cu_deviceptr(),
@@ -120,5 +128,15 @@ impl DeviceMatrix {
                 output.cu_deviceptr(),
             )
         }
+    }
+
+    pub(crate) fn replace(&self, values: &[f32]) -> Result<(), Error> {
+        if values.len() != self.values.len() {
+            return Err(PreparedGemvError::MatrixExtent.into());
+        }
+        if values.iter().any(|value| !value.is_finite()) {
+            return Err(PreparedGemvError::NonFiniteMatrix.into());
+        }
+        write_parameter(&self.values, values)
     }
 }

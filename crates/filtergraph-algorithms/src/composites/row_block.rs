@@ -56,14 +56,16 @@ pub enum RowBlockResult {
     Dropped(RowBlockDropReason),
 }
 
+/// Placement of an accepted detector-row block.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct AcceptedRowBlock {
-    pub(crate) end_row: usize,
+pub struct AcceptedRowBlock {
+    /// Exclusive end of the contiguous detector rows received so far.
+    pub end_row: usize,
 }
 
 /// Common single-owner ordering state for fixed-height detector-row blocks.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct RowBlockFrame {
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct RowBlockFrame {
     sequence: Option<u64>,
     expected_row: usize,
     pending_discontinuity: bool,
@@ -71,7 +73,8 @@ pub(crate) struct RowBlockFrame {
 }
 
 impl RowBlockFrame {
-    pub(crate) const fn new() -> Self {
+    /// Start without a partial detector frame or pending discontinuity.
+    pub const fn new() -> Self {
         Self {
             sequence: None,
             expected_row: 0,
@@ -80,15 +83,18 @@ impl RowBlockFrame {
         }
     }
 
-    pub(crate) fn reset(&mut self) {
+    /// Clear admission state and any pending discontinuity.
+    pub fn reset(&mut self) {
         *self = Self::new();
     }
 
-    pub(crate) const fn sequence(&self) -> Option<u64> {
+    /// Return the identity of the detector frame in progress.
+    pub const fn sequence(&self) -> Option<u64> {
         self.sequence
     }
 
-    pub(crate) const fn discontinuity(&self) -> bool {
+    /// Report whether the admitted detector frame follows a discontinuity.
+    pub const fn discontinuity(&self) -> bool {
         self.current_discontinuity
     }
 
@@ -99,7 +105,8 @@ impl RowBlockFrame {
             mem::take(&mut self.pending_discontinuity) || info.discontinuity;
     }
 
-    pub(crate) fn accept(
+    /// Admit the next block for the prepared block height and detector height.
+    pub fn accept(
         &mut self,
         info: RowBlockInfo,
         block_rows: usize,
@@ -152,14 +159,16 @@ impl RowBlockFrame {
         Ok(AcceptedRowBlock { end_row })
     }
 
-    pub(crate) fn abandon(&mut self) {
+    /// Abandon the partial frame and mark the next frame discontinuous.
+    pub fn abandon(&mut self) {
         self.sequence = None;
         self.expected_row = 0;
         self.pending_discontinuity = true;
         self.current_discontinuity = false;
     }
 
-    pub(crate) fn complete(&mut self) {
+    /// Clear the frame after successful terminal publication.
+    pub fn complete(&mut self) {
         self.sequence = None;
         self.expected_row = 0;
         self.pending_discontinuity = false;

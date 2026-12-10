@@ -83,7 +83,7 @@ impl CudaSccPixelResidual {
             selected,
             "scc_pixel_residual_f32",
             Some(Companion::After("scc_valid_fraction_f32")),
-            |stream| {
+            |stream, _| {
                 Ok(Buffers {
                     difference: DeviceBuffer::zeroed(stream, pixels)?,
                     difference_validity: DeviceBuffer::zeroed(stream, pixels)?,

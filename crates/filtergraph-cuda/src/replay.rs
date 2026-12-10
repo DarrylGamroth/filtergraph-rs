@@ -59,7 +59,7 @@ impl Pipeline {
             status: DeviceBuffer::zeroed(&gpu.stream, 1)?,
             reconstructed: DeviceBuffer::zeroed(&gpu.stream, reconstructor.rows())?,
             pyramid: Pyramid::new(&gpu, pupil)?,
-            reconstructor: DeviceMatrix::new(&gpu, reconstructor)?,
+            reconstructor: DeviceMatrix::new(&gpu.stream, reconstructor)?,
             gpu,
         };
         let warmup = pipeline.enqueue();
@@ -77,7 +77,7 @@ impl Pipeline {
         self.pyramid
             .enqueue(&self.gpu, &self.image, &mut self.status)?;
         self.reconstructor
-            .multiply(&self.gpu, &self.pyramid.pixels, &mut self.reconstructed)
+            .multiply(&self.gpu.blas, &self.pyramid.pixels, &self.reconstructed)
     }
 
     fn capture(&mut self, staging: &mut Staging) -> Result<Graph, Error> {

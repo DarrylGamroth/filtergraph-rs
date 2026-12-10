@@ -28,7 +28,7 @@ pub use detector_readout::{
     DetectorFrameAssemblerError, DetectorFrameAssemblerF32, DetectorFrameAssemblerF32Configuration,
     DetectorFrameAssemblerPlan, DetectorFrameAssemblerProcessError, DetectorFrameAssemblerState,
     DetectorFrameAssemblerWorkspace, DetectorReadoutBlockInfo, DetectorReadoutDataError,
-    DetectorReadoutDropReason, DetectorReadoutError, DetectorReadoutPlan,
+    DetectorReadoutDropReason, DetectorReadoutError, DetectorReadoutFrame, DetectorReadoutPlan,
     DetectorReadoutProfileError, DetectorReadoutRegion, DetectorReadoutResult,
 };
 pub use pyramid_pixel_image::{
@@ -57,7 +57,9 @@ pub use pyramid_row_reconstruction::{
     PyramidRowReconstructionProcessError, PyramidRowReconstructionWorkspace,
     PyramidRowReconstructorF32, PyramidRowReconstructorF32Configuration,
 };
-pub use row_block::{RowBlockDropReason, RowBlockInfo, RowBlockResult};
+pub use row_block::{
+    AcceptedRowBlock, RowBlockDropReason, RowBlockFrame, RowBlockInfo, RowBlockResult,
+};
 pub use shack_hartmann_image::{
     ShackHartmannImageF32, ShackHartmannImageF32Configuration, ShackHartmannImagePlan,
     ShackHartmannImagePlanError, ShackHartmannImagePreparationError,
