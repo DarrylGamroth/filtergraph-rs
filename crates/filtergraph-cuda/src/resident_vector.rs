@@ -10,6 +10,8 @@ pub(crate) mod ml_llowfs;
 #[forbid(unsafe_code)]
 pub(crate) mod reconstruction;
 #[forbid(unsafe_code)]
+pub(crate) mod scc_correction;
+#[forbid(unsafe_code)]
 pub(crate) mod shack_hartmann_summary;
 #[forbid(unsafe_code)]
 pub(crate) mod zernike;
@@ -146,6 +148,7 @@ trait Bindings {
 
     fn enqueue_before(
         &self,
+        _slot: usize,
         _stream: &Stream,
         _output: &DeviceBuffer<f32>,
         _status: &DeviceBuffer<u32>,
@@ -427,7 +430,7 @@ impl<B> ResidentVector<B> {
                         .companion_arguments(slot, &outputs[slot], &status)
                         .launch(prepass, 1, &stream)?;
                 }
-                buffers.enqueue_before(&stream, &outputs[slot], &status)?;
+                buffers.enqueue_before(slot, &stream, &outputs[slot], &status)?;
                 args.launch(&function, blocks, &stream)?;
                 if let Some(Companion::After(reduction)) = &companion {
                     buffers

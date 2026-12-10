@@ -61,17 +61,18 @@ impl fmt::Display for SccCorrectionError {
 }
 impl core::error::Error for SccCorrectionError {}
 #[derive(Clone, Debug)]
-struct SccCalibration {
-    frame_shape: (usize, usize),
-    residual: SccPixelResidualPlan<f32>,
-    reconstructor: PreparedGemv<f32>,
-    fringed_response: PreparedGemv<f32>,
-    unfringed_response: PreparedGemv<f32>,
+#[doc(hidden)]
+pub struct SccCalibration {
+    pub frame_shape: (usize, usize),
+    pub residual: SccPixelResidualPlan<f32>,
+    pub reconstructor: PreparedGemv<f32>,
+    pub fringed_response: PreparedGemv<f32>,
+    pub unfringed_response: PreparedGemv<f32>,
     correction_sign: f32,
     exposure_duration_nanoseconds: u64,
-    bias_command: Vec<f32>,
-    lower_limits: Vec<f32>,
-    upper_limits: Vec<f32>,
+    pub bias_command: Vec<f32>,
+    pub lower_limits: Vec<f32>,
+    pub upper_limits: Vec<f32>,
 }
 /// Immutable coherent SCC calibration and runtime integrator coefficients.
 #[derive(Clone, Debug)]
@@ -225,6 +226,55 @@ crate::algorithm_properties! {
     }
 }
 impl SccCorrectionPlan {
+    #[doc(hidden)]
+    pub fn calibration(&self) -> &SccCalibration {
+        &self.calibration
+    }
+
+    #[doc(hidden)]
+    pub const fn integrator_coefficients(&self) -> [f32; 2] {
+        [self.integrator.gain(), self.integrator.pole()]
+    }
+
+    #[doc(hidden)]
+    pub fn admit_frame(
+        &self,
+        metadata: SampleMetadata,
+        previous: Option<SampleAcquisitionIdentity>,
+    ) -> Result<(ChoppedImageKind, SampleAcquisitionIdentity, bool), SccCorrectionError> {
+        use SccCorrectionError as E;
+        let kind = metadata
+            .chopped_image_kind()
+            .filter(|kind| *kind != ChoppedImageKind::Absent)
+            .ok_or(E::MetadataMissing)?;
+        if metadata
+            .exposure_duration_nanoseconds()
+            .ok_or(E::MetadataMissing)?
+            != self.calibration.exposure_duration_nanoseconds
+        {
+            return Err(E::ExposureMismatch);
+        }
+        let identity = metadata.acquisition_identity().ok_or(E::MetadataMissing)?;
+        if metadata.is_corrupted() {
+            return Err(E::NonFiniteInput);
+        }
+        if previous.is_some_and(|previous| {
+            previous.domain() == identity.domain() && identity.generation() < previous.generation()
+        }) {
+            return Err(E::SequenceInvalid);
+        }
+        let same_cohort = previous.is_some_and(|previous| {
+            previous.domain() == identity.domain() && previous.generation() == identity.generation()
+        });
+        if same_cohort && identity.sequence() <= previous.unwrap().sequence() {
+            return Err(E::SequenceInvalid);
+        }
+        let adjacent = same_cohort
+            && identity.sequence() - previous.unwrap().sequence() == 1
+            && !metadata.is_discontinuous();
+        Ok((kind, identity, adjacent))
+    }
+
     fn stage_process(
         &self,
         command: &mut [f32],
@@ -242,32 +292,7 @@ impl SccCorrectionPlan {
             return Err(E::DimensionMismatch);
         }
         let metadata = metadata.ok_or(E::MetadataMissing)?;
-        let kind = metadata
-            .chopped_image_kind()
-            .filter(|kind| *kind != ChoppedImageKind::Absent)
-            .ok_or(E::MetadataMissing)?;
-        if metadata
-            .exposure_duration_nanoseconds()
-            .ok_or(E::MetadataMissing)?
-            != c.exposure_duration_nanoseconds
-        {
-            return Err(E::ExposureMismatch);
-        }
-        let identity = metadata.acquisition_identity().ok_or(E::MetadataMissing)?;
-        if metadata.is_corrupted() {
-            return Err(E::NonFiniteInput);
-        }
-        if s.committed_identity.is_some_and(|previous| {
-            previous.domain() == identity.domain() && identity.generation() < previous.generation()
-        }) {
-            return Err(E::SequenceInvalid);
-        }
-        let same_cohort = s.committed_identity.is_some_and(|previous| {
-            previous.domain() == identity.domain() && previous.generation() == identity.generation()
-        });
-        if same_cohort && identity.sequence() <= s.committed_identity.unwrap().sequence() {
-            return Err(E::SequenceInvalid);
-        }
+        let (kind, identity, adjacent) = self.admit_frame(metadata, s.committed_identity)?;
         if frame.iter().any(|v| !v.is_finite()) {
             return Err(E::NonFiniteInput);
         }
@@ -276,9 +301,6 @@ impl SccCorrectionPlan {
         s.candidate_command.copy_from_slice(&s.committed_command);
         if !s.candidate_clear_history {
             let fringed = kind == ChoppedImageKind::Fringed;
-            let adjacent = same_cohort
-                && identity.sequence() - s.committed_identity.unwrap().sequence() == 1
-                && !metadata.is_discontinuous();
             // Source calibration vectors are Julia vec order; native matrix input
             // is logical row-major. Convert exactly once into retained image order.
             let (rows, columns) = c.frame_shape;

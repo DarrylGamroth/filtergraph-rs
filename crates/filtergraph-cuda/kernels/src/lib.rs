@@ -12,6 +12,7 @@ mod ml_llowfs;
 mod modal_correction;
 mod pyramid;
 mod reconstruction;
+mod scc_correction;
 mod shack_hartmann_summary;
 mod signed_calibration;
 mod vector;

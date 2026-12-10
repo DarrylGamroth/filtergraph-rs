@@ -38,6 +38,7 @@ pub use resident_vector::curvature::CudaCurvature;
 pub use resident_vector::differential_pupils::{CudaBiOEdgeImage, CudaPyramidImage};
 pub use resident_vector::ml_llowfs::CudaMlLlowfs;
 pub use resident_vector::reconstruction::CudaDenseVectorReconstructor;
+pub use resident_vector::scc_correction::CudaSccCorrection;
 pub use resident_vector::shack_hartmann_summary::CudaShackHartmannSummary;
 pub use resident_vector::zernike::CudaZernikePupilSignal;
 pub use signed_calibration::CudaPixelCalibrationF32;
@@ -87,6 +88,13 @@ pub enum Error {
     MlLlowfs(#[from] filtergraph_algorithms::MlLlowfsError),
     #[error(transparent)]
     Reconstruction(#[from] filtergraph_algorithms::GemvError),
+    #[error(transparent)]
+    SccCorrection(#[from] filtergraph_algorithms::SccCorrectionError),
+    #[error(transparent)]
+    SccCorrectionProperty(
+        #[from]
+        filtergraph_algorithms::PropertyError<filtergraph_algorithms::SccCorrectionPlanError>,
+    ),
     #[error(transparent)]
     RowCalibrationPreparation(
         #[from] DeclarationPreparationError<PixelCalibrationRowU16F32PreparationError>,
