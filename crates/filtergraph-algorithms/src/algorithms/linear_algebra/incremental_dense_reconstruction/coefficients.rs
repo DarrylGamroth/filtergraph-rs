@@ -97,7 +97,9 @@ pub enum IndexedCoefficients<'a> {
     Fp32(&'a [f32]),
     /// Binary16 coefficients, each multiplied by the corresponding output row's scale.
     ScaledHalf {
+        /// Column-major binary16 values.
         values: &'a [half::f16],
+        /// One multiplier per reconstructed coordinate.
         row_scales: &'a [f32],
     },
 }

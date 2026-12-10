@@ -2520,18 +2520,18 @@ $L__BB12_17:                            // %bb18
 	ld.global.nc.b32 	%rd50, [%rd1];
 	@%p35 bra 	$L__BB12_37;
 	bra.uni 	$L__BB12_18;
-$L__BB12_18:                            // %bb2.i2
+$L__BB12_18:                            // %bb2.i1
 	// begin inline asm
 	ld.relaxed.gpu.b32 %r13, [%rd14];
 	// end inline asm
 	setp.eq.b32 	%p12, %r13, 6;
 	@%p12 bra 	$L__BB12_20;
 	bra.uni 	$L__BB12_19;
-$L__BB12_19:                            // %bb2.i2
+$L__BB12_19:                            // %bb2.i1
 	setp.ne.b32 	%p13, %r13, 0;
 	@%p13 bra 	$L__BB12_43;
 	bra.uni 	$L__BB12_20;
-$L__BB12_20:                            // %bb9.i6
+$L__BB12_20:                            // %bb9.i5
 	ld.param.b64 	%rd19, [indexed_reconstruct_f32_param_19];
 	add.s64 	%rd36, %rd28, %rd29;
 	mov.u32 	%r14, %ntid.y;
@@ -2564,12 +2564,12 @@ $L__BB12_21:                            // %bb11.i
 	bra.uni 	$L__BB12_22;
 $L__BB12_22:                            // %bb14.i
 	ld.global.b32 	%r27, [%rd7];
-$L__BB12_23:                            // %bb15.i10
+$L__BB12_23:                            // %bb15.i8
 	cvt.u32.u64 	%r18, %rd50;
 	setp.eq.b32 	%p26, %r18, 0;
 	@%p26 bra 	$L__BB12_25;
 	bra.uni 	$L__BB12_24;
-$L__BB12_24:                            // %bb54.i16.lr.ph
+$L__BB12_24:                            // %bb54.lr.ph.i
 	ld.param.b64 	%rd18, [indexed_reconstruct_f32_param_17];
 	ld.param.b64 	%rd17, [indexed_reconstruct_f32_param_15];
 	ld.param.b64 	%rd16, [indexed_reconstruct_f32_param_13];
@@ -2582,7 +2582,7 @@ $L__BB12_25:                            // %bb20.i
 	setp.gt.u32 	%p34, %r22, -16777217;
 	@%p34 bra 	$L__BB12_35;
 	bra.uni 	$L__BB12_34;
-$L__BB12_26:                            // %bb21.i18
+$L__BB12_26:                            // %bb21.i13
                                         //   in Loop: Header=BB12_36 Depth=1
 	ld.global.nc.b32 	%rd41, [%rd53];
 	mad.lo.s64 	%rd9, %rd19, %rd41, %rd37;
@@ -2599,12 +2599,12 @@ $L__BB12_28:                            // %bb24.i
 	add.s64 	%rd45, %rd5, %rd44;
 	ld.global.nc.b32 	%r26, [%rd45];
 	bra.uni 	$L__BB12_32;
-$L__BB12_29:                            // %bb25.i22
+$L__BB12_29:                            // %bb25.i17
                                         //   in Loop: Header=BB12_36 Depth=1
 	setp.ge.u64 	%p29, %rd9, %rd17;
 	@%p29 bra 	$L__BB12_40;
 	bra.uni 	$L__BB12_30;
-$L__BB12_30:                            // %bb27.i24
+$L__BB12_30:                            // %bb27.i19
                                         //   in Loop: Header=BB12_36 Depth=1
 	@%p30 bra 	$L__BB12_41;
 	bra.uni 	$L__BB12_31;
@@ -2616,12 +2616,12 @@ $L__BB12_31:                            // %bb29.i
 	cvt.f32.f16 	%r19, %rs1;
 	ld.global.nc.b32 	%r20, [%rd8];
 	mul.rn.f32 	%r26, %r19, %r20;
-$L__BB12_32:                            // %bb31.i26
+$L__BB12_32:                            // %bb31.i20
                                         //   in Loop: Header=BB12_36 Depth=1
 	setp.eq.b64 	%p32, %rd51, 0;
 	@%p32 bra 	$L__BB12_42;
 	bra.uni 	$L__BB12_33;
-$L__BB12_33:                            // %bb33.i27
+$L__BB12_33:                            // %bb33.i21
                                         //   in Loop: Header=BB12_36 Depth=1
 	ld.global.nc.b32 	%r21, [%rd52];
 	fma.rn.f32 	%r27, %r26, %r21, %r27;
@@ -2642,14 +2642,14 @@ $L__BB12_35:                            // %bb38.i
 	st.relaxed.gpu.b32 [%rd14], %r23;
 	// end inline asm
 	bra.uni 	$L__BB12_43;
-$L__BB12_36:                            // %bb54.i16
+$L__BB12_36:                            // %bb54.i12
                                         // =>This Inner Loop Header: Depth=1
 	setp.eq.b64 	%p27, %rd54, 0;
 	@%p27 bra 	$L__BB12_38;
 	bra.uni 	$L__BB12_26;
 $L__BB12_37:                            // %bb56.i
 	trap; exit;
-$L__BB12_38:                            // %bb57.i17
+$L__BB12_38:                            // %bb57.i24
 	trap; exit;
 $L__BB12_39:                            // %bb58.i
 	trap; exit;
@@ -2776,7 +2776,7 @@ $L__BB13_7:                             // %bb15.i
 	setp.eq.b32 	%p17, %r10, 0;
 	@%p17 bra 	$L__BB13_9;
 	bra.uni 	$L__BB13_8;
-$L__BB13_8:                             // %bb54.i.lr.ph
+$L__BB13_8:                             // %bb54.lr.ph.i
 	ld.param.b64 	%rd11, [indexed_accumulate_f32_param_11];
 	ld.param.b64 	%rd10, [indexed_accumulate_f32_param_9];
 	ld.param.b64 	%rd9, [indexed_accumulate_f32_param_7];

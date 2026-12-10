@@ -37,6 +37,7 @@ pub use resident_vector::centroid::{
 };
 pub use resident_vector::curvature::CudaCurvature;
 pub use resident_vector::differential_pupils::{CudaBiOEdgeImage, CudaPyramidImage};
+pub use resident_vector::indexed_reconstruction::CudaIncrementalDenseReconstructor;
 pub use resident_vector::shack_hartmann_block::CudaShackHartmannMeasurementBlock;
 pub use resident_vector::shack_hartmann_summary::CudaShackHartmannSummary;
 pub use resident_vector::temporal::{
@@ -67,6 +68,14 @@ pub enum Error {
     CenterOfGravity(#[from] filtergraph_algorithms::CenterOfGravityPlanError),
     #[error(transparent)]
     WeightedCenterOfGravity(#[from] filtergraph_algorithms::WeightedCenterOfGravityPlanError),
+    #[error(transparent)]
+    IndexedReconstruction(#[from] filtergraph_algorithms::IncrementalDenseReconstructionError),
+    #[error(transparent)]
+    IndexedSample(#[from] filtergraph_algorithms::IncrementalDenseReconstructionProcessError),
+    #[error(transparent)]
+    IndexedReconstructorCalibration(
+        #[from] filtergraph_algorithms::IncrementalDenseReconstructionPreparationError,
+    ),
     #[error(transparent)]
     ShackHartmannRows(
         #[from] filtergraph_algorithms::ShackHartmannMeasurementBlockPreparationError,

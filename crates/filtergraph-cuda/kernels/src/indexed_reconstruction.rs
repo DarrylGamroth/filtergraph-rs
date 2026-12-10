@@ -42,7 +42,6 @@ fn validate(
     }
 }
 
-#[inline(always)]
 #[cuda_device::device]
 fn accumulate(
     measurements: &[f32],
