@@ -243,10 +243,20 @@ A producer can write directly to `input_device_address()`. On success,
 returns the matching calibration from host memory. Rejected frames preserve
 both publications. Each fused replay downloads one four-byte status.
 
+`CudaCurvature::image` reduces the positive and negative defocus image tiles.
+`CudaCurvature::channel` reads the two branches through a prepared channel
+map. Both accept a frame calibration signature at `process`. A mismatch
+rejects the frame before GPU submission. One kernel checks every acquired
+sample and computes the full curvature signal, including masked coordinates.
+The graph retains its last successful signal when a frame is rejected.
+Acquisition buffers and calibration stay on the device between replays.
+A producer can write to `input_device_address()` and a consumer can read
+the column-major signal from `output_device_address()` after completion.
+
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Twenty-two have Rust CUDA execution paths with the scopes shown below.
+declarations. Twenty-four have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
@@ -260,8 +270,9 @@ declarations. Twenty-two have Rust CUDA execution paths with the scopes shown be
 | `CudaVdmShapeOffset` | `vdm-shape-offset-f32` | Resident independent VDM commands with a prepared physical shape offset |
 | `CudaCommandConditioning` | `pdm-command-f32`, `tip-tilt-command-f32`, `vector-conditioning-f32` | Range and optional slew conditioning with resident demanded command, feedback and history |
 | `CudaModalCorrection` | `optical-gain-correction-f32`, `physical-offset-reference-f32` | Standalone or fused modal correction with resident operands and matched physical-offset telemetry |
+| `CudaCurvature` | `curvature-paired-image-f32`, `curvature-paired-channel-f32` | Signature-admitted, complete-frame curvature signal with resident calibration and direct GPU input and output |
 
-The other 66 declarations still require CUDA implementations. The released FGN
+The other 64 declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
 

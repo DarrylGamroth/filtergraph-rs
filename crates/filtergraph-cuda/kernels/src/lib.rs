@@ -3,6 +3,7 @@
 
 mod assembler;
 mod command_conditioning;
+mod curvature;
 mod detector;
 mod mirror_offset;
 mod modal_correction;
