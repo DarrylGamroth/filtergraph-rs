@@ -1,5 +1,5 @@
 //! Captured matrix-free SCC reconstruction with per-sample measurement weights.
-use super::{Arguments, Bindings, Companion, ResidentVector, kernel_slice, slice};
+use super::{Arguments, Bindings, ResidentVector, slice};
 use crate::{
     Error,
     driver::{DeviceBuffer, parameter_buffer, write_parameter},
@@ -23,35 +23,11 @@ struct Buffers {
     regularization: f32,
     relative_tolerance: f32,
     minimum_diagonal: f32,
-    n: usize,
 }
 
 impl Bindings for Buffers {
-    fn companion_arguments(
-        &self,
-        _: usize,
-        _: &DeviceBuffer<f32>,
-        status: &DeviceBuffer<u32>,
-    ) -> Arguments {
-        Arguments {
-            slices: vec![
-                slice(&self.measurements),
-                slice(&self.weights),
-                slice(&self.interaction),
-                slice(&self.penalty),
-                slice(&self.iterations),
-                slice(&self.controller),
-                slice(&self.measurement_product),
-                slice(&self.regularization_product),
-                slice(&self.scalars),
-                slice(status),
-            ],
-            scalars: vec![
-                self.regularization.to_bits(),
-                self.relative_tolerance.to_bits(),
-                self.minimum_diagonal.to_bits(),
-            ],
-        }
+    fn launch_lanes(&self) -> Option<usize> {
+        Some(1)
     }
 
     fn arguments(
@@ -63,12 +39,23 @@ impl Bindings for Buffers {
     ) -> Arguments {
         Arguments {
             slices: vec![
-                kernel_slice::<f32>(self.controller.cu_deviceptr(), self.n as u64),
-                slice(&self.scalars),
+                slice(&self.measurements),
+                slice(&self.weights),
+                slice(&self.interaction),
+                slice(&self.penalty),
+                slice(&self.iterations),
                 slice(output),
+                slice(&self.controller),
+                slice(&self.measurement_product),
+                slice(&self.regularization_product),
+                slice(&self.scalars),
                 slice(status),
             ],
-            scalars: vec![],
+            scalars: vec![
+                self.regularization.to_bits(),
+                self.relative_tolerance.to_bits(),
+                self.minimum_diagonal.to_bits(),
+            ],
         }
     }
 }
@@ -86,30 +73,22 @@ impl CudaSccWeightedRegularizedReconstructor {
         let m = plan.measurement_count();
         let n = plan.controller_count();
         let l = plan.regularization_count();
-        let replay = ResidentVector::prepare_with_companion(
-            device,
-            m,
-            n,
-            "scc_publish_weighted_reconstruction_f32",
-            Some(Companion::Before("scc_weighted_pcg_f32")),
-            |stream, _| {
-                Ok(Buffers {
-                    measurements: DeviceBuffer::zeroed(stream, m)?,
-                    weights: DeviceBuffer::zeroed(stream, m)?,
-                    interaction: parameter_buffer(stream, plan.interaction_matrix())?,
-                    penalty: parameter_buffer(stream, plan.regularization_operator())?,
-                    iterations: parameter_buffer(stream, &[plan.iterations() as u64])?,
-                    controller: DeviceBuffer::zeroed(stream, 7 * n)?,
-                    measurement_product: DeviceBuffer::zeroed(stream, m)?,
-                    regularization_product: DeviceBuffer::zeroed(stream, l)?,
-                    scalars: DeviceBuffer::zeroed(stream, 3)?,
-                    regularization: plan.regularization(),
-                    relative_tolerance: plan.relative_tolerance(),
-                    minimum_diagonal: plan.minimum_diagonal(),
-                    n,
-                })
-            },
-        )?;
+        let replay = ResidentVector::prepare(device, m, n, "scc_weighted_pcg_f32", |stream, _| {
+            Ok(Buffers {
+                measurements: DeviceBuffer::zeroed(stream, m)?,
+                weights: DeviceBuffer::zeroed(stream, m)?,
+                interaction: parameter_buffer(stream, plan.interaction_matrix())?,
+                penalty: parameter_buffer(stream, plan.regularization_operator())?,
+                iterations: parameter_buffer(stream, &[plan.iterations() as u64])?,
+                controller: DeviceBuffer::zeroed(stream, 6 * n)?,
+                measurement_product: DeviceBuffer::zeroed(stream, m)?,
+                regularization_product: DeviceBuffer::zeroed(stream, l)?,
+                scalars: DeviceBuffer::zeroed(stream, 3)?,
+                regularization: plan.regularization(),
+                relative_tolerance: plan.relative_tolerance(),
+                minimum_diagonal: plan.minimum_diagonal(),
+            })
+        })?;
         Ok(Self {
             replay,
             plan: plan.clone(),

@@ -1,7 +1,7 @@
 use cuda_device::atomic::{AtomicOrdering::Relaxed, DeviceAtomicF32, DeviceAtomicU32};
 use cuda_device::float::{add_rn_f32, div_rn_f32, fma_rn_f32, mul_rn_f32, sqrt_rn_f32};
 use cuda_device::thread::{blockDim_x, blockIdx_x, sync_threads, threadIdx_x};
-use cuda_device::{DisjointSlice, kernel, launch_contract, thread};
+use cuda_device::{kernel, launch_contract};
 
 const INVALID_WEIGHT: u32 = 1;
 const INVALID_MEASUREMENT: u32 = 2;
@@ -164,6 +164,7 @@ pub fn scc_weighted_pcg_f32(
     interaction: &[f32],
     penalty: &[f32],
     iterations: &[u64],
+    candidate: &[DeviceAtomicF32],
     controller: &[DeviceAtomicF32],
     measurement_product: &[DeviceAtomicF32],
     regularization_product: &[DeviceAtomicF32],
@@ -177,8 +178,7 @@ pub fn scc_weighted_pcg_f32(
         return;
     }
     let (lane, stride) = (threadIdx_x() as usize, blockDim_x() as usize);
-    let n = controller.len() / 7;
-    let (candidate, controller) = controller.split_at(n);
+    let n = candidate.len();
     let (rhs, controller) = controller.split_at(n);
     let (diagonal, controller) = controller.split_at(n);
     let (residual, controller) = controller.split_at(n);
@@ -311,7 +311,21 @@ pub fn scc_weighted_pcg_f32(
             converged.store(if complete { 1.0 } else { 0.0 }, Relaxed);
         }
         sync_threads();
-        if status.load(Relaxed) != u32::MAX || converged.load(Relaxed) != 0.0 {
+        if status.load(Relaxed) != u32::MAX {
+            return;
+        }
+        if converged.load(Relaxed) != 0.0 {
+            // Every lane has selected the converged path before any rescaling
+            // failure changes the status observed by later lanes.
+            sync_threads();
+            for i in (lane..n).step_by(stride) {
+                let value = mul_rn_f32(candidate[i].load(Relaxed), scale);
+                if value.is_finite() {
+                    candidate[i].store(value, Relaxed);
+                } else {
+                    status.fetch_min(SINGULAR_SYSTEM, Relaxed);
+                }
+            }
             return;
         }
 
@@ -330,29 +344,5 @@ pub fn scc_weighted_pcg_f32(
     }
     if lane == 0 {
         status.store(NOT_CONVERGED, Relaxed);
-    }
-}
-
-#[launch_contract(domain = 1, block = (256, 1, 1))]
-#[kernel]
-pub fn scc_publish_weighted_reconstruction_f32(
-    candidate: &[f32],
-    scalars: &[f32],
-    mut output: DisjointSlice<f32>,
-    status: &[DeviceAtomicU32],
-) {
-    if status[0].load(Relaxed) != u32::MAX {
-        return;
-    }
-    let index = thread::index_1d();
-    let i = index.get();
-    let Some(output) = output.get_mut(index) else {
-        return;
-    };
-    let value = mul_rn_f32(candidate[i], scalars[0]);
-    if value.is_finite() {
-        *output = value;
-    } else {
-        status[0].fetch_min(SINGULAR_SYSTEM, Relaxed);
     }
 }
