@@ -41,6 +41,13 @@ pixel belongs. Its scatter stores the FP32 bit pattern once, including the
 sign of zero. Local accumulators and prepared, read-only calibration stay in
 ordinary Rust types.
 
+Positive frame delay validates all input workgroups before a second kernel
+updates the ring. Each coordinate keeps its own cursor and owns its entries
+in the ring. Ring accesses use typed `DeviceAtomicU32` words to preserve the
+Float32 bit patterns. Reset clears the cursors to reprime from the construction
+value. Integration kernels use separate candidate and committed buffers and
+record the highest-priority numerical failure in the shared status word.
+
 The kernel crate denies `unsafe_code` and implicit unsafe operations in
 unsafe functions. Each exception has a scoped `#[expect(unsafe_code, reason = ...)]`.
 The build rejects an exception once its operation no longer needs it.
