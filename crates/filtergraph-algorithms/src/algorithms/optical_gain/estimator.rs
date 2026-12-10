@@ -83,7 +83,7 @@ pub enum OpticalGainEstimatorError {
     /// The committed frame count is outside the prepared estimate window.
     WorkspaceState,
 
-    /// A supplied window frame cannot be represented by `usize`.
+    /// A supplied window frame cannot be represented by a signed platform index.
     WindowFrameOutOfRange,
 
     /// The supplied dither window frame is not the next estimator frame.
@@ -177,7 +177,7 @@ impl fmt::Display for OpticalGainEstimatorError {
                 formatter.write_str("optical-gain estimator workspace frame count is invalid")
             }
             Self::WindowFrameOutOfRange => formatter
-                .write_str("optical-gain estimator window frame is not representable by usize"),
+                .write_str("optical-gain estimator window frame is not representable by isize"),
             Self::WindowFrameMismatch { expected, actual } => write!(
                 formatter,
                 "optical-gain estimator window frame {actual} does not match {expected}"
