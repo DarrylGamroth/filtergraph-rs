@@ -1,4 +1,4 @@
-//! Prepared CUDA graphs for detector and pyramid pupil processing.
+//! Prepared CUDA Oxide graphs for the public scientific filtergraph algorithms.
 #![cfg(feature = "cuda")]
 #![deny(unsafe_op_in_unsafe_fn)]
 
