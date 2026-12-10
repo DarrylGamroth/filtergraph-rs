@@ -5,6 +5,7 @@ pub(crate) mod centroid;
 pub(crate) mod curvature;
 #[forbid(unsafe_code)]
 pub(crate) mod differential_pupils;
+pub(crate) mod indexed_reconstruction;
 #[forbid(unsafe_code)]
 pub(crate) mod ml_llowfs;
 #[forbid(unsafe_code)]

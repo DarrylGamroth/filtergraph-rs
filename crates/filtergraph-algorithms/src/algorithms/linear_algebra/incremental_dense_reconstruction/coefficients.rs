@@ -91,7 +91,29 @@ pub enum StoredColumns {
     ScaledHalf(ScaledHalf),
 }
 
+/// Prepared matrix coefficients in canonical column-major order.
+pub enum IndexedCoefficients<'a> {
+    /// Full-precision coefficients.
+    Fp32(&'a [f32]),
+    /// Binary16 coefficients, each multiplied by the corresponding output row's scale.
+    ScaledHalf {
+        /// Column-major binary16 values.
+        values: &'a [half::f16],
+        /// One multiplier per reconstructed coordinate.
+        row_scales: &'a [f32],
+    },
+}
+
 impl StoredColumns {
+    pub(super) fn view(&self) -> IndexedCoefficients<'_> {
+        match self {
+            Self::Dense(m) => IndexedCoefficients::Fp32(&m.by_column),
+            Self::ScaledHalf(m) => {
+                let (values, row_scales) = m.coefficients();
+                IndexedCoefficients::ScaledHalf { values, row_scales }
+            }
+        }
+    }
     pub(super) fn dense(
         rows: usize,
         columns: usize,
