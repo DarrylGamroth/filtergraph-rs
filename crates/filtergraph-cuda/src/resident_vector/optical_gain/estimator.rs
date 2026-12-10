@@ -133,6 +133,8 @@ impl CudaOpticalGainEstimator {
         let schedule = plan.shared_schedule();
         let extent = schedule.len();
         let frames_per_estimate = schedule.frames_per_estimate();
+        // The 16-byte descriptor bounds the mode count below 2^28. The
+        // largest error rank, 6 * extent + 3, fits below WINDOW_INTERRUPTED.
         byte_extent::<[u64; 2]>(extent)?;
         let (modes, cosines) = mode_quadratures(&schedule);
         byte_extent::<f32>(cosines.len())?;
@@ -275,7 +277,11 @@ impl CudaOpticalGainEstimator {
 
     /// Return the currently expected zero-based frame.
     pub fn window_frame(&self) -> usize {
-        self.frame
+        if self.window_interrupted {
+            0
+        } else {
+            self.frame
+        }
     }
 
     /// Process one frame using metadata from the reconstructed response port.
@@ -285,7 +291,7 @@ impl CudaOpticalGainEstimator {
     ) -> Result<AlgorithmProcessResult, Error> {
         use OpticalGainEstimatorError as E;
         let frame = self.frame;
-        let expected = if self.window_interrupted { 0 } else { frame };
+        let expected = self.window_frame();
         let finishes = frame + 1 == self.frames_per_estimate;
         let n = self.replay.extent();
         let response = response_metadata.map_or(

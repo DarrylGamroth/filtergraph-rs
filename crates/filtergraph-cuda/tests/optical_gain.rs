@@ -438,6 +438,7 @@ fn estimator_restarts_at_zero_without_publishing_a_mixed_window() {
                     actual
                 })) if observed_expected == expected && actual == frame as usize
             ));
+            assert_eq!(estimator.window_frame(), 0);
         } else {
             assert_eq!(result.unwrap(), AlgorithmProcessResult::complete());
         }
