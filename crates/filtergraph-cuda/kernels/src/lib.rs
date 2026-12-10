@@ -17,6 +17,7 @@ mod ml_llowfs;
 mod modal_correction;
 mod modal_lqg;
 mod pseudo_open_loop;
+mod pdm_limits;
 mod pyramid;
 mod pyramid_blocks;
 mod pyramid_reconstruction;
