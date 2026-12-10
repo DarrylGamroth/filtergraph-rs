@@ -130,3 +130,49 @@ fn rejected_inputs_and_parameters_retain_the_last_inference() {
     gpu.download_output(&mut output).unwrap();
     assert_eq!(output, [-1.]);
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn flattened_convolution_and_pooling_validate_only_inferred_modes() {
+    let mut input = [1.0; 257];
+    input[256] = 2.0;
+    // Only the final pixel overflows after scaling. A two-column pool drops
+    // the incomplete final window, so that overflow never reaches a mode.
+    for window in [None, Some([1, 1]), Some([1, 2])] {
+        let mut layers = vec![MlLlowfsLayer::Convolution {
+            window: [1, 1],
+            channels: 1,
+            activation: Activation::Identity,
+        }];
+        if let Some(window) = window {
+            layers.push(MlLlowfsLayer::MaxPool { window });
+        }
+        layers.push(MlLlowfsLayer::Flatten);
+        let model = MlLlowfsModel::new([1, input.len()], &layers).unwrap();
+        let mut expected = vec![5.; model.mode_count()];
+        let mut actual = expected.clone();
+        let plan = MlLlowfsPlan::from_model(model)
+            .with_parameters(&[0., 5.])
+            .unwrap();
+        let mut gpu = CudaMlLlowfs::new(0, &plan).unwrap();
+        gpu.upload_input(&input).unwrap();
+        gpu.process().unwrap();
+        let previous = gpu.output_device_address().unwrap();
+
+        let scale = [f32::MAX, 0.];
+        let plan = plan.with_parameters(&scale).unwrap();
+        gpu.replace_parameters(&scale).unwrap();
+        let cpu = plan.process(&mut expected, &mut plan.workspace(), &input);
+        if window == Some([1, 2]) {
+            cpu.unwrap();
+            gpu.process().unwrap();
+            assert_ne!(gpu.output_device_address().unwrap(), previous);
+        } else {
+            assert_eq!(cpu, Err(MlLlowfsError::NonFiniteOutput));
+            reject(gpu.process(), MlLlowfsError::NonFiniteOutput);
+            assert_eq!(gpu.output_device_address().unwrap(), previous);
+        }
+        gpu.download_output(&mut actual).unwrap();
+        assert_eq!(actual, expected);
+    }
+}

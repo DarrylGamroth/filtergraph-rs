@@ -25,7 +25,6 @@ struct Buffers {
     normalized: DeviceBuffer<f32>,
     tensors: [DeviceBuffer<f32>; 2],
     parameters: DeviceBuffer<f32>,
-    statistics_kernel: Function,
     normalize_kernel: Function,
     layers: Vec<Layer>,
     detector: [u32; 3],
@@ -44,19 +43,29 @@ fn blocks(elements: usize) -> u32 {
 }
 
 impl Bindings for Buffers {
-    fn enqueue_before(
+    fn launch_lanes(&self) -> Option<usize> {
+        Some(1)
+    }
+
+    fn arguments(
         &self,
-        _: Option<u32>,
-        _: usize,
-        stream: &Stream,
-        modes: &DeviceBuffer<f32>,
+        _slot: usize,
+        _previous: Option<&DeviceBuffer<f32>>,
+        _output: &DeviceBuffer<f32>,
         status: &DeviceBuffer<u32>,
-    ) -> Result<(), Error> {
+    ) -> Arguments {
         Arguments {
             slices: vec![slice(&self.input), slice(&self.statistics), slice(status)],
             scalars: self.detector.into(),
         }
-        .launch(&self.statistics_kernel, 1, stream)?;
+    }
+
+    fn enqueue_after(
+        &self,
+        stream: &Stream,
+        modes: &DeviceBuffer<f32>,
+        status: &DeviceBuffer<u32>,
+    ) -> Result<(), Error> {
         Arguments {
             slices: vec![
                 slice(&self.input),
@@ -70,7 +79,8 @@ impl Bindings for Buffers {
 
         let mut input = slice(&self.normalized);
         for (i, layer) in self.layers.iter().enumerate() {
-            let output = if i == self.layers.len() - 1 {
+            let final_layer = i + 1 == self.layers.len();
+            let output = if final_layer {
                 modes
             } else {
                 &self.tensors[i % 2]
@@ -84,27 +94,16 @@ impl Bindings for Buffers {
                 slices.push(slice(taps));
             }
             slices.extend([output, slice(status)]);
-            Arguments {
-                slices,
-                scalars: layer.scalars.clone(),
-            }
-            .launch(&layer.function, blocks(layer.output_elements), stream)?;
+            let mut scalars = layer.scalars.clone();
+            scalars.push(u32::from(final_layer));
+            Arguments { slices, scalars }.launch(
+                &layer.function,
+                blocks(layer.output_elements),
+                stream,
+            )?;
             input = output;
         }
         Ok(())
-    }
-
-    fn arguments(
-        &self,
-        _slot: usize,
-        _previous: Option<&DeviceBuffer<f32>>,
-        output: &DeviceBuffer<f32>,
-        status: &DeviceBuffer<u32>,
-    ) -> Arguments {
-        Arguments {
-            slices: vec![slice(output), slice(status)],
-            scalars: vec![],
-        }
     }
 }
 
@@ -142,7 +141,7 @@ impl CudaMlLlowfs {
             device,
             input_elements,
             model.mode_count(),
-            "validate_ml_llowfs_modes_f32",
+            "ml_llowfs_statistics_f32",
             |stream, module| {
                 let layers = layers
                     .iter()
@@ -217,7 +216,6 @@ impl CudaMlLlowfs {
                         DeviceBuffer::zeroed(stream, tensor_lengths[1])?,
                     ],
                     parameters,
-                    statistics_kernel: module.load_function("ml_llowfs_statistics_f32")?,
                     normalize_kernel: module.load_function("ml_llowfs_normalize_f32")?,
                     layers,
                     detector: [rows as u32, columns as u32, legacy],
