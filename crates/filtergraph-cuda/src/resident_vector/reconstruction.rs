@@ -140,6 +140,7 @@ impl Bindings for Buffers {
 
     fn enqueue_before(
         &self,
+        _: Option<u32>,
         _: usize,
         _: &Stream,
         output: &DeviceBuffer<f32>,
