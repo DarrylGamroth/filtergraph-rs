@@ -15,6 +15,7 @@ mod modal_correction;
 #[forbid(unsafe_code)]
 mod pdm_offset;
 mod pyramid;
+mod pyramid_blocks;
 mod replay;
 mod resident_vector;
 mod signed_calibration;
@@ -28,25 +29,39 @@ pub use frame_assembler::{CudaCalibratedFrameAssembler, CudaDetectorFrameAssembl
 pub use graph::{CudaBlockCalibration, CudaGraph, CudaGraphBuilder, CudaPort};
 pub use modal_correction::CudaModalCorrection;
 pub use pdm_offset::CudaPdmOffsetGraph;
+pub use pyramid_blocks::CudaPyramidPupils;
 pub use replay::PyramidPupilReconstruction;
 #[cfg(feature = "device-buffers")]
 pub use replay::device::DevicePyramidPupilReconstruction;
+pub use resident_vector::biquad::CudaBiquadCascade;
+pub use resident_vector::calibration_probe::{CudaCalibrationProbe, CudaDocrimeExcitation};
 pub use resident_vector::centroid::{
     CudaCenterOfGravity, CudaShackHartmannImage, CudaShackHartmannWeightedCentroid,
     CudaWeightedCenterOfGravity,
 };
 pub use resident_vector::chopped_difference::CudaChoppedImageDifference;
+pub use resident_vector::corrector_allocation::CudaCorrectorAllocation;
 pub use resident_vector::curvature::CudaCurvature;
 pub use resident_vector::differential_pupils::{CudaBiOEdgeImage, CudaPyramidImage};
+pub use resident_vector::exposure_mean::CudaExposureMean;
+pub use resident_vector::indexed_reconstruction::CudaIncrementalDenseReconstructor;
+pub use resident_vector::mirror_projection::CudaMirrorProjection;
 pub use resident_vector::ml_llowfs::CudaMlLlowfs;
+pub use resident_vector::modal_lqg::CudaModalLqg;
+pub use resident_vector::pdm_limits::CudaPdmLimit;
+pub use resident_vector::pseudo_open_loop::CudaPseudoOpenLoopReconstruction;
+pub use resident_vector::pyramid_reconstruction::CudaPyramidReconstructor;
 pub use resident_vector::reconstruction::CudaDenseVectorReconstructor;
 pub use resident_vector::scc_correction::CudaSccCorrection;
 pub use resident_vector::scc_pixel_residual::CudaSccPixelResidual;
 pub use resident_vector::scc_push_pull::CudaSccPushPullResponse;
 pub use resident_vector::scc_spatial_carrier::CudaSccSpatialCarrierDemodulation;
 pub use resident_vector::scc_weighted_reconstruction::CudaSccWeightedRegularizedReconstructor;
-pub use resident_vector::shack_hartmann_block::CudaShackHartmannMeasurementBlock;
+pub use resident_vector::shack_hartmann_block::{
+    CudaShackHartmannMeasurementBlock, CudaShackHartmannReconstruction,
+};
 pub use resident_vector::shack_hartmann_summary::CudaShackHartmannSummary;
+pub use resident_vector::stroke_optimization::CudaPdmStrokeOptimization;
 pub use resident_vector::temporal::{
     CudaClosedLoopIntegrator, CudaFrameDelay, CudaIntegrator, CudaLeakyIntegrator,
 };
@@ -70,11 +85,66 @@ pub enum Error {
     #[error("{0}")]
     Invalid(&'static str),
     #[error(transparent)]
+    CalibrationProbe(#[from] filtergraph_algorithms::CalibrationProbePlanError),
+    #[error(transparent)]
+    ModalPushPull(#[from] filtergraph_algorithms::ModalPushPullPlanError),
+    #[error(transparent)]
+    DocrimeExcitation(#[from] filtergraph_algorithms::DocrimeExcitationPlanError),
+    #[error(transparent)]
+    ControllerProjection(#[from] filtergraph_algorithms::ControllerProjectionError),
+    #[error(transparent)]
+    ControllerToVdm(#[from] filtergraph_algorithms::ControllerToVdmError),
+    #[error(transparent)]
+    VdmFeedbackToController(#[from] filtergraph_algorithms::VdmFeedbackToControllerError),
+    #[error(transparent)]
+    PdmProjection(#[from] filtergraph_algorithms::PdmProjectionError),
+    #[error(transparent)]
+    VdmToPdm(#[from] filtergraph_algorithms::VdmToPdmError),
+    #[error(transparent)]
+    PdmFeedbackToVdm(#[from] filtergraph_algorithms::PdmFeedbackToVdmError),
+    #[error(transparent)]
+    InterActuatorStrokeLimitPlan(#[from] filtergraph_algorithms::InterActuatorStrokeLimitPlanError),
+    #[error(transparent)]
+    InterActuatorStrokeLimit(#[from] filtergraph_algorithms::InterActuatorStrokeLimitError),
+    #[error(transparent)]
+    PdmCommandPowerLimit(#[from] filtergraph_algorithms::PdmCommandPowerLimitError),
+    #[error(transparent)]
+    CorrectorAllocationPreparation(
+        #[from]
+        DeclarationPreparationError<filtergraph_algorithms::CorrectorAllocationPreparationError>,
+    ),
+    #[error(transparent)]
+    CorrectorAllocation(#[from] filtergraph_algorithms::CorrectorAllocationError),
+    #[error(transparent)]
+    PdmStrokeOptimizationPlan(#[from] filtergraph_algorithms::PdmStrokeOptimizationPlanError),
+    #[error(transparent)]
+    PdmStrokeOptimization(#[from] filtergraph_algorithms::PdmStrokeOptimizationError),
+    #[error(transparent)]
+    PyramidPixels(#[from] filtergraph_algorithms::PyramidPixelError),
+    #[error(transparent)]
+    PyramidPixelParameters(#[from] filtergraph_algorithms::PyramidPixelImagePreparationError),
+    #[error(transparent)]
     ZernikePupilSignal(#[from] filtergraph_algorithms::ZernikePupilSignalError),
     #[error(transparent)]
     CenterOfGravity(#[from] filtergraph_algorithms::CenterOfGravityPlanError),
     #[error(transparent)]
     WeightedCenterOfGravity(#[from] filtergraph_algorithms::WeightedCenterOfGravityPlanError),
+    #[error(transparent)]
+    IndexedReconstruction(#[from] filtergraph_algorithms::IncrementalDenseReconstructionError),
+    #[error(transparent)]
+    IndexedSample(#[from] filtergraph_algorithms::IncrementalDenseReconstructionProcessError),
+    #[error(transparent)]
+    IndexedReconstructorCalibration(
+        #[from] filtergraph_algorithms::IncrementalDenseReconstructionPreparationError,
+    ),
+    #[error(transparent)]
+    ShackHartmannRowReconstruction(
+        #[from] filtergraph_algorithms::ShackHartmannRowReconstructionProcessError,
+    ),
+    #[error(transparent)]
+    ShackHartmannReadoutReconstruction(
+        #[from] filtergraph_algorithms::ShackHartmannReadoutReconstructionError,
+    ),
     #[error(transparent)]
     ShackHartmannRows(
         #[from] filtergraph_algorithms::ShackHartmannMeasurementBlockPreparationError,
@@ -146,6 +216,14 @@ pub enum Error {
     ReconstructorPreparation(#[from] filtergraph_algorithms::PreparedGemvError),
     #[error(transparent)]
     MlLlowfs(#[from] filtergraph_algorithms::MlLlowfsError),
+    #[error(transparent)]
+    ModalLqg(#[from] filtergraph_algorithms::ModalLqgError),
+    #[error(transparent)]
+    ModalLqgPlan(#[from] filtergraph_algorithms::ModalLqgPlanError),
+    #[error(transparent)]
+    PseudoOpenLoop(#[from] filtergraph_algorithms::PseudoOpenLoopReconstructionError),
+    #[error(transparent)]
+    PseudoOpenLoopPlan(#[from] filtergraph_algorithms::PseudoOpenLoopReconstructionPlanError),
     #[error(transparent)]
     Reconstruction(#[from] filtergraph_algorithms::GemvError),
     #[error(transparent)]
@@ -234,12 +312,20 @@ pub enum Error {
     #[error(transparent)]
     ClosedLoopIntegrator(#[from] filtergraph_algorithms::ClosedLoopCorrectionError),
     #[error(transparent)]
+    ClosedLoopCorrectionPlan(#[from] filtergraph_algorithms::ClosedLoopCorrectionPlanError),
+    #[error(transparent)]
     ClosedLoopIntegratorProperty(
         #[from]
         filtergraph_algorithms::PropertyError<
             filtergraph_algorithms::ClosedLoopCorrectionPlanError,
         >,
     ),
+    #[error(transparent)]
+    BiquadCascadePlan(#[from] filtergraph_algorithms::BiquadCascadePlanError),
+    #[error(transparent)]
+    BiquadCascade(#[from] filtergraph_algorithms::BiquadCascadeError),
+    #[error(transparent)]
+    ExposureMean(#[from] filtergraph_algorithms::ExposureMeanError),
     #[error("missing CUDA library: {0}")]
     MissingLibrary(&'static str),
     #[error("incompatible CUDA driver or CUDA 13 library")]

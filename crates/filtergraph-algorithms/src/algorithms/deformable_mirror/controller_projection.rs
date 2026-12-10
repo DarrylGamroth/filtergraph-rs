@@ -226,6 +226,11 @@ where
     pub fn controller_to_vdm(&self) -> &[T] {
         &self.controller_to_vdm
     }
+
+    /// Whether the prepared projection copies each controller coordinate directly.
+    pub fn is_identity(&self) -> bool {
+        self.kind.is_identity()
+    }
 }
 
 impl<T> VdmToControllerProjection<T>
@@ -259,6 +264,11 @@ where
     /// Return the row-major controller-by-VDM feedback projection.
     pub fn vdm_to_controller(&self) -> &[T] {
         &self.vdm_to_controller
+    }
+
+    /// Whether the prepared projection copies each common VDM coordinate directly.
+    pub fn is_identity(&self) -> bool {
+        self.kind.is_identity()
     }
 }
 

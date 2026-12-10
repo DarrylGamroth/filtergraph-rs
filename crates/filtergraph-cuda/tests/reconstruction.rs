@@ -1,37 +1,15 @@
 #![cfg(feature = "cuda")]
 
 use filtergraph_algorithms::{
-    ChoppedImageKind, DenseVectorReconstructorF32, DenseVectorReconstructorF32Configuration,
-    GemvError, PreparedGemvError, SampleMetadata, SampleTriggerState, SccReconstructorF32,
-    SccReconstructorF32Configuration,
+    AlgorithmInput, ChoppedImageKind, DenseVectorReconstructorF32,
+    DenseVectorReconstructorF32Configuration, GemvError, PreparedGemvError, SampleMetadata,
+    SampleTriggerState, SccReconstructorF32, SccReconstructorF32Configuration,
+    ShackHartmannReconstructorF32, ShackHartmannReconstructorF32Configuration,
 };
 use filtergraph_cuda::{CudaDenseVectorReconstructor, Error};
 
 const ROWS: usize = 2;
 const COLUMNS: usize = 519;
-
-#[test]
-fn mixed_storage_plans_are_rejected_before_device_selection() {
-    for coefficient_storage in ["fp16", "structured-fp32"] {
-        let prepared =
-            DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
-                input_count: 3,
-                output_count: 2,
-                initial_reconstructor: Some(vec![1., 2., 3., 4., 5., 6.]),
-                input_schema: "test/reconstruction-input-f32/1".into(),
-                output_schema: "test/reconstruction-output-f32/1".into(),
-                reconstructor_schema: "test/reconstructor-f32/1".into(),
-                coefficient_storage: coefficient_storage.into(),
-            })
-            .unwrap();
-        assert!(matches!(
-            CudaDenseVectorReconstructor::new(usize::MAX, prepared.plan()),
-            Err(Error::ReconstructorPreparation(
-                PreparedGemvError::InvalidCoefficientStorage
-            ))
-        ));
-    }
-}
 
 #[test]
 #[ignore = "requires a CUDA device and cuBLAS 13"]
@@ -142,5 +120,217 @@ fn scc_uses_selected_residual_columns_and_supports_nonsquare_output() {
     gpu.download_output(&mut error).unwrap();
     for (i, value) in error.into_iter().enumerate() {
         assert_eq!(value, i as f32);
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device and cuBLAS 13"]
+fn structured_storage_rebinds_keep_addresses_and_the_last_publication() {
+    const N: usize = 259;
+    let mut diagonal = vec![0.; N * N];
+    for i in 0..N {
+        diagonal[i * N + i] = 1.;
+    }
+    let mut plan = DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
+        input_count: N,
+        output_count: N,
+        initial_reconstructor: Some(diagonal.clone()),
+        input_schema: "test/reconstruction-input-f32/1".into(),
+        output_schema: "test/reconstruction-output-f32/1".into(),
+        reconstructor_schema: "test/reconstructor-f32/1".into(),
+        coefficient_storage: "structured-fp32".into(),
+    })
+    .unwrap();
+    let mut gpu = CudaDenseVectorReconstructor::new(0, plan.plan()).unwrap();
+    let input: Vec<_> = (0..N)
+        .map(|i| match i {
+            0 => -0.,
+            1 => f32::from_bits(1),
+            _ => ((i % 15) as f32 - 7.) / 4.,
+        })
+        .collect();
+    let input_address = gpu.input_device_address();
+    let metadata = SampleMetadata::new(70, 0);
+    gpu.upload_input(&input).unwrap();
+    gpu.process_with_metadata(Some(metadata)).unwrap();
+    let first = gpu.output_device_address().unwrap();
+
+    let mut dense = diagonal.clone();
+    dense[1] = 0.5;
+    gpu.replace_reconstructor(&dense).unwrap();
+    assert_eq!(gpu.input_device_address(), input_address);
+    assert_eq!(gpu.output_device_address().unwrap(), first);
+    let bad = [f32::NAN; N];
+    gpu.upload_input(&bad).unwrap();
+    assert!(matches!(
+        gpu.process(),
+        Err(Error::Reconstruction(GemvError::NonFiniteInput))
+    ));
+    assert_eq!(gpu.published_metadata(), Some(metadata));
+    assert_eq!(gpu.output_device_address().unwrap(), first);
+
+    let mut select = vec![0.; N * N];
+    for i in 0..N {
+        select[i * N + (i * 13 % (N - 1))] = 1.;
+    }
+    diagonal[0] = -0.;
+    diagonal[N + 1] = 2.;
+    diagonal[N * N - 1] = -2.;
+    let mut actual = vec![0.; N];
+    let mut expected = actual.clone();
+    gpu.download_output(&mut actual).unwrap();
+    assert!(
+        actual
+            .iter()
+            .zip(&input)
+            .all(|(a, b)| a.to_bits() == b.to_bits())
+    );
+    gpu.upload_input(&input).unwrap();
+    for (matrix, exact_bits) in [(&select, true), (&dense, false), (&diagonal, true)] {
+        let published = gpu.output_device_address().unwrap();
+        plan.replace_parameter(2, AlgorithmInput::from(matrix.as_slice()))
+            .unwrap()
+            .unwrap();
+        gpu.replace_reconstructor(matrix).unwrap();
+        assert_eq!(gpu.input_device_address(), input_address);
+        assert_eq!(gpu.output_device_address().unwrap(), published);
+        DenseVectorReconstructorF32::process(&mut plan, &input, &mut expected).unwrap();
+        gpu.process().unwrap();
+        assert_ne!(gpu.output_device_address().unwrap(), published);
+        gpu.download_output(&mut actual).unwrap();
+        assert_eq!(actual, expected);
+        if exact_bits {
+            assert!(
+                actual
+                    .iter()
+                    .zip(&expected)
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+            );
+        }
+    }
+    assert!(gpu.published_metadata().is_none());
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn compact_rectangular_selection_checks_unreferenced_input() {
+    const WIDTH: usize = 519;
+    let mut matrix = vec![0.; 2 * WIDTH];
+    matrix[3] = 1.;
+    matrix[WIDTH + 3] = 1.;
+    let prepared = DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
+        input_count: WIDTH,
+        output_count: 2,
+        initial_reconstructor: Some(matrix),
+        input_schema: "test/reconstruction-input-f32/1".into(),
+        output_schema: "test/reconstruction-output-f32/1".into(),
+        reconstructor_schema: "test/reconstructor-f32/1".into(),
+        coefficient_storage: "structured-fp32".into(),
+    })
+    .unwrap();
+    let mut gpu = CudaDenseVectorReconstructor::new(0, prepared.plan()).unwrap();
+    let mut input = [0.; WIDTH];
+    input[3] = -f32::from_bits(1);
+    gpu.upload_input(&input).unwrap();
+    gpu.process().unwrap();
+    let published = gpu.output_device_address().unwrap();
+    input[WIDTH - 1] = f32::INFINITY;
+    gpu.upload_input(&input).unwrap();
+    assert!(matches!(
+        gpu.process(),
+        Err(Error::Reconstruction(GemvError::NonFiniteInput))
+    ));
+    assert_eq!(gpu.output_device_address().unwrap(), published);
+    let mut output = [0.; 2];
+    gpu.download_output(&mut output).unwrap();
+    assert_eq!(output.map(f32::to_bits), [input[3].to_bits(); 2]);
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn dense_scc_and_shack_hartmann_use_prepared_fp32_and_row_scaled_binary16() {
+    for storage in ["fp32", "fp16"] {
+        let storage = storage.to_owned();
+        let calibration = vec![
+            1.0 + 3. / 2048.,
+            0.,
+            0.,
+            0.,
+            0.,
+            -1e30,
+            1e30,
+            0.,
+            0.,
+            0.,
+            1e-30,
+            -2e-30,
+        ];
+        let mut dense =
+            DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
+                input_count: 4,
+                output_count: 3,
+                initial_reconstructor: Some(calibration.clone()),
+                input_schema: "test/reconstruction-input-f32/1".into(),
+                output_schema: "test/reconstruction-output-f32/1".into(),
+                reconstructor_schema: "test/reconstructor-f32/1".into(),
+                coefficient_storage: storage.clone(),
+            })
+            .unwrap();
+        let mut scc = SccReconstructorF32::prepare(SccReconstructorF32Configuration {
+            controller_coordinate_count: 3,
+            selected_pixel_count: 4,
+            initial_reconstructor: Some(calibration.clone()),
+            coefficient_storage: storage.clone(),
+        })
+        .unwrap();
+        let mut sh =
+            ShackHartmannReconstructorF32::prepare(ShackHartmannReconstructorF32Configuration {
+                reconstructed_count: 3,
+                subaperture_count: 2,
+                initial_reconstructor: Some(calibration.clone()),
+                reconstructed_schema: filtergraph_algorithms::schemas::CONTROLLER_RESIDUAL_ERROR_V1
+                    .into(),
+                coefficient_storage: storage,
+            })
+            .unwrap();
+        let mut devices = [dense.plan(), scc.plan(), sh.plan()]
+            .map(|plan| CudaDenseVectorReconstructor::new(0, plan).unwrap());
+        let input = [1., -1., 1., 0.5];
+        for (cycle, replacement) in [
+            calibration.clone(),
+            calibration.iter().map(|x| *x * 2.).collect(),
+        ]
+        .iter()
+        .enumerate()
+        {
+            dense
+                .replace_parameter(2, AlgorithmInput::from(replacement.as_slice()))
+                .unwrap()
+                .unwrap();
+            scc.replace_parameter(2, AlgorithmInput::from(replacement.as_slice()))
+                .unwrap()
+                .unwrap();
+            sh.replace_parameter(2, AlgorithmInput::from(replacement.as_slice()))
+                .unwrap()
+                .unwrap();
+            let mut expected = [[0.; 3]; 3];
+            DenseVectorReconstructorF32::process(&mut dense, &input, &mut expected[0]).unwrap();
+            SccReconstructorF32::process(&mut scc, &input, &mut expected[1]).unwrap();
+            ShackHartmannReconstructorF32::process(&mut sh, &input, &mut expected[2]).unwrap();
+            for (gpu, expected) in devices.iter_mut().zip(expected) {
+                let address = gpu.input_device_address();
+                gpu.replace_reconstructor(replacement).unwrap();
+                assert_eq!(gpu.input_device_address(), address);
+                gpu.upload_input(&input).unwrap();
+                gpu.process().unwrap();
+                let mut actual = [f32::NAN; 3];
+                gpu.download_output(&mut actual).unwrap();
+                assert_eq!(
+                    actual.map(f32::to_bits),
+                    expected.map(f32::to_bits),
+                    "cycle {cycle}"
+                );
+            }
+        }
     }
 }

@@ -7,11 +7,19 @@ use filtergraph_algorithms::{
     LeakyIntegratorWorkspaceError, ProcessError, PropertyAssignment,
 };
 
-use super::{Arguments, Bindings, Companion, PublishedParameter, ResidentVector, slice};
+use super::{
+    Arguments, Bindings, Companion, PublishedParameter, ResidentVector,
+    pyramid_reconstruction::column_major, slice,
+};
 use crate::{
     Error,
-    driver::{DeviceBuffer, parameter_buffer, write_parameter},
+    driver::{DeviceBuffer, kernel_slice, parameter_buffer, write_parameter},
+    graph::byte_extent,
 };
+use cuda_core::bytemuck::cast_slice;
+
+// Paired with the device validity prepass and accepted only by the gated graph.
+const HOLD_CORRECTION: u32 = u32::MAX - 1;
 
 struct DelayBuffers {
     input: DeviceBuffer<f32>,
@@ -29,6 +37,7 @@ impl Bindings for DelayBuffers {
     fn companion_arguments(
         &self,
         _slot: usize,
+        _previous: Option<&DeviceBuffer<f32>>,
         _output: &DeviceBuffer<f32>,
         status: &DeviceBuffer<u32>,
     ) -> Arguments {
@@ -81,7 +90,7 @@ impl CudaFrameDelay {
         let delay_frames = configuration.delay_frames;
         let initial_value = configuration.initial_value;
         let companion =
-            (delay_frames != 0).then_some(Companion::Before("frame_delay_validate_f32"));
+            (delay_frames != 0).then_some(Companion::Before("validate_temporal_input_f32"));
         let replay = ResidentVector::prepare_with_companion(
             device,
             extent,
@@ -162,9 +171,17 @@ impl CudaFrameDelay {
     }
 }
 
+struct HiddenModes {
+    shape_to_hidden: DeviceBuffer<f32>,
+    hidden_to_shape: DeviceBuffer<f32>,
+    modes: DeviceBuffer<f32>,
+}
+
 struct ClosedLoop {
     feedback: DeviceBuffer<f32>,
     state: [DeviceBuffer<f32>; 2],
+    validity: Option<DeviceBuffer<u8>>,
+    hidden: Option<HiddenModes>,
 }
 
 struct IntegratorBuffers {
@@ -175,6 +192,60 @@ struct IntegratorBuffers {
 }
 
 impl Bindings for IntegratorBuffers {
+    fn staging_bytes(&self) -> usize {
+        self.validity().map_or(0, DeviceBuffer::len)
+    }
+
+    fn successful_status(&self, status: u32) -> bool {
+        status == u32::MAX || status == HOLD_CORRECTION && self.validity().is_some()
+    }
+
+    fn companion_blocks(&self) -> u32 {
+        let closed_loop = self.closed_loop.as_ref().expect("prepared feedback");
+        let lanes = if let Some(hidden) = &closed_loop.hidden {
+            hidden.modes.len()
+        } else {
+            closed_loop
+                .validity
+                .as_ref()
+                .expect("prepared validity")
+                .len()
+        };
+        (lanes as u32).div_ceil(super::THREADS)
+    }
+
+    fn companion_arguments(
+        &self,
+        _slot: usize,
+        previous: Option<&DeviceBuffer<f32>>,
+        _output: &DeviceBuffer<f32>,
+        status: &DeviceBuffer<u32>,
+    ) -> Arguments {
+        let closed_loop = self.closed_loop.as_ref().expect("prepared feedback");
+        if let Some(hidden) = &closed_loop.hidden {
+            let previous = previous.expect("prepared integrator history");
+            return Arguments {
+                slices: vec![
+                    slice(previous),
+                    slice(&closed_loop.feedback),
+                    slice(&hidden.shape_to_hidden),
+                    slice(&self.properties),
+                    slice(&hidden.modes),
+                ],
+                scalars: vec![u32::from(
+                    previous.cu_deviceptr() != self.initial.cu_deviceptr(),
+                )],
+            };
+        }
+        Arguments {
+            slices: vec![
+                slice(closed_loop.validity.as_ref().expect("prepared validity")),
+                slice(status),
+            ],
+            scalars: vec![],
+        }
+    }
+
     fn arguments(
         &self,
         slot: usize,
@@ -190,18 +261,30 @@ impl Bindings for IntegratorBuffers {
             } else {
                 &self.initial
             };
+            let empty = kernel_slice::<f32>(0, 0);
+            let (modes, hidden_to_shape) = closed_loop
+                .hidden
+                .as_ref()
+                .map_or((empty, empty), |hidden| {
+                    (slice(&hidden.modes), slice(&hidden.hidden_to_shape))
+                });
             return Arguments {
                 slices: vec![
                     slice(&self.input),
                     slice(&closed_loop.feedback),
                     slice(previous),
                     slice(previous_state),
+                    modes,
+                    hidden_to_shape,
                     slice(&self.properties),
                     slice(output),
                     slice(&closed_loop.state[slot]),
                     slice(status),
                 ],
-                scalars: vec![u32::from(has_output)],
+                scalars: vec![
+                    u32::from(has_output),
+                    u32::from(closed_loop.validity.is_some()),
+                ],
             };
         }
         Arguments {
@@ -218,6 +301,12 @@ impl Bindings for IntegratorBuffers {
 
     fn initial_current(&self) -> Option<&DeviceBuffer<f32>> {
         Some(&self.initial)
+    }
+}
+
+impl IntegratorBuffers {
+    fn validity(&self) -> Option<&DeviceBuffer<u8>> {
+        self.closed_loop.as_ref()?.validity.as_ref()
     }
 }
 
@@ -243,37 +332,71 @@ impl<P> CudaIntegrator<P> {
         initial_state: f32,
         plan: P,
         properties: &[f32],
-        closed_loop: bool,
+        closed_loop: Option<(&ClosedLoopCorrectionPlan<f32>, usize)>,
     ) -> Result<Self, Error> {
-        let kernel = if closed_loop {
+        let kernel = if closed_loop.is_some() {
             "closed_loop_integrator_f32"
         } else {
             "leaky_integrator_f32"
         };
-        let replay = ResidentVector::prepare(device, extent, extent, kernel, |stream, _| {
-            let initial = if initial_state.to_bits() == 0 {
-                DeviceBuffer::zeroed(stream, extent)?
+        let companion = closed_loop.and_then(|(plan, validity_len)| {
+            if plan.hidden_mode_count() != 0 {
+                Some(Companion::Before("closed_loop_hidden_modes_f32"))
             } else {
-                parameter_buffer(stream, &vec![initial_state; extent])?
-            };
-            let closed_loop = if closed_loop {
-                Some(ClosedLoop {
-                    feedback: DeviceBuffer::zeroed(stream, extent)?,
-                    state: [
-                        DeviceBuffer::zeroed(stream, extent)?,
-                        DeviceBuffer::zeroed(stream, extent)?,
-                    ],
+                (validity_len != 0).then_some(Companion::Before("closed_loop_measurement_validity"))
+            }
+        });
+        let replay = ResidentVector::prepare_with_companion(
+            device,
+            extent,
+            extent,
+            kernel,
+            companion,
+            |stream, _| {
+                let initial = if initial_state.to_bits() == 0 {
+                    DeviceBuffer::zeroed(stream, extent)?
+                } else {
+                    parameter_buffer(stream, &vec![initial_state; extent])?
+                };
+                let closed_loop = if let Some((plan, validity_len)) = closed_loop {
+                    let modes = plan.hidden_mode_count();
+                    let hidden = if modes == 0 {
+                        None
+                    } else {
+                        Some(HiddenModes {
+                            shape_to_hidden: parameter_buffer(
+                                stream,
+                                &column_major(plan.shape_to_hidden(), modes, extent),
+                            )?,
+                            hidden_to_shape: parameter_buffer(
+                                stream,
+                                &column_major(plan.hidden_to_shape(), extent, modes),
+                            )?,
+                            modes: DeviceBuffer::zeroed(stream, modes)?,
+                        })
+                    };
+                    Some(ClosedLoop {
+                        feedback: DeviceBuffer::zeroed(stream, extent)?,
+                        state: [
+                            DeviceBuffer::zeroed(stream, extent)?,
+                            DeviceBuffer::zeroed(stream, extent)?,
+                        ],
+                        validity: (validity_len != 0)
+                            .then(|| DeviceBuffer::zeroed(stream, validity_len))
+                            .transpose()?,
+                        hidden,
+                    })
+                } else {
+                    None
+                };
+                Ok(IntegratorBuffers {
+                    input: DeviceBuffer::zeroed(stream, extent)?,
+                    properties: parameter_buffer(stream, properties)?,
+                    initial,
+                    closed_loop,
                 })
-            } else {
-                None
-            };
-            Ok(IntegratorBuffers {
-                input: DeviceBuffer::zeroed(stream, extent)?,
-                properties: parameter_buffer(stream, properties)?,
-                initial,
-                closed_loop,
-            })
-        })?;
+            },
+        )?;
         Ok(Self {
             replay,
             plan: PublishedParameter::new(plan),
@@ -335,7 +458,7 @@ impl CudaLeakyIntegrator {
             initial_state,
             *plan,
             &leaky_properties(plan),
-            false,
+            None,
         )
     }
 
@@ -394,18 +517,37 @@ impl CudaLeakyIntegrator {
     }
 }
 
-fn closed_loop_properties(plan: &ClosedLoopCorrectionPlan<f32>) -> [f32; 4] {
+fn closed_loop_properties(plan: &ClosedLoopCorrectionPlan<f32>) -> [f32; 5] {
     [
         plan.gain(),
         plan.pole(),
         plan.anti_windup_gain(),
         f32::from(u8::from(plan.closed())),
+        plan.hidden_mode_gain(),
     ]
 }
 
 impl CudaClosedLoopIntegrator {
     /// Prepare feedback-aware integration without hidden-mode projections.
     pub fn new(device: usize, plan: &ClosedLoopCorrectionPlan<f32>) -> Result<Self, Error> {
+        Self::prepare_closed_loop(device, plan, 0)
+    }
+
+    /// Prepare closed-loop integration that holds whenever a measurement is invalid.
+    pub fn with_measurement_validity(
+        device: usize,
+        plan: &ClosedLoopCorrectionPlan<f32>,
+        validity_len: usize,
+    ) -> Result<Self, Error> {
+        byte_extent::<u8>(validity_len)?;
+        Self::prepare_closed_loop(device, plan, validity_len)
+    }
+
+    fn prepare_closed_loop(
+        device: usize,
+        plan: &ClosedLoopCorrectionPlan<f32>,
+        validity_len: usize,
+    ) -> Result<Self, Error> {
         if plan.hidden_mode_count() != 0 {
             return Err(Error::Invalid(
                 "closed-loop integrator requires a plan without hidden modes",
@@ -417,8 +559,64 @@ impl CudaClosedLoopIntegrator {
             0.0,
             plan.clone(),
             &closed_loop_properties(plan),
-            true,
+            Some((plan, validity_len)),
         )
+    }
+
+    /// Prepare closed-loop correction with the plan's shape and hidden-mode projections.
+    pub fn with_hidden_modes(
+        device: usize,
+        plan: &ClosedLoopCorrectionPlan<f32>,
+    ) -> Result<Self, Error> {
+        if plan.hidden_mode_count() != 0 {
+            byte_extent::<f32>(plan.shape_to_hidden().len())?;
+        }
+        Self::prepare(
+            device,
+            plan.state_length(),
+            0.0,
+            plan.clone(),
+            &closed_loop_properties(plan),
+            Some((plan, 0)),
+        )
+    }
+
+    /// Adopt the declared row-major shape-to-hidden parameter, preserving controller state.
+    pub fn replace_shape_to_hidden(&mut self, values: &[f32]) -> Result<(), Error> {
+        self.replay.ensure_healthy()?;
+        let next = self.plan().with_shape_to_hidden(values.into())?;
+        let (rows, columns) = (next.hidden_mode_count(), next.state_length());
+        self.replace_projection(next, values, rows, columns, |hidden| {
+            &hidden.shape_to_hidden
+        })
+    }
+
+    /// Adopt the declared row-major hidden-to-shape parameter, preserving controller state.
+    pub fn replace_hidden_to_shape(&mut self, values: &[f32]) -> Result<(), Error> {
+        self.replay.ensure_healthy()?;
+        let next = self.plan().with_hidden_to_shape(values.into())?;
+        let (rows, columns) = (next.state_length(), next.hidden_mode_count());
+        self.replace_projection(next, values, rows, columns, |hidden| {
+            &hidden.hidden_to_shape
+        })
+    }
+
+    fn replace_projection(
+        &mut self,
+        next: ClosedLoopCorrectionPlan<f32>,
+        values: &[f32],
+        rows: usize,
+        columns: usize,
+        projection: impl FnOnce(&HiddenModes) -> &DeviceBuffer<f32>,
+    ) -> Result<(), Error> {
+        if let Some(hidden) = &self.closed_loop().hidden {
+            let transfer =
+                write_parameter(projection(hidden), &column_major(values, rows, columns));
+            self.replay.faulted = matches!(transfer, Err(Error::Driver(_)));
+            transfer?;
+        }
+        self.plan.adopt(next);
+        Ok(())
     }
 
     fn closed_loop(&self) -> &ClosedLoop {
@@ -440,6 +638,23 @@ impl CudaClosedLoopIntegrator {
     /// Finish external writes before replay, upload, or destruction.
     pub fn constraint_feedback_device_address(&self) -> u64 {
         self.closed_loop().feedback.cu_deviceptr()
+    }
+
+    /// Writable measurement-validity port, one canonical Boolean byte per measurement.
+    /// Finish external writes before replay, upload, or destruction.
+    pub fn measurement_validity_device_address(&self) -> Result<u64, Error> {
+        self.replay.ensure_healthy()?;
+        Ok(self.measurement_validity()?.cu_deviceptr())
+    }
+
+    fn measurement_validity(&self) -> Result<&DeviceBuffer<u8>, Error> {
+        self.replay
+            .prepared
+            .buffers
+            .validity()
+            .ok_or(Error::Invalid(
+                "closed-loop integrator has no measurement validity input",
+            ))
     }
 
     /// Upload the current residual error.
@@ -465,6 +680,22 @@ impl CudaClosedLoopIntegrator {
         )
     }
 
+    /// Upload one complete validity vector for the current residual error.
+    pub fn upload_measurement_validity(&mut self, input: &[bool]) -> Result<(), Error> {
+        self.replay.ensure_healthy()?;
+        let expected = self.measurement_validity()?.len();
+        let extent_error = ProcessError::InputExtent {
+            expected,
+            actual: input.len(),
+        }
+        .into();
+        self.replay.upload_operand(
+            |b| b.validity().expect("validity input was checked"),
+            cast_slice(input),
+            extent_error,
+        )
+    }
+
     /// Adopt a validated runtime property transaction for subsequent frames.
     pub fn replace_properties(
         &mut self,
@@ -476,7 +707,8 @@ impl CudaClosedLoopIntegrator {
         self.adopt(next, &properties)
     }
 
-    /// Publish correction and controller state together. Startup ignores feedback.
+    /// Publish correction and controller state together.
+    /// Startup ignores feedback. A held frame publishes the previous values and consumes no feedback.
     pub fn process(&mut self) -> Result<AlgorithmProcessResult, Error> {
         self.replay(|rank| match rank {
             1 => Some(ClosedLoopCorrectionError::NonFiniteInput.into()),

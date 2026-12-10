@@ -262,19 +262,22 @@ impl CudaSccCorrection {
         } else {
             ExposureRoute::Hold
         };
-        self.replay
-            .process_mode(route as usize, |rank| match rank {
+        let result = self.replay.process_mode(
+            route as usize,
+            AlgorithmProcessResult::complete_with_metadata(metadata),
+            |rank| match rank {
                 1 => Some(E::NonFiniteInput.into()),
                 2 => Some(E::NonFiniteCorrection.into()),
                 3.. if rank % 2 == 0 => Some(E::CommandOutOfBounds.into()),
                 3.. => Some(E::NonFiniteCorrection.into()),
                 _ => None,
-            })?;
+            },
+        )?;
         self.identity = Some(identity);
         self.retained_kind = pure.then_some(kind);
         self.metadata = Some(metadata);
         self.plan.publish();
-        Ok(AlgorithmProcessResult::complete_with_metadata(metadata))
+        Ok(result)
     }
 
     /// Adopt a validated gain and pole transaction without resetting the integrator.

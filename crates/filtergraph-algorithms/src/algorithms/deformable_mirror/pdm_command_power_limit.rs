@@ -1,9 +1,10 @@
 //! Shape-preserving physical-DM actuator-value power projection.
 
-use core::fmt;
+use core::{any::TypeId, fmt};
 
 use num_traits::Float;
 
+use super::rounded_limits::{power_gain, power_product};
 use crate::{AlgorithmPlan, NoWorkspace};
 
 /// Invalid prepared PDM command-power configuration.
@@ -130,6 +131,21 @@ where
         }
         if input.iter().any(|value| !value.is_finite()) {
             return Err(PdmCommandPowerLimitError::NonFiniteInput);
+        }
+        if TypeId::of::<T>() == TypeId::of::<f32>() {
+            let gain = power_gain(
+                input.len(),
+                |i| input[i].to_f32().expect("Float32 input"),
+                self.max_command_power
+                    .to_f32()
+                    .expect("Float32 power bound"),
+                <f64 as Float>::sqrt,
+            );
+            for (destination, source) in output.iter_mut().zip(input) {
+                let rounded = power_product(source.to_f32().expect("Float32 input"), gain);
+                *destination = T::from(rounded).expect("Float32 output");
+            }
+            return Ok(());
         }
         let (scale, sum_squares) = scaled_l2_components(input);
         let gain = if scale == T::zero() {

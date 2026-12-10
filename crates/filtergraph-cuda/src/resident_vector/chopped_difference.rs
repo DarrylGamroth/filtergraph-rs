@@ -220,18 +220,22 @@ impl CudaChoppedImageDifference {
         } else {
             Pair::Priming
         };
-        self.replay.process_mode(pair as usize, |_| None)?;
-        self.retained_kind = (!clear_history).then_some(kind);
-        self.previous = sample
-            .acquisition_identity()
-            .zip(sample.exposure_duration_nanoseconds());
         let metadata = if self.detector {
             ChoppedDetectorDifferencePlan::output_metadata(sample)
         } else {
             sample
         };
+        let result = self.replay.process_mode(
+            pair as usize,
+            AlgorithmProcessResult::complete_with_metadata(metadata),
+            |_| None,
+        )?;
+        self.retained_kind = (!clear_history).then_some(kind);
+        self.previous = sample
+            .acquisition_identity()
+            .zip(sample.exposure_duration_nanoseconds());
         self.metadata = Some(metadata);
-        Ok(AlgorithmProcessResult::complete_with_metadata(metadata))
+        Ok(result)
     }
 
     /// Metadata of the most recent complete publication, including priming outputs.

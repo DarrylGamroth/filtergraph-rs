@@ -179,7 +179,12 @@ fn declaration_keeps_topology_in_configuration_and_limits_on_one_parameter() {
     let requested = [2.0_f32, -2.0, 1.0];
     let mut limited = [0.0_f32; 3];
     InterActuatorStrokeLimitF32::process(&mut declared, &requested, &mut limited).unwrap();
-    assert_eq!(limited, [1.0 / 6.0, -1.0 / 6.0, 1.0 / 12.0]);
+    // The rounded endpoints must satisfy the binding 0.25 edge.
+    assert!((f64::from(limited[1]) - f64::from(limited[2])).abs() <= 0.25);
+    assert_eq!(
+        limited.map(f32::to_bits),
+        [0x3e2a_aaaa, 0xbe2a_aaaa, 0x3daa_aaaa]
+    );
 
     let relaxed = [4.0_f32, 4.0];
     assert_eq!(

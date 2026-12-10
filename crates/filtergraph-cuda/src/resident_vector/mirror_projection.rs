@@ -1,0 +1,726 @@
+//! Resident command and constraint-feedback projections between controller, VDM and PDM coordinates.
+use std::{ops::Range, sync::Arc};
+
+use filtergraph_algorithms::{
+    AlgorithmProcessResult, ControllerProjectionError, ControllerToVdmError, ControllerToVdmPlan,
+    ControllerToVdmProjection, PdmFeedbackToVdmError, PdmFeedbackToVdmPlan, PdmProjectionArtifacts,
+    PdmProjectionError, PdmToVdmProjection, VdmExtrapolationArtifacts,
+    VdmFeedbackToControllerError, VdmFeedbackToControllerPlan, VdmToControllerProjection,
+    VdmToPdmError, VdmToPdmPlan, VdmToPdmProjection, VdmTruncationArtifacts,
+};
+
+use super::{Arguments, Bindings, Companion, PublishedParameter, ResidentVector, slice};
+use crate::{
+    Error,
+    driver::{DeviceBuffer, Stream, kernel_slice, parameter_buffer},
+    graph::{byte_extent, operations::THREADS},
+};
+
+const KERNEL: &str = "mirror_projection_f32";
+const CONTIGUOUS: u32 = u32::MAX;
+
+// Each row retains its independent matrix products in calibration order.
+// A product's five fields are input start, column count, coefficient start,
+// coefficient stride and optional input-index start. A zero stride copies a
+// single input coordinate, retaining signed zero.
+struct ProjectionRows {
+    parts: Vec<Vec<[u32; 5]>>,
+    values: Vec<f32>,
+    indices: Vec<u32>,
+    accumulate: bool,
+}
+
+impl ProjectionRows {
+    fn new(rows: usize, accumulate: bool) -> Self {
+        Self {
+            parts: vec![Vec::new(); rows],
+            values: Vec::new(),
+            indices: Vec::new(),
+            accumulate,
+        }
+    }
+
+    fn copy(&mut self, rows: impl Iterator<Item = usize>, input: impl Iterator<Item = usize>) {
+        for (row, source) in rows.zip(input) {
+            self.parts[row].push([source as u32, 0, 0, 0, CONTIGUOUS]);
+        }
+    }
+
+    fn matrix(
+        &mut self,
+        rows: impl ExactSizeIterator<Item = usize>,
+        columns: Range<usize>,
+        map: Option<&[usize]>,
+        coefficients: &[f32],
+    ) -> Result<(), Error> {
+        let stride = rows.len();
+        let count = columns.len();
+        if stride == 0 || count == 0 {
+            return Ok(());
+        }
+        let start = self.values.len();
+        byte_extent::<f32>(start.checked_add(coefficients.len()).ok_or(Error::Invalid(
+            "mirror projection coefficient extent overflow",
+        ))?)?;
+        let indexed = if let Some(map) = map {
+            let first = self.indices.len();
+            byte_extent::<u32>(
+                first
+                    .checked_add(map.len())
+                    .ok_or(Error::Invalid("mirror projection index extent overflow"))?,
+            )?;
+            self.indices.extend(map.iter().map(|&i| i as u32));
+            first as u32
+        } else {
+            CONTIGUOUS
+        };
+        self.values.resize(start + coefficients.len(), 0.0);
+        for (i, row) in rows.enumerate() {
+            let base = start + i;
+            self.parts[row].push([
+                columns.start as u32,
+                count as u32,
+                base as u32,
+                stride as u32,
+                indexed,
+            ]);
+            // Adjacent GPU lanes read consecutive coefficients of this product.
+            for (column, &coefficient) in
+                coefficients[i * count..(i + 1) * count].iter().enumerate()
+            {
+                self.values[base + column * stride] = coefficient;
+            }
+        }
+        Ok(())
+    }
+
+    fn upload(self, stream: &Arc<Stream>) -> Result<DeviceProjectionRows, Error> {
+        let mut rows = Vec::with_capacity(self.parts.len() + 1);
+        let mut parts = Vec::new();
+        rows.push(0);
+        for row in self.parts {
+            parts.extend(row);
+            rows.push(
+                u32::try_from(parts.len())
+                    .map_err(|_| Error::Invalid("mirror projection has too many parts"))?,
+            );
+        }
+        Ok(DeviceProjectionRows {
+            rows: parameter_buffer(stream, &rows)?,
+            parts: parameter_buffer(stream, &parts)?,
+            values: parameter_buffer(stream, &self.values)?,
+            indices: parameter_buffer(stream, &self.indices)?,
+            accumulate: self.accumulate,
+        })
+    }
+}
+
+struct DeviceProjectionRows {
+    rows: DeviceBuffer<u32>,
+    parts: DeviceBuffer<[u32; 5]>,
+    values: DeviceBuffer<f32>,
+    indices: DeviceBuffer<u32>,
+    accumulate: bool,
+}
+
+impl DeviceProjectionRows {
+    fn arguments(
+        &self,
+        input: &DeviceBuffer<f32>,
+        output: &DeviceBuffer<f32>,
+        status: &DeviceBuffer<u32>,
+        roles: Option<(&DeviceBuffer<u8>, &DeviceBuffer<u8>)>,
+        check_input: bool,
+    ) -> Arguments {
+        let (roles, correction_role) = roles
+            .map(|(roles, output)| (slice(roles), slice(output)))
+            .unwrap_or_else(|| (kernel_slice::<u8>(0, 0), kernel_slice::<u8>(0, 0)));
+        Arguments {
+            slices: vec![
+                slice(input),
+                slice(&self.rows),
+                slice(&self.parts),
+                slice(&self.values),
+                slice(&self.indices),
+                roles,
+                slice(output),
+                correction_role,
+                slice(status),
+            ],
+            scalars: vec![u32::from(check_input), u32::from(self.accumulate)],
+        }
+    }
+}
+
+struct Buffers {
+    input: Arc<DeviceBuffer<f32>>,
+    intermediate: Option<(DeviceProjectionRows, DeviceBuffer<f32>)>,
+    output: DeviceProjectionRows,
+    roles: Option<(DeviceBuffer<u8>, [DeviceBuffer<u8>; 2])>,
+}
+
+impl Bindings for Buffers {
+    fn arguments(
+        &self,
+        slot: usize,
+        _previous: Option<&DeviceBuffer<f32>>,
+        output: &DeviceBuffer<f32>,
+        status: &DeviceBuffer<u32>,
+    ) -> Arguments {
+        let roles = self
+            .roles
+            .as_ref()
+            .map(|(values, output)| (values, &output[slot]));
+        let input = self
+            .intermediate
+            .as_ref()
+            .map_or(self.input.as_ref(), |(_, input)| input);
+        self.output
+            .arguments(input, output, status, roles, self.intermediate.is_none())
+    }
+
+    fn companion_arguments(
+        &self,
+        _slot: usize,
+        _previous: Option<&DeviceBuffer<f32>>,
+        _output: &DeviceBuffer<f32>,
+        status: &DeviceBuffer<u32>,
+    ) -> Arguments {
+        let (projection, output) = self
+            .intermediate
+            .as_ref()
+            .expect("prepared two-stage projection");
+        projection.arguments(&self.input, output, status, None, true)
+    }
+
+    fn companion_blocks(&self) -> u32 {
+        let (_, intermediate) = self
+            .intermediate
+            .as_ref()
+            .expect("prepared two-stage projection");
+        (self.input.len().max(intermediate.len()) as u32).div_ceil(THREADS)
+    }
+}
+
+enum Plan {
+    ControllerToVdm(ControllerToVdmPlan<f32>),
+    VdmFeedbackToController(VdmFeedbackToControllerPlan<f32>),
+    VdmToPdm(VdmToPdmPlan<f32>),
+    PdmFeedbackToVdm(PdmFeedbackToVdmPlan<f32>),
+}
+
+impl Plan {
+    fn dimensions(&self) -> (usize, Option<usize>, usize) {
+        match self {
+            Self::ControllerToVdm(plan) => {
+                (plan.controller_command_extent(), None, plan.vdm_size())
+            }
+            Self::VdmFeedbackToController(plan) => {
+                (plan.vdm_size(), None, plan.controller_command_extent())
+            }
+            Self::VdmToPdm(plan) => (
+                plan.active_vdm_size(),
+                Some(plan.full_vdm_size()),
+                plan.physical_actuator_extent(),
+            ),
+            Self::PdmFeedbackToVdm(plan) => (
+                plan.physical_actuator_extent(),
+                Some(plan.full_vdm_size()),
+                plan.active_vdm_size(),
+            ),
+        }
+    }
+
+    fn error(&self, rank: u32) -> Error {
+        match self {
+            Self::ControllerToVdm(_) => match rank {
+                0 => ControllerToVdmError::InputExtent,
+                1 => ControllerToVdmError::NonFiniteInput,
+                2 => ControllerToVdmError::NonFiniteOutput,
+                _ => ControllerToVdmError::OutputExtent,
+            }
+            .into(),
+            Self::VdmFeedbackToController(_) => match rank {
+                0 => VdmFeedbackToControllerError::InputExtent,
+                1 => VdmFeedbackToControllerError::NonFiniteInput,
+                2 => VdmFeedbackToControllerError::NonFiniteOutput,
+                _ => VdmFeedbackToControllerError::OutputExtent,
+            }
+            .into(),
+            Self::VdmToPdm(_) => match rank {
+                0 => VdmToPdmError::InputExtent,
+                1 => VdmToPdmError::NonFiniteInput,
+                2 => VdmToPdmError::NonFiniteOutput,
+                _ => VdmToPdmError::OutputExtent,
+            }
+            .into(),
+            Self::PdmFeedbackToVdm(_) => match rank {
+                0 => PdmFeedbackToVdmError::InputExtent,
+                1 => PdmFeedbackToVdmError::NonFiniteInput,
+                2 => PdmFeedbackToVdmError::NonFiniteOutput,
+                _ => PdmFeedbackToVdmError::OutputExtent,
+            }
+            .into(),
+        }
+    }
+
+    fn roles(&self) -> Option<&[u8]> {
+        if let Self::VdmToPdm(plan) = self {
+            Some(plan.correction_roles())
+        } else {
+            None
+        }
+    }
+
+    fn projections(&self) -> Result<(Option<ProjectionRows>, ProjectionRows), Error> {
+        match self {
+            Self::ControllerToVdm(plan) => {
+                let rows = plan.vdm_size();
+                let mut output = ProjectionRows::new(rows, true);
+                let mut start = 0;
+                for projection in plan.controller_to_vdm_projections() {
+                    let end = start + projection.command_size();
+                    if projection.is_identity() {
+                        output.copy(0..rows, start..end);
+                    } else {
+                        output.matrix(0..rows, start..end, None, projection.controller_to_vdm())?;
+                    }
+                    start = end;
+                }
+                Ok((None, output))
+            }
+            Self::VdmFeedbackToController(plan) => {
+                let vdm = plan.vdm_size();
+                let mut output = ProjectionRows::new(plan.controller_command_extent(), false);
+                let mut start = 0;
+                for projection in plan.vdm_to_controller_projections() {
+                    let end = start + projection.command_size();
+                    if projection.is_identity() {
+                        output.copy(start..end, 0..vdm);
+                    } else {
+                        output.matrix(start..end, 0..vdm, None, projection.vdm_to_controller())?;
+                    }
+                    start = end;
+                }
+                Ok((None, output))
+            }
+            Self::VdmToPdm(plan) => {
+                let full = plan.full_vdm_size();
+                let active = plan.active_vdm_size();
+                let mut extrapolation = ProjectionRows::new(full, false);
+                match plan.extrapolation_artifacts() {
+                    VdmExtrapolationArtifacts::Identity => extrapolation.copy(0..full, 0..active),
+                    VdmExtrapolationArtifacts::RowMajor(matrix) => {
+                        extrapolation.matrix(0..full, 0..active, None, matrix)?;
+                    }
+                    VdmExtrapolationArtifacts::ControlledExtrapolation {
+                        controlled_rows,
+                        input_columns,
+                        extrapolated_rows,
+                        coefficients,
+                    } => {
+                        let rows = controlled_rows.iter().copied();
+                        if let Some(columns) = input_columns {
+                            extrapolation.copy(rows, columns.iter().copied());
+                        } else {
+                            extrapolation.copy(rows, 0..active);
+                        }
+                        extrapolation.matrix(
+                            extrapolated_rows.iter().copied(),
+                            0..controlled_rows.len(),
+                            input_columns,
+                            coefficients,
+                        )?;
+                    }
+                    VdmExtrapolationArtifacts::CompressedSparseRow {
+                        row_offsets,
+                        column_indices,
+                        coefficients,
+                    } => {
+                        for (row, bounds) in row_offsets.windows(2).enumerate() {
+                            let entries = bounds[0]..bounds[1];
+                            extrapolation.matrix(
+                                row..row + 1,
+                                0..entries.len(),
+                                Some(&column_indices[entries.clone()]),
+                                &coefficients[entries],
+                            )?;
+                        }
+                    }
+                }
+                let mut output = ProjectionRows::new(plan.physical_actuator_extent(), false);
+                let mut start = 0;
+                for projection in plan.vdm_to_pdm_projections() {
+                    let end = start + projection.pdm_size();
+                    match projection.artifacts() {
+                        PdmProjectionArtifacts::Identity => output.copy(start..end, 0..full),
+                        PdmProjectionArtifacts::RowMajor(matrix) => {
+                            output.matrix(start..end, 0..full, None, matrix)?;
+                        }
+                    }
+                    start = end;
+                }
+                Ok((Some(extrapolation), output))
+            }
+            Self::PdmFeedbackToVdm(plan) => {
+                let full = plan.full_vdm_size();
+                let active = plan.active_vdm_size();
+                let mut feedback = ProjectionRows::new(full, plan.pdm_count() > 1);
+                let mut start = 0;
+                for projection in plan.pdm_to_vdm_projections() {
+                    let end = start + projection.pdm_size();
+                    match projection.artifacts() {
+                        PdmProjectionArtifacts::Identity => feedback.copy(0..full, start..end),
+                        PdmProjectionArtifacts::RowMajor(matrix) => {
+                            feedback.matrix(0..full, start..end, None, matrix)?;
+                        }
+                    }
+                    start = end;
+                }
+                let mut output = ProjectionRows::new(active, false);
+                match plan.truncation_artifacts() {
+                    VdmTruncationArtifacts::Identity => output.copy(0..active, 0..full),
+                    VdmTruncationArtifacts::RowSelection(columns) => {
+                        output.copy(0..active, columns.iter().copied());
+                    }
+                    VdmTruncationArtifacts::RowMajor(matrix) => {
+                        output.matrix(0..active, 0..full, None, matrix)?;
+                    }
+                }
+                Ok((Some(feedback), output))
+            }
+        }
+    }
+
+    fn with_projection(&self, values: &[f32]) -> Result<Self, Error> {
+        let (input, intermediate, output) = self.dimensions();
+        let extent = match self {
+            Self::VdmToPdm(_) => intermediate.unwrap().checked_mul(output),
+            Self::PdmFeedbackToVdm(_) => input.checked_mul(intermediate.unwrap()),
+            _ => input.checked_mul(output),
+        };
+        if extent != Some(values.len()) {
+            return Err(match self {
+                Self::ControllerToVdm(_) | Self::VdmFeedbackToController(_) => {
+                    ControllerProjectionError::ProjectionExtent.into()
+                }
+                _ => PdmProjectionError::ProjectionExtent.into(),
+            });
+        }
+        match self {
+            Self::ControllerToVdm(plan) => {
+                let mut start = 0;
+                let projections: Vec<_> = plan
+                    .controller_to_vdm_projections()
+                    .iter()
+                    .map(|projection| {
+                        let columns = projection.command_size();
+                        let matrix = matrix_columns(values, input, start..start + columns);
+                        start += columns;
+                        ControllerToVdmProjection::new(columns, matrix)
+                    })
+                    .collect::<Result<_, _>>()?;
+                Ok(Self::ControllerToVdm(
+                    ControllerToVdmPlan::from_controller_to_vdm_projections(
+                        output,
+                        projections.into(),
+                    )?,
+                ))
+            }
+            Self::VdmFeedbackToController(plan) => {
+                let mut start = 0;
+                let projections: Vec<_> = plan
+                    .vdm_to_controller_projections()
+                    .iter()
+                    .map(|projection| {
+                        let rows = projection.command_size();
+                        let end = start + rows * input;
+                        let projection =
+                            VdmToControllerProjection::new(rows, values[start..end].into());
+                        start = end;
+                        projection
+                    })
+                    .collect::<Result<_, _>>()?;
+                Ok(Self::VdmFeedbackToController(
+                    VdmFeedbackToControllerPlan::from_vdm_to_controller_projections(
+                        input,
+                        projections.into(),
+                    )?,
+                ))
+            }
+            Self::VdmToPdm(plan) => {
+                let mut start = 0;
+                let projections: Vec<_> = plan
+                    .vdm_to_pdm_projections()
+                    .iter()
+                    .map(|projection| {
+                        let rows = projection.pdm_size();
+                        let end = start + rows * plan.full_vdm_size();
+                        let projection = VdmToPdmProjection::new(rows, values[start..end].into());
+                        start = end;
+                        projection
+                    })
+                    .collect::<Result<_, _>>()?;
+                Ok(Self::VdmToPdm(
+                    plan.with_vdm_to_pdm_projections(projections.into())?,
+                ))
+            }
+            Self::PdmFeedbackToVdm(plan) => {
+                let mut start = 0;
+                let projections: Vec<_> = plan
+                    .pdm_to_vdm_projections()
+                    .iter()
+                    .map(|projection| {
+                        let columns = projection.pdm_size();
+                        let matrix = matrix_columns(values, input, start..start + columns);
+                        start += columns;
+                        PdmToVdmProjection::new(columns, matrix)
+                    })
+                    .collect::<Result<_, _>>()?;
+                Ok(Self::PdmFeedbackToVdm(
+                    plan.with_pdm_to_vdm_projections(projections.into())?,
+                ))
+            }
+        }
+    }
+}
+
+fn matrix_columns(values: &[f32], stride: usize, columns: Range<usize>) -> Arc<[f32]> {
+    let mut packed = Vec::with_capacity(values.len() / stride * columns.len());
+    for row in values.chunks_exact(stride) {
+        packed.extend_from_slice(&row[columns.clone()]);
+    }
+    packed.into()
+}
+
+/// Captured command or feedback projection with resident calibration and publication buffers.
+pub struct CudaMirrorProjection {
+    device: usize,
+    plan: Plan,
+    replay: PublishedParameter<ResidentVector<Buffers>>,
+}
+
+impl CudaMirrorProjection {
+    /// Prepare controller commands projected into common active VDM coordinates.
+    pub fn controller_to_vdm(
+        device: usize,
+        plan: &ControllerToVdmPlan<f32>,
+    ) -> Result<Self, Error> {
+        Self::new(device, Plan::ControllerToVdm(plan.clone()))
+    }
+
+    /// Prepare active VDM constraint feedback projected into controller coordinates.
+    pub fn vdm_feedback_to_controller(
+        device: usize,
+        plan: &VdmFeedbackToControllerPlan<f32>,
+    ) -> Result<Self, Error> {
+        Self::new(device, Plan::VdmFeedbackToController(plan.clone()))
+    }
+
+    /// Prepare active-to-full VDM extrapolation and the physical PDM command projection.
+    pub fn vdm_to_pdm(device: usize, plan: &VdmToPdmPlan<f32>) -> Result<Self, Error> {
+        Self::new(device, Plan::VdmToPdm(plan.clone()))
+    }
+
+    /// Prepare physical PDM constraint feedback and full-to-active VDM truncation.
+    pub fn pdm_feedback_to_vdm(
+        device: usize,
+        plan: &PdmFeedbackToVdmPlan<f32>,
+    ) -> Result<Self, Error> {
+        Self::new(device, Plan::PdmFeedbackToVdm(plan.clone()))
+    }
+
+    fn new(device: usize, plan: Plan) -> Result<Self, Error> {
+        let replay = Self::prepare(device, &plan, None)?;
+        Ok(Self {
+            device,
+            plan,
+            replay: PublishedParameter::new(replay),
+        })
+    }
+
+    fn prepare(
+        device: usize,
+        plan: &Plan,
+        input: Option<Arc<DeviceBuffer<f32>>>,
+    ) -> Result<ResidentVector<Buffers>, Error> {
+        let (columns, full, rows) = plan.dimensions();
+        byte_extent::<f32>(columns)?;
+        byte_extent::<f32>(rows)?;
+        if let Some(full) = full {
+            byte_extent::<f32>(full)?;
+        }
+        let (intermediate, output) = plan.projections()?;
+        ResidentVector::prepare_with_companion(
+            device,
+            columns,
+            rows,
+            KERNEL,
+            full.map(|_| Companion::Before(KERNEL)),
+            |stream, _module| {
+                let input = match input {
+                    Some(input) => input,
+                    None => Arc::new(DeviceBuffer::zeroed(stream, columns)?),
+                };
+                let intermediate = intermediate
+                    .zip(full)
+                    .map(|(projection, full)| {
+                        Ok::<_, Error>((
+                            projection.upload(stream)?,
+                            DeviceBuffer::zeroed(stream, full)?,
+                        ))
+                    })
+                    .transpose()?;
+                let roles = plan
+                    .roles()
+                    .map(|values| {
+                        Ok::<_, Error>((
+                            parameter_buffer(stream, values)?,
+                            [
+                                DeviceBuffer::zeroed(stream, rows)?,
+                                DeviceBuffer::zeroed(stream, rows)?,
+                            ],
+                        ))
+                    })
+                    .transpose()?;
+                Ok(Buffers {
+                    input,
+                    intermediate,
+                    output: output.upload(stream)?,
+                    roles,
+                })
+            },
+        )
+    }
+
+    /// Writable input address in the device's primary context.
+    ///
+    /// Finish external writes before replay, host upload or destruction.
+    /// After a driver failure, establish quiescence before reusing the address.
+    pub fn input_device_address(&self) -> u64 {
+        self.replay.adopted().prepared.buffers.input.cu_deviceptr()
+    }
+
+    /// Upload the full command or feedback vector in its declared coordinate order.
+    pub fn upload_input(&mut self, values: &[f32]) -> Result<(), Error> {
+        let extent = self.plan.error(0);
+        self.replay
+            .adopted_mut()
+            .upload_operand(|b| b.input.as_ref(), values, extent)
+    }
+
+    /// Publish the projected vector and any correction-role output together.
+    pub fn process(&mut self) -> Result<AlgorithmProcessResult, Error> {
+        let result = self
+            .replay
+            .adopted_mut()
+            .process(|rank| matches!(rank, 1 | 2).then(|| self.plan.error(rank)))?;
+        self.replay.publish();
+        Ok(result)
+    }
+
+    /// Read-only address of the last published vector in the primary context.
+    ///
+    /// Fetch the address after each success and finish external reads before
+    /// replay or destruction.
+    pub fn output_device_address(&self) -> Result<u64, Error> {
+        self.published()?.output_device_address()
+    }
+
+    /// Read-only address of the last published physical actuator role vector.
+    pub fn correction_role_device_address(&self) -> Result<u64, Error> {
+        let replay = self.published()?;
+        let slot = replay.published_slot()?;
+        let (_, roles) = replay
+            .prepared
+            .buffers
+            .roles
+            .as_ref()
+            .ok_or(Error::Invalid(
+                "only VDM-to-PDM projection publishes correction roles",
+            ))?;
+        Ok(roles[slot].cu_deviceptr())
+    }
+
+    fn published(&self) -> Result<&ResidentVector<Buffers>, Error> {
+        self.replay.adopted().ensure_healthy()?;
+        self.replay
+            .published()
+            .ok_or(Error::Invalid("no mirror projection has been published"))
+    }
+
+    fn published_mut(&mut self) -> Result<&mut ResidentVector<Buffers>, Error> {
+        self.replay.adopted().ensure_healthy()?;
+        self.replay
+            .published_mut()
+            .ok_or(Error::Invalid("no mirror projection has been published"))
+    }
+
+    /// Download the last published projected vector.
+    pub fn download_output(&mut self, output: &mut [f32]) -> Result<(), Error> {
+        let extent = self.plan.error(3);
+        self.published_mut()?.download_output(output, extent)
+    }
+
+    /// Download the last published physical actuator role vector.
+    pub fn download_correction_role(&mut self, output: &mut [u8]) -> Result<(), Error> {
+        if self.plan.roles().is_none() {
+            return Err(Error::Invalid(
+                "only VDM-to-PDM projection publishes correction roles",
+            ));
+        }
+        let extent = self.plan.error(3);
+        self.published_mut()?.download_port(
+            |b, slot| &b.roles.as_ref().expect("prepared role port").1[slot],
+            output,
+            extent,
+        )
+    }
+
+    /// Replace the declared controller/VDM or VDM/PDM projection matrix.
+    ///
+    /// Values use the row-major parameter order with the prepared controller
+    /// or PDM partition boundaries.
+    pub fn replace_projection(&mut self, values: &[f32]) -> Result<(), Error> {
+        self.replay.adopted().ensure_healthy()?;
+        self.adopt(self.plan.with_projection(values)?)
+    }
+
+    /// Replace the row-major active-to-full VDM extrapolation on a VDM-to-PDM graph.
+    pub fn replace_active_to_full(&mut self, values: &[f32]) -> Result<(), Error> {
+        self.replay.adopted().ensure_healthy()?;
+        let Plan::VdmToPdm(plan) = &self.plan else {
+            return Err(Error::Invalid(
+                "active-to-full belongs to VDM-to-PDM projection",
+            ));
+        };
+        self.adopt(Plan::VdmToPdm(plan.with_active_to_full(values.into())?))
+    }
+
+    /// Replace the row-major full-to-active VDM truncation on a PDM-feedback graph.
+    pub fn replace_full_to_active(&mut self, values: &[f32]) -> Result<(), Error> {
+        self.replay.adopted().ensure_healthy()?;
+        let Plan::PdmFeedbackToVdm(plan) = &self.plan else {
+            return Err(Error::Invalid(
+                "full-to-active belongs to PDM feedback projection",
+            ));
+        };
+        self.adopt(Plan::PdmFeedbackToVdm(
+            plan.with_full_to_active(values.into())?,
+        ))
+    }
+
+    fn adopt(&mut self, plan: Plan) -> Result<(), Error> {
+        // The new storage can switch between dense, indexed and identity maps.
+        // Keep the existing acquisition address and publish the new slots only
+        // after the first successful frame with the replacement.
+        let input = self.replay.adopted().prepared.buffers.input.clone();
+        let replay = Self::prepare(self.device, &plan, Some(input))?;
+        self.replay.adopt(replay);
+        self.plan = plan;
+        Ok(())
+    }
+
+    /// Stateless reset retains calibration and the last publication.
+    pub fn reset(&mut self) {}
+}

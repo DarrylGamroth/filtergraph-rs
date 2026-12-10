@@ -19,6 +19,26 @@ pub struct DenseVectorReconstructorPlan {
     coefficients: Coefficients,
 }
 
+/// Prepared, independently row-scaled binary16 reconstruction coefficients.
+/// Values are stored column-major with one Float32 scale per output row.
+pub struct ScaledHalfCoefficients<'a> {
+    /// Packed binary16 coefficients.
+    pub values: &'a [half::f16],
+    /// Multipliers applied to the corresponding decoded output row.
+    pub row_scales: &'a [f32],
+}
+
+/// Compact Float32 coefficients prepared from an exact matrix structure.
+#[derive(Clone, Copy, Debug)]
+pub enum StructuredF32Coefficients<'a> {
+    /// Scalar multiplier shared by all diagonal entries.
+    Uniform(f32),
+    /// Independent diagonal multipliers.
+    Diagonal(&'a [f32]),
+    /// One ordered input index for each output row, with unit gain.
+    Selection(&'a [usize]),
+}
+
 #[derive(Clone, Debug)]
 enum Coefficients {
     // SCC and Shack–Hartmann retain their direct FP32 product.
@@ -204,7 +224,8 @@ impl DenseVectorReconstructorPlan {
         })
     }
 
-    pub(crate) fn replace(&self, values: &[f32]) -> Result<Self, PreparedGemvError> {
+    /// Validates a replacement matrix in the plan's existing coefficient storage.
+    pub fn replace(&self, values: &[f32]) -> Result<Self, PreparedGemvError> {
         let storage = match self.coefficients {
             Coefficients::PupilF32 { .. } | Coefficients::RowMajorPupil(_) => {
                 return Self::pupil(
@@ -247,6 +268,41 @@ impl DenseVectorReconstructorPlan {
                 ..
             } => Some(dense),
             _ => None,
+        }
+    }
+
+    /// Returns the row-major calibration when the plan uses a direct Float32 matrix.
+    pub fn matrix(&self) -> Option<&[f32]> {
+        self.prepared_gemv()
+            .map(PreparedGemv::matrix)
+            .or_else(|| match &self.coefficients {
+                Coefficients::RowMajorPupil(pupil) => Some(pupil.matrix()),
+                Coefficients::PupilF32 { dense, .. } | Coefficients::F32 { dense, .. } => {
+                    Some(dense.matrix())
+                }
+                _ => None,
+            })
+    }
+
+    /// Returns prepared structured coefficients when the matrix admits compact storage.
+    pub fn structured_coefficients(&self) -> Option<StructuredF32Coefficients<'_>> {
+        let Coefficients::Structured(matrix) = &self.coefficients else {
+            return None;
+        };
+        Some(match matrix {
+            Structured::Uniform(value) => StructuredF32Coefficients::Uniform(*value),
+            Structured::Diagonal(values) => StructuredF32Coefficients::Diagonal(values),
+            Structured::Selection(indices) => StructuredF32Coefficients::Selection(indices),
+        })
+    }
+
+    /// Returns the packed calibration when binary16 coefficient storage is selected.
+    pub fn scaled_half_coefficients(&self) -> Option<ScaledHalfCoefficients<'_>> {
+        if let Coefficients::ScaledHalf(matrix) = &self.coefficients {
+            let (values, row_scales) = matrix.coefficients();
+            Some(ScaledHalfCoefficients { values, row_scales })
+        } else {
+            None
         }
     }
 }
