@@ -5,6 +5,7 @@ mod assembler;
 mod biquad;
 mod calibration_probe;
 mod centroid;
+mod chopped_difference;
 mod command_conditioning;
 mod corrector_allocation;
 mod curvature;

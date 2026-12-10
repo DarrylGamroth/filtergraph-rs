@@ -39,6 +39,7 @@ pub use resident_vector::centroid::{
     CudaCenterOfGravity, CudaShackHartmannImage, CudaShackHartmannWeightedCentroid,
     CudaWeightedCenterOfGravity,
 };
+pub use resident_vector::chopped_difference::CudaChoppedImageDifference;
 pub use resident_vector::corrector_allocation::CudaCorrectorAllocation;
 pub use resident_vector::curvature::CudaCurvature;
 pub use resident_vector::differential_pupils::{CudaBiOEdgeImage, CudaPyramidImage};
@@ -185,6 +186,8 @@ pub enum Error {
     BiOEdgeImage(#[from] filtergraph_algorithms::BiOEdgeImageError),
     #[error(transparent)]
     ShackHartmannSummary(#[from] filtergraph_algorithms::ShackHartmannSummaryError),
+    #[error(transparent)]
+    ChoppedImageDifference(#[from] filtergraph_algorithms::ChoppedImageDifferenceError),
     #[error(transparent)]
     Curvature(#[from] filtergraph_algorithms::CurvaturePairedSignalError),
     #[error(transparent)]

@@ -6,6 +6,8 @@ pub(crate) mod calibration_probe;
 #[forbid(unsafe_code)]
 pub(crate) mod centroid;
 #[forbid(unsafe_code)]
+pub(crate) mod chopped_difference;
+#[forbid(unsafe_code)]
 pub(crate) mod corrector_allocation;
 #[forbid(unsafe_code)]
 pub(crate) mod curvature;
