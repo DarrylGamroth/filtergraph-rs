@@ -39,6 +39,7 @@ pub use resident_vector::centroid::{
     CudaCenterOfGravity, CudaShackHartmannImage, CudaShackHartmannWeightedCentroid,
     CudaWeightedCenterOfGravity,
 };
+pub use resident_vector::corrector_allocation::CudaCorrectorAllocation;
 pub use resident_vector::curvature::CudaCurvature;
 pub use resident_vector::differential_pupils::{CudaBiOEdgeImage, CudaPyramidImage};
 pub use resident_vector::exposure_mean::CudaExposureMean;
@@ -59,6 +60,7 @@ pub use resident_vector::shack_hartmann_block::{
     CudaShackHartmannMeasurementBlock, CudaShackHartmannReconstruction,
 };
 pub use resident_vector::shack_hartmann_summary::CudaShackHartmannSummary;
+pub use resident_vector::stroke_optimization::CudaPdmStrokeOptimization;
 pub use resident_vector::temporal::{
     CudaClosedLoopIntegrator, CudaFrameDelay, CudaIntegrator, CudaLeakyIntegrator,
 };
@@ -105,6 +107,17 @@ pub enum Error {
     InterActuatorStrokeLimit(#[from] filtergraph_algorithms::InterActuatorStrokeLimitError),
     #[error(transparent)]
     PdmCommandPowerLimit(#[from] filtergraph_algorithms::PdmCommandPowerLimitError),
+    #[error(transparent)]
+    CorrectorAllocationPreparation(
+        #[from]
+        DeclarationPreparationError<filtergraph_algorithms::CorrectorAllocationPreparationError>,
+    ),
+    #[error(transparent)]
+    CorrectorAllocation(#[from] filtergraph_algorithms::CorrectorAllocationError),
+    #[error(transparent)]
+    PdmStrokeOptimizationPlan(#[from] filtergraph_algorithms::PdmStrokeOptimizationPlanError),
+    #[error(transparent)]
+    PdmStrokeOptimization(#[from] filtergraph_algorithms::PdmStrokeOptimizationError),
     #[error(transparent)]
     PyramidPixels(#[from] filtergraph_algorithms::PyramidPixelError),
     #[error(transparent)]

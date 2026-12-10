@@ -6,6 +6,8 @@ pub(crate) mod calibration_probe;
 #[forbid(unsafe_code)]
 pub(crate) mod centroid;
 #[forbid(unsafe_code)]
+pub(crate) mod corrector_allocation;
+#[forbid(unsafe_code)]
 pub(crate) mod curvature;
 #[forbid(unsafe_code)]
 pub(crate) mod differential_pupils;
@@ -39,6 +41,8 @@ pub(crate) mod scc_weighted_reconstruction;
 pub(crate) mod shack_hartmann_block;
 #[forbid(unsafe_code)]
 pub(crate) mod shack_hartmann_summary;
+#[forbid(unsafe_code)]
+pub(crate) mod stroke_optimization;
 #[forbid(unsafe_code)]
 pub(crate) mod temporal;
 #[forbid(unsafe_code)]
