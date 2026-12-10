@@ -32,7 +32,8 @@ pub use replay::PyramidPupilReconstruction;
 #[cfg(feature = "device-buffers")]
 pub use replay::device::DevicePyramidPupilReconstruction;
 pub use resident_vector::centroid::{
-    CudaCenterOfGravity, CudaShackHartmannWeightedCentroid, CudaWeightedCenterOfGravity,
+    CudaCenterOfGravity, CudaShackHartmannImage, CudaShackHartmannWeightedCentroid,
+    CudaWeightedCenterOfGravity,
 };
 pub use resident_vector::curvature::CudaCurvature;
 pub use resident_vector::differential_pupils::{CudaBiOEdgeImage, CudaPyramidImage};
@@ -62,6 +63,8 @@ pub enum Error {
     CenterOfGravity(#[from] filtergraph_algorithms::CenterOfGravityPlanError),
     #[error(transparent)]
     WeightedCenterOfGravity(#[from] filtergraph_algorithms::WeightedCenterOfGravityPlanError),
+    #[error(transparent)]
+    ShackHartmannImage(#[from] filtergraph_algorithms::ShackHartmannImagePreparationError),
     #[error(transparent)]
     ShackHartmannWeightedCentroid(
         #[from] filtergraph_algorithms::ShackHartmannWeightedCentroidError,
