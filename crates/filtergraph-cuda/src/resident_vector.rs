@@ -5,8 +5,11 @@ pub(crate) mod centroid;
 pub(crate) mod curvature;
 #[forbid(unsafe_code)]
 pub(crate) mod differential_pupils;
+pub(crate) mod indexed_reconstruction;
 #[forbid(unsafe_code)]
 pub(crate) mod ml_llowfs;
+#[forbid(unsafe_code)]
+pub(crate) mod pyramid_reconstruction;
 #[forbid(unsafe_code)]
 pub(crate) mod reconstruction;
 #[forbid(unsafe_code)]
@@ -111,7 +114,7 @@ pub(crate) struct VectorBuffers {
 
 // Every implementation pairs its argument order with one of the embedded kernel entries.
 // Slice packets precede the 32-bit scalar arguments. FP32 scalars retain their exact bits.
-struct Arguments {
+pub(crate) struct Arguments {
     slices: Vec<[u64; 2]>,
     scalars: Vec<u32>,
 }
@@ -152,7 +155,7 @@ enum Companion<T> {
     After(T),
 }
 
-trait Bindings {
+pub(crate) trait Bindings {
     fn warmup(&self, _output: &DeviceBuffer<f32>) -> Result<(), Error> {
         Ok(())
     }
@@ -176,6 +179,14 @@ trait Bindings {
 
     fn companion_blocks(&self) -> u32 {
         1
+    }
+
+    fn staging_bytes(&self) -> usize {
+        0
+    }
+
+    fn successful_status(&self, status: u32) -> bool {
+        status == u32::MAX
     }
 
     fn companion_arguments(
@@ -416,7 +427,8 @@ impl<B> ResidentVector<B> {
         let status = DeviceBuffer::<u32>::zeroed(&stream, B::STATUS_WORDS)?;
         let mut host_status = pinned::<u32>(stream.context(), B::STATUS_WORDS)?;
         host_status.fill(u32::MAX);
-        let staging = pinned::<f32>(stream.context(), lanes)?;
+        let staging_len = lanes.max(buffers.staging_bytes().div_ceil(size_of::<f32>()));
+        let staging = pinned::<f32>(stream.context(), staging_len)?;
         let warmup = buffers.warmup(&outputs[0]);
         if let Err(error) = stream.synchronize() {
             // The warmup may still reference the operation's device allocations.
@@ -572,14 +584,20 @@ impl<B> ResidentVector<B> {
     pub(crate) fn process(
         &mut self,
         decode_failure: impl FnOnce(u32) -> Option<Error>,
-    ) -> Result<AlgorithmProcessResult, Error> {
+    ) -> Result<AlgorithmProcessResult, Error>
+    where
+        B: Bindings,
+    {
         self.process_rank(|rank| u32::try_from(rank).ok().and_then(decode_failure))
     }
 
     fn process_rank(
         &mut self,
         decode_failure: impl FnOnce(u64) -> Option<Error>,
-    ) -> Result<AlgorithmProcessResult, Error> {
+    ) -> Result<AlgorithmProcessResult, Error>
+    where
+        B: Bindings,
+    {
         self.ensure_healthy()?;
         let candidate = self.published.map_or(0, |slot| 1 - slot);
         let prepared = &*self.prepared;
@@ -592,7 +610,12 @@ impl<B> ResidentVector<B> {
         let launch = unsafe { graphs[candidate].launch() };
         self.finish(launch)?;
         let status = &self.prepared.host_status[..];
-        if status.iter().any(|&word| word != u32::MAX) {
+        let success = if B::STATUS_WORDS == 1 {
+            self.prepared.buffers.successful_status(status[0])
+        } else {
+            status.iter().all(|&word| word == u32::MAX)
+        };
+        if !success {
             let rank = u64::from(status[0]) | (u64::from(*status.get(1).unwrap_or(&0)) << 32);
             if let Some(error) = decode_failure(rank) {
                 return Err(error);

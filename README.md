@@ -80,6 +80,28 @@ vector. The addresses can rotate between frames. Each replay uploads a 32-byte
 address table and reads back a 4-byte status. The caller owns the buffers and
 their synchronization with external producers and consumers.
 
+Use `CudaPyramidReconstructor::differential` to reconstruct an I4Q signal
+with interleaved X/Y pairs and a matrix whose X columns precede its Y columns.
+Use `CudaPyramidReconstructor::pupil` for pupil-major reconstruction pixels.
+The pupil entry accepts the prepared `fp32`, `fp32-row-major`, and `fp16`
+coefficient storage modes. Both keep the last published output after a
+rejected frame or an adopted matrix replacement.
+
+`CudaPyramidPupils` supports complete-image and progressive detector-block
+pupil processing. Its constructors select complete-image normalization,
+row-block normalization, row or readout measurement blocks, or row or
+readout reconstruction. The complete-frame paths publish normalized
+pupil pixels and mean intensity together, plus the reconstructed vector
+when configured. The measurement paths publish an ordered batch and its
+canonical reconstruction columns on each admitted block.
+
+For device acquisition, write each block to `block_device_address(ordinal)`
+and finish the producer's writes before calling `process` with its sample
+metadata. Use ordinal zero for a complete image. Use `process_host` to
+upload a block from a host slice. Reconstruction runs on the same resident
+pupil data. Fetch the published addresses after completion and finish
+external reads before the next replay or destruction.
+
 ## Connect detector operations on CUDA
 
 Enable the `cuda` feature with the build prerequisites above.
@@ -256,12 +278,14 @@ the column-major signal from `output_device_address()` after completion.
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Forty-six have Rust CUDA execution paths with the scopes shown below.
+declarations. Fifty-six have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
 | `CudaGraphBuilder` | `pixel-calibration-u16-f32`, `pixel-validity-f32`, `pixel-selection-f32`, `region-extraction-f32`, `ndarray-copy-f32`, `pyramid-pupil-flux-u16-f64` | Composable complete-frame operations with graph-owned device storage |
-| `PyramidPupilReconstruction` and its device-buffer variant | `pyramid-pupil-image-f32`, `pwfs-pupil-reconstructor-f32` | Paired stages with fixed geometry, mask and dense FP32 calibration |
+| `PyramidPupilReconstruction`, `CudaPyramidPupils`, `CudaPyramidReconstructor` | `pyramid-pupil-image-f32`, `pwfs-pupil-reconstructor-f32` | Paired or standalone complete-image normalization and pupil reconstruction, including row-scaled FP16 reconstruction coefficients |
+| `CudaPyramidPupils` | `pyramid-pixel-row-f32`, `pyramid-measurement-block-f32`, `pyramid-readout-measurement-block-f32`, `pwfs-row-reconstructor-f32`, `pwfs-readout-reconstructor-f32` | Resident ordered acquisition, conditional publication and previous-frame normalization |
+| `CudaPyramidReconstructor` | `pwfs-reconstructor-f32` | Resident dense reconstruction consumes interleaved differential X/Y signal pairs |
 | `CudaBlockCalibration` | `pixel-calibration-row-u16-f32`, `pixel-calibration-readout-u16-f32` | One calibrated block and its metadata per successful replay |
 | `CudaPixelCalibrationF32` | `pixel-calibration-f32` | Complete signed FP32 images with failure-atomic host publication |
 | `CudaDetectorFrameAssembler` and `CudaCalibratedFrameAssembler` | `detector-frame-assembler-f32` | Ordered readout blocks assembled into a complete detector frame |
@@ -274,6 +298,7 @@ declarations. Forty-six have Rust CUDA execution paths with the scopes shown bel
 | `CudaCenterOfGravity`, `CudaWeightedCenterOfGravity` and `CudaShackHartmannWeightedCentroid` | `center-of-gravity-f32`, `weighted-center-of-gravity-f32`, `shack-hartmann-weighted-centroid-f32` | One ordered measurement per region with resident offsets or slopes, flux and validity |
 | `CudaShackHartmannImage` | `shack-hartmann-image-f32` | Complete unweighted detector image with resident slopes, flux and validity. The optional summary consumes all three device ports directly |
 | `CudaShackHartmannMeasurementBlock` | `shack-hartmann-measurement-block-f32`, `shack-hartmann-weighted-measurement-block-f32`, `shwfs-readout-measurement-block-f32` | Progressive measurement, canonical column indices and count in detector row or acquisition order |
+| `CudaShackHartmannReconstruction` | `shwfs-row-reconstructor-f32`, `shwfs-readout-reconstructor-f32` | Reconstruct directly from resident slopes at each nonempty acquisition group and publish the complete vector on the terminal block |
 | `CudaShackHartmannSummary` | `shack-hartmann-summary-f32` | Eight diagnostic fields from resident slopes, flux and validity. `CudaShackHartmannWeightedCentroid::with_summary` captures both stages in one graph |
 | `CudaPyramidImage` and `CudaBiOEdgeImage` | `pyramid-image-f32`, `bi-o-edge-image-f32` | Differential signals and normalization divisor with resident pupil geometry and live calibration |
 | `CudaZernikePupilSignal` | `zernike-pupil-signal-f32` | Signature-admitted reference-relative signal and normalization divisor |
@@ -284,11 +309,12 @@ declarations. Forty-six have Rust CUDA execution paths with the scopes shown bel
 | `CudaSccSpatialCarrierDemodulation` | `scc-spatial-carrier-demodulation-f32` | Separable FIR on column-major detector images, with selected real/imaginary measurements and support |
 | `CudaSccPushPullResponse` | `scc-push-pull-response-f32` | Full four-image double difference with ordered finite-input and arithmetic checks |
 | `CudaSccWeightedRegularizedReconstructor` | `scc-weighted-regularized-reconstructor-f32` | Bounded matrix-free FP32 PCG with live calibration and per-measurement weights |
+| `CudaIncrementalDenseReconstructor` | `incremental-dense-reconstructor-f32` | Indexed measurement packets with resident column coverage and FP32 or row-scaled binary16 calibration. Output rows accumulate in packet order |
 | `CudaFrameDelay` | `frame-delay-f32` | Device-resident ring indexed by successful local adoptions |
 | `CudaLeakyIntegrator` | `leaky-integrator-f32` | Runtime properties with committed recurrence state retained on the device |
-| `CudaClosedLoopIntegrator` | `closed-loop-integrator-f32` | Paired device correction and controller state with preceding-frame constraint feedback |
+| `CudaClosedLoopIntegrator` | `closed-loop-integrator-f32`, `validity-gated-closed-loop-integrator-f32` | Paired device correction and controller state with preceding-frame constraint feedback. The gated form also reads device measurement validity |
 
-The other 42 declarations still require CUDA implementations. The released FGN
+The other 32 declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
 
@@ -311,12 +337,31 @@ one block, and an explicit download copies only the published FP32
 measurements. Weights, thresholds, coordinates, reference slopes and active
 flags can change without recapturing the graph.
 
+Progressive Shack–Hartmann reconstruction captures centroid sensing and
+matrix accumulation together. Each output coordinate consumes the group's
+slopes with FP32 fused multiply-add in the order specified by its CPU plan.
+A nonempty group reads back a four-byte numerical status so an intermediate
+overflow abandons the frame. Empty groups need no launch or transfer.
+Reconstruction uses two device output slots to keep the last publication
+available across a rejected frame. A terminal block publishes by selecting
+the completed slot.
+
 Zernike mean normalization adds selected pixels in the order used by the
 Rust and Julia CPU references. Julia CUDA at `2242406` uses a reduction tree.
 For selected FP32 pixels `[16777216, 1, -16777216, 2]`, the ordered mean
 is 0.5 and the tree mean is 0.75. For `[MAX, MAX, -MAX, -MAX]`, ordered
 summation rejects the nonfinite normalization. The tree publishes an epsilon
 divisor and a zero signal.
+
+Incremental dense reconstruction accepts a packed measurement vector, column
+indices and count. A producer can write directly to the three input device
+addresses. Up to 256 output coordinates share one workgroup for validation
+and reconstruction. Larger outputs use a validation kernel followed by
+parallel accumulation. Each admitted packet reads back a four-byte status.
+A discarded resident packet reads its four-byte count so count errors retain
+precedence over sample loss. Passing host input uploads only the valid
+measurement and index prefixes plus the count. Terminal publication selects
+the completed device buffer.
 
 Temporal replays retain their last published device buffers across numerical
 rejections and resets. A positive frame delay validates the complete input
@@ -325,6 +370,12 @@ only after numerical checks pass. The closed-loop integrator ignores the
 constraint-feedback port until it publishes the first correction after
 preparation or reset. The caller associates later feedback with the previous
 successful correction. Each replay reads back a four-byte status.
+
+The gated integrator holds correction and state whenever any current
+measurement is invalid. It consumes residual and constraint feedback only
+when all measurements are valid. A successful held startup publishes the
+construction values and establishes preceding-frame feedback for the next
+valid update.
 
 Metadata follows the declaration on a completed replay. The frame-delay
 and leaky-integrator declarations propagate metadata from the current input.

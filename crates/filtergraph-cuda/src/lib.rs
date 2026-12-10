@@ -15,6 +15,7 @@ mod modal_correction;
 #[forbid(unsafe_code)]
 mod pdm_offset;
 mod pyramid;
+mod pyramid_blocks;
 mod replay;
 mod resident_vector;
 mod signed_calibration;
@@ -28,6 +29,7 @@ pub use frame_assembler::{CudaCalibratedFrameAssembler, CudaDetectorFrameAssembl
 pub use graph::{CudaBlockCalibration, CudaGraph, CudaGraphBuilder, CudaPort};
 pub use modal_correction::CudaModalCorrection;
 pub use pdm_offset::CudaPdmOffsetGraph;
+pub use pyramid_blocks::CudaPyramidPupils;
 pub use replay::PyramidPupilReconstruction;
 #[cfg(feature = "device-buffers")]
 pub use replay::device::DevicePyramidPupilReconstruction;
@@ -37,14 +39,18 @@ pub use resident_vector::centroid::{
 };
 pub use resident_vector::curvature::CudaCurvature;
 pub use resident_vector::differential_pupils::{CudaBiOEdgeImage, CudaPyramidImage};
+pub use resident_vector::indexed_reconstruction::CudaIncrementalDenseReconstructor;
 pub use resident_vector::ml_llowfs::CudaMlLlowfs;
+pub use resident_vector::pyramid_reconstruction::CudaPyramidReconstructor;
 pub use resident_vector::reconstruction::CudaDenseVectorReconstructor;
 pub use resident_vector::scc_correction::CudaSccCorrection;
 pub use resident_vector::scc_pixel_residual::CudaSccPixelResidual;
 pub use resident_vector::scc_push_pull::CudaSccPushPullResponse;
 pub use resident_vector::scc_spatial_carrier::CudaSccSpatialCarrierDemodulation;
 pub use resident_vector::scc_weighted_reconstruction::CudaSccWeightedRegularizedReconstructor;
-pub use resident_vector::shack_hartmann_block::CudaShackHartmannMeasurementBlock;
+pub use resident_vector::shack_hartmann_block::{
+    CudaShackHartmannMeasurementBlock, CudaShackHartmannReconstruction,
+};
 pub use resident_vector::shack_hartmann_summary::CudaShackHartmannSummary;
 pub use resident_vector::temporal::{
     CudaClosedLoopIntegrator, CudaFrameDelay, CudaIntegrator, CudaLeakyIntegrator,
@@ -69,11 +75,31 @@ pub enum Error {
     #[error("{0}")]
     Invalid(&'static str),
     #[error(transparent)]
+    PyramidPixels(#[from] filtergraph_algorithms::PyramidPixelError),
+    #[error(transparent)]
+    PyramidPixelParameters(#[from] filtergraph_algorithms::PyramidPixelImagePreparationError),
+    #[error(transparent)]
     ZernikePupilSignal(#[from] filtergraph_algorithms::ZernikePupilSignalError),
     #[error(transparent)]
     CenterOfGravity(#[from] filtergraph_algorithms::CenterOfGravityPlanError),
     #[error(transparent)]
     WeightedCenterOfGravity(#[from] filtergraph_algorithms::WeightedCenterOfGravityPlanError),
+    #[error(transparent)]
+    IndexedReconstruction(#[from] filtergraph_algorithms::IncrementalDenseReconstructionError),
+    #[error(transparent)]
+    IndexedSample(#[from] filtergraph_algorithms::IncrementalDenseReconstructionProcessError),
+    #[error(transparent)]
+    IndexedReconstructorCalibration(
+        #[from] filtergraph_algorithms::IncrementalDenseReconstructionPreparationError,
+    ),
+    #[error(transparent)]
+    ShackHartmannRowReconstruction(
+        #[from] filtergraph_algorithms::ShackHartmannRowReconstructionProcessError,
+    ),
+    #[error(transparent)]
+    ShackHartmannReadoutReconstruction(
+        #[from] filtergraph_algorithms::ShackHartmannReadoutReconstructionError,
+    ),
     #[error(transparent)]
     ShackHartmannRows(
         #[from] filtergraph_algorithms::ShackHartmannMeasurementBlockPreparationError,
