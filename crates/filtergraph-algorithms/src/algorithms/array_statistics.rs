@@ -25,17 +25,21 @@ impl fmt::Display for ArrayStatisticsError {
     }
 }
 impl core::error::Error for ArrayStatisticsError {}
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Mode {
+/// Prepared temporal weighting of the array statistics.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ArrayStatisticsMode {
+    /// Accumulate until the configured window completes, then retain the result.
     Finite,
+    /// Recompute statistics over the most recent accepted samples in the window.
     Sliding,
+    /// Weight each new sample by the prepared exponential coefficient.
     Exponential,
 }
 /// Prepared shape, mode, window, and exponential weight; no mutable history.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArrayStatisticsPlan {
     size: Vec<usize>,
-    mode: Mode,
+    mode: ArrayStatisticsMode,
     window_samples: usize,
     alpha: f64,
     elements: usize,
@@ -156,12 +160,12 @@ impl ArrayStatisticsPlan {
             })
             .ok_or(e)?;
         let mode = match mode {
-            "finite" => Mode::Finite,
-            "sliding" => Mode::Sliding,
-            "exponential" => Mode::Exponential,
+            "finite" => ArrayStatisticsMode::Finite,
+            "sliding" => ArrayStatisticsMode::Sliding,
+            "exponential" => ArrayStatisticsMode::Exponential,
             _ => return Err(e),
         };
-        let history = if mode == Mode::Sliding {
+        let history = if mode == ArrayStatisticsMode::Sliding {
             window_samples
         } else {
             0
@@ -172,7 +176,7 @@ impl ArrayStatisticsPlan {
         {
             return Err(e);
         }
-        let arrays = if mode == Mode::Sliding {
+        let arrays = if mode == ArrayStatisticsMode::Sliding {
             8usize
         } else {
             6usize
@@ -195,7 +199,7 @@ impl ArrayStatisticsPlan {
     }
     /// Allocate fixed state; sliding storage is O(elements × window_samples).
     pub fn workspace(&self) -> ArrayStatisticsWorkspace {
-        let sliding = self.mode == Mode::Sliding;
+        let sliding = self.mode == ArrayStatisticsMode::Sliding;
         ArrayStatisticsWorkspace {
             committed: State::new(self.elements),
             candidate: State::new(self.elements),
@@ -218,6 +222,26 @@ impl ArrayStatisticsPlan {
     pub fn size(&self) -> &[usize] {
         &self.size
     }
+    /// Prepared temporal weighting mode.
+    pub const fn mode(&self) -> ArrayStatisticsMode {
+        self.mode
+    }
+
+    /// Number of accepted samples in a finite or sliding window.
+    pub const fn window_samples(&self) -> usize {
+        self.window_samples
+    }
+
+    /// Prepared exponential coefficient of a newly accepted sample.
+    pub const fn alpha(&self) -> f64 {
+        self.alpha
+    }
+
+    /// Number of elements in each prepared array.
+    pub const fn elements(&self) -> usize {
+        self.elements
+    }
+
     /// Stage an atomic candidate; explicit commit/discard determines history adoption.
     /// Finite/exponential processing is O(P); sliding processing is O(PW).
     pub fn stage(
@@ -242,7 +266,7 @@ impl ArrayStatisticsPlan {
             || complete.len() != 1
             || variance_valid.len() != 1
             || w.history.len()
-                != if self.mode == Mode::Sliding {
+                != if self.mode == ArrayStatisticsMode::Sliding {
                     self.elements * self.window_samples
                 } else {
                     0
@@ -251,8 +275,8 @@ impl ArrayStatisticsPlan {
             return Err(E::DimensionMismatch);
         }
         w.pending = false;
-        let frozen =
-            self.mode == Mode::Finite && w.committed.sample_count == self.window_samples as u64;
+        let frozen = self.mode == ArrayStatisticsMode::Finite
+            && w.committed.sample_count == self.window_samples as u64;
         let mut count = w.committed.sample_count;
         if !frozen {
             if sample.iter().any(|v| !v.is_finite()) {
@@ -267,7 +291,7 @@ impl ArrayStatisticsPlan {
                     k.correction[i] = 0.0;
                     k.m2[i] = 0.0;
                 }
-            } else if self.mode == Mode::Finite {
+            } else if self.mode == ArrayStatisticsMode::Finite {
                 let n = count as f64;
                 let old = (count - 1) as f64;
                 for (i, &x) in sample.iter().enumerate() {
@@ -279,7 +303,7 @@ impl ArrayStatisticsPlan {
                     k.correction[i] = correction;
                     k.m2[i] = num_traits::Float::mul_add(x - old_mean, x - next_mean, c.m2[i]);
                 }
-            } else if self.mode == Mode::Exponential {
+            } else if self.mode == ArrayStatisticsMode::Exponential {
                 let alpha = self.alpha;
                 let beta = 1.0 - alpha;
                 for (i, &x) in sample.iter().enumerate() {
@@ -343,22 +367,22 @@ impl ArrayStatisticsPlan {
             }
         }
         let selected = if frozen { &w.committed } else { &w.candidate };
-        let n = if self.mode == Mode::Sliding {
+        let n = if self.mode == ArrayStatisticsMode::Sliding {
             count.min(self.window_samples as u64)
         } else {
             count
         };
-        let valid = if self.mode == Mode::Exponential {
+        let valid = if self.mode == ArrayStatisticsMode::Exponential {
             count >= 1
         } else {
             n >= 2
         };
-        let mean_divisor = if self.mode == Mode::Exponential {
+        let mean_divisor = if self.mode == ArrayStatisticsMode::Exponential {
             1.0
         } else {
             n as f64
         };
-        let divisor = if self.mode == Mode::Exponential {
+        let divisor = if self.mode == ArrayStatisticsMode::Exponential {
             1.0
         } else {
             (n.max(2) - 1) as f64
@@ -378,7 +402,8 @@ impl ArrayStatisticsPlan {
             stddev[i] = v.sqrt() as f32;
         }
         sample_count[0] = count;
-        complete[0] = self.mode == Mode::Finite && count == self.window_samples as u64;
+        complete[0] =
+            self.mode == ArrayStatisticsMode::Finite && count == self.window_samples as u64;
         variance_valid[0] = valid;
         if !frozen {
             w.candidate.sample_count = count;
