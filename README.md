@@ -5,8 +5,8 @@
 
 Rust numerical algorithms and Filter-Graph Native (FGN) plugins for adaptive optics.
 The workspace contains the numerical library, the OpenBLAS backend, the FGN
-adapter, the shared-library bundle, and an opt-in CUDA crate for detector processing
-and pyramid pupil reconstruction.
+adapter, the shared-library bundle, and an opt-in CUDA Oxide backend for
+[all 88 scientific declarations](#cpu-and-cuda-algorithm-coverage).
 
 ## Build and test
 
@@ -409,6 +409,16 @@ A discarded resident packet reads its four-byte count so count errors retain
 precedence over sample loss. Passing host input uploads only the valid
 measurement and index prefixes plus the count. Terminal publication selects
 the completed device buffer.
+
+Corrector allocation runs two kernels per stage. The first stage reads
+and validates controller demand directly. Each stage computes its command
+and then updates the residual for the next stage. All commands and the
+final residual publish together after a single four-byte status readback.
+
+Finite and exponential array statistics update all six outputs in one
+kernel. Sliding statistics use a second kernel to commit the accepted
+sample to the ring. Each replay reads back a four-byte status. The ring
+and compensated Float64 moments stay on the device.
 
 Temporal replays retain their last published device buffers across numerical
 rejections and resets. A positive frame delay validates the complete input
