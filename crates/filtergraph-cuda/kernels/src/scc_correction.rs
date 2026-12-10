@@ -12,15 +12,14 @@ const FRINGED: u32 = 1;
 pub fn stage_scc_exposure_f32(
     frame: &[f32],
     previous: &[f32],
-    mode: &[u32],
     selected: &[u32],
     reference: &[f32],
     mut retained: DisjointSlice<f32>,
     mut residual: DisjointSlice<f32>,
     status: &[DeviceAtomicU32],
+    mode: u32,
 ) {
     let i = thread::index_1d().get();
-    let mode = mode[0];
     let status = &status[0];
     if let Some(retained) = retained.get_mut(thread::index_1d()) {
         let value = frame[i];
@@ -29,13 +28,11 @@ pub fn stage_scc_exposure_f32(
             status.fetch_min(NONFINITE_INPUT, Relaxed);
         }
     }
-    if let Some(residual) = residual.get_mut(thread::index_1d()) {
-        let value = if mode != 0 {
-            let index = selected[i] as usize;
-            difference(frame[index], previous[index], mode) - reference[i]
-        } else {
-            0.0
-        };
+    if mode != 0
+        && let Some(residual) = residual.get_mut(thread::index_1d())
+    {
+        let index = selected[i] as usize;
+        let value = difference(frame[index], previous[index], mode) - reference[i];
         if !value.is_finite() {
             status.fetch_min(NONFINITE_INPUT, Relaxed);
         }
@@ -55,7 +52,6 @@ fn difference(current: f32, previous: f32, mode: u32) -> f32 {
 #[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
 pub fn stage_scc_command_f32(
-    mode: &[u32],
     properties: &[f32],
     bias: &[f32],
     limits: &[[f32; 2]],
@@ -69,6 +65,7 @@ pub fn stage_scc_command_f32(
     mut exposure_command: DisjointSlice<f32>,
     mut correction: DisjointSlice<f32>,
     status: &[DeviceAtomicU32],
+    mode: u32,
 ) {
     let status = &status[0];
     // Only the preceding exposure kernel can write this rank. Later ranks may
@@ -89,7 +86,6 @@ pub fn stage_scc_command_f32(
         return;
     };
     *exposure_command = previous_command[i];
-    let mode = mode[0];
     if mode == 0 {
         *command = previous_command[i];
         *correction = previous_correction[i];

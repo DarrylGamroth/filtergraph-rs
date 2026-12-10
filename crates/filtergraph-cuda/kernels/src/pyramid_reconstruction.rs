@@ -69,7 +69,7 @@ pub fn pyramid_pupil_reconstruction_f32(
 
 #[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
-pub fn pyramid_pupil_reconstruction_scaled_f16(
+pub fn dense_reconstruction_scaled_f16(
     pixels: &[f32],
     matrix: &[u16],
     scales: &[f32],
@@ -93,6 +93,32 @@ pub fn pyramid_pupil_reconstruction_scaled_f16(
         sum = fma_rn_f32(mul_rn_f32(coefficient, scale), value, sum);
     }
     finish(reconstructed, sum, status);
+}
+
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+pub fn structured_reconstruction_f32(
+    input: &[f32],
+    columns: &[u32],
+    scales: &[f32],
+    mut output: DisjointSlice<f32>,
+    status: &[DeviceAtomicU32],
+) {
+    let index = thread::index_1d();
+    let row = index.get();
+    let status = &status[0];
+    if reject_input(input, row, status) {
+        return;
+    }
+    if let Some(output) = output.get_mut(index) {
+        let value = if let Some(&column) = columns.get(row) {
+            input[column as usize]
+        } else {
+            let scale = scales[if scales.len() == 1 { 0 } else { row }];
+            mul_rn_f32(scale, input[row])
+        };
+        finish(output, value, status);
+    }
 }
 
 #[inline(always)]

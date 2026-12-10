@@ -28,6 +28,17 @@ pub struct ScaledHalfCoefficients<'a> {
     pub row_scales: &'a [f32],
 }
 
+/// Compact Float32 coefficients prepared from an exact matrix structure.
+#[derive(Clone, Copy, Debug)]
+pub enum StructuredF32Coefficients<'a> {
+    /// Scalar multiplier shared by all diagonal entries.
+    Uniform(f32),
+    /// Independent diagonal multipliers.
+    Diagonal(&'a [f32]),
+    /// One ordered input index for each output row, with unit gain.
+    Selection(&'a [usize]),
+}
+
 #[derive(Clone, Debug)]
 enum Coefficients {
     // SCC and Shack–Hartmann retain their direct FP32 product.
@@ -271,6 +282,18 @@ impl DenseVectorReconstructorPlan {
                 }
                 _ => None,
             })
+    }
+
+    /// Returns prepared structured coefficients when the matrix admits compact storage.
+    pub fn structured_coefficients(&self) -> Option<StructuredF32Coefficients<'_>> {
+        let Coefficients::Structured(matrix) = &self.coefficients else {
+            return None;
+        };
+        Some(match matrix {
+            Structured::Uniform(value) => StructuredF32Coefficients::Uniform(*value),
+            Structured::Diagonal(values) => StructuredF32Coefficients::Diagonal(values),
+            Structured::Selection(indices) => StructuredF32Coefficients::Selection(indices),
+        })
     }
 
     /// Returns the packed calibration when binary16 coefficient storage is selected.

@@ -13,8 +13,12 @@ use filtergraph_algorithms::{
 };
 use std::sync::Arc;
 
-const FRINGED: u32 = 1;
-const UNFRINGED: u32 = 2;
+#[repr(u32)]
+enum ExposureRoute {
+    Hold = 0,
+    Fringed = 1,
+    Unfringed = 2,
+}
 
 struct Exposure {
     image: DeviceBuffer<f32>,
@@ -37,7 +41,6 @@ struct Buffers {
     reconstructor: DeviceMatrix,
     stage_exposure: Function,
     frame: DeviceBuffer<f32>,
-    mode: DeviceBuffer<u32>,
     selected: DeviceBuffer<u32>,
     reference: DeviceBuffer<f32>,
     residual: DeviceBuffer<f32>,
@@ -59,6 +62,12 @@ impl Buffers {
 }
 
 impl Bindings for Buffers {
+    const CAPTURE_MODES: &'static [Option<u32>] = &[
+        Some(ExposureRoute::Hold as u32),
+        Some(ExposureRoute::Fringed as u32),
+        Some(ExposureRoute::Unfringed as u32),
+    ];
+
     fn initial_current(&self) -> Option<&DeviceBuffer<f32>> {
         Some(&self.bias)
     }
@@ -73,30 +82,34 @@ impl Bindings for Buffers {
 
     fn enqueue_before(
         &self,
+        mode: Option<u32>,
         slot: usize,
         stream: &Stream,
         _: &DeviceBuffer<f32>,
         status: &DeviceBuffer<u32>,
     ) -> Result<(), Error> {
+        let mode = mode.expect("SCC captures a scalar for each exposure route");
         Arguments {
             slices: vec![
                 slice(&self.frame),
                 slice(&self.exposure[1 - slot].image),
-                slice(&self.mode),
                 slice(&self.selected),
                 slice(&self.reference),
                 slice(&self.exposure[slot].image),
                 slice(&self.residual),
                 slice(status),
             ],
-            scalars: vec![],
+            scalars: vec![mode],
         }
         .launch(
             &self.stage_exposure,
             (self.frame.len() as u32).div_ceil(THREADS),
             stream,
         )?;
-        self.reconstruct()
+        if mode != ExposureRoute::Hold as u32 {
+            self.reconstruct()?;
+        }
+        Ok(())
     }
 
     fn arguments(
@@ -112,7 +125,6 @@ impl Bindings for Buffers {
         let candidate = &self.exposure[slot];
         Arguments {
             slices: vec![
-                slice(&self.mode),
                 slice(&self.properties),
                 slice(&self.bias),
                 slice(&self.limits),
@@ -184,7 +196,6 @@ impl CudaSccCorrection {
                     reconstructor: DeviceMatrix::new(stream, &calibration.reconstructor)?,
                     stage_exposure: module.load_function("stage_scc_exposure_f32")?,
                     frame: DeviceBuffer::zeroed(stream, pixels)?,
-                    mode: DeviceBuffer::zeroed(stream, 1)?,
                     selected: parameter_buffer(stream, &indices)?,
                     reference: parameter_buffer(stream, &reference)?,
                     residual: DeviceBuffer::zeroed(stream, selected.len())?,
@@ -242,29 +253,31 @@ impl CudaSccCorrection {
         let (kind, identity, adjacent) =
             self.plan.adopted().admit_frame(metadata, self.identity)?;
         let pure = kind != ChoppedImageKind::Mixed;
-        let mode = if pure && adjacent && self.retained_kind.is_some_and(|old| old != kind) {
+        let route = if pure && adjacent && self.retained_kind.is_some_and(|old| old != kind) {
             if kind == ChoppedImageKind::Fringed {
-                FRINGED
+                ExposureRoute::Fringed
             } else {
-                UNFRINGED
+                ExposureRoute::Unfringed
             }
         } else {
-            0
+            ExposureRoute::Hold
         };
-        self.replay
-            .upload_operand(|b| &b.mode, &[mode], E::DimensionMismatch.into())?;
-        self.replay.process(|rank| match rank {
-            1 => Some(E::NonFiniteInput.into()),
-            2 => Some(E::NonFiniteCorrection.into()),
-            3.. if rank % 2 == 0 => Some(E::CommandOutOfBounds.into()),
-            3.. => Some(E::NonFiniteCorrection.into()),
-            _ => None,
-        })?;
+        let result = self.replay.process_mode(
+            route as usize,
+            AlgorithmProcessResult::complete_with_metadata(metadata),
+            |rank| match rank {
+                1 => Some(E::NonFiniteInput.into()),
+                2 => Some(E::NonFiniteCorrection.into()),
+                3.. if rank % 2 == 0 => Some(E::CommandOutOfBounds.into()),
+                3.. => Some(E::NonFiniteCorrection.into()),
+                _ => None,
+            },
+        )?;
         self.identity = Some(identity);
         self.retained_kind = pure.then_some(kind);
         self.metadata = Some(metadata);
         self.plan.publish();
-        Ok(AlgorithmProcessResult::complete_with_metadata(metadata))
+        Ok(result)
     }
 
     /// Adopt a validated gain and pole transaction without resetting the integrator.
