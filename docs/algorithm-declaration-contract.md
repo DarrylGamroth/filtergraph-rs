@@ -794,11 +794,13 @@ The optical-gain chain exposes synchronization as typed data rather than an
 untyped profile. The dither source publishes its commanded modal vector,
 zero-based estimate-window frame, per-mode phase indices, and window-completion
 flag. The portable estimator declaration MUST validate all three schedule
-signals against its prepared schedule before committing a sample. A skipped
-frame or incompatible period therefore fails before estimate publication and
-requires a coordinated graph reset. Calibration responses are sparse ndarray
-parameters; dither timing remains graph-rebuild configuration because it
-defines carried state and coordinated port behavior.
+signals against its prepared schedule before committing a sample. It MUST
+interrupt the current window when an unexpected in-range frame arrives.
+The next synchronized frame zero starts a fresh window. A coordinated graph
+reset restarts both the dither source and estimator at frame zero. An
+incompatible period fails validation before estimate publication. Calibration
+responses are sparse ndarray parameters. Dither timing remains graph-rebuild
+configuration because it defines carried state and coordinated port behavior.
 
 Optical-gain acceptance criteria and reconstructed-mode assignments form one
 update policy. Their extents determine the update node's port formats, and a

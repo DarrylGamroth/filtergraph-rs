@@ -2,6 +2,9 @@ use cuda_device::atomic::{AtomicOrdering::Relaxed, DeviceAtomicU32, DeviceAtomic
 use cuda_device::float::{add_rn_f32, div_rn_f32, div_rn_f64, mul_rn_f32, sqrt_rn_f64};
 use cuda_device::{DisjointSlice, kernel, launch_contract, thread};
 
+const WINDOW_INTERRUPTED: u32 = 1 << 31;
+const WINDOW_RESTARTED: u32 = u32::MAX - 1;
+
 #[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
 pub fn optical_gain_dither_f32(
@@ -174,6 +177,40 @@ fn quadrature_angle(sine: f32, cosine: f32) -> f32 {
     }
 }
 
+#[inline(always)]
+fn normalized_fraction(value: f32) -> (f32, i32) {
+    const FRACTION: u32 = (1 << 23) - 1;
+    let bits = value.to_bits();
+    let exponent = (bits >> 23) as i32;
+    let mantissa = bits & FRACTION;
+    let (mantissa, exponent) = if exponent == 0 {
+        let shift = mantissa.leading_zeros() - 8;
+        ((mantissa << shift) & FRACTION, -125 - shift as i32)
+    } else {
+        (mantissa, exponent - 126)
+    };
+    (f32::from_bits(0x3f00_0000 | mantissa), exponent)
+}
+
+#[inline(always)]
+fn optical_gain(response: f32, calibration: f32, command: f32) -> f32 {
+    let denominator = mul_rn_f32(calibration, command);
+    if command <= 0.0 || (denominator.is_finite() && denominator >= f32::MIN_POSITIVE) {
+        return div_rn_f32(response, denominator);
+    }
+    if response == 0.0 {
+        return 0.0;
+    }
+    let (rf, re) = normalized_fraction(response);
+    let (cf, ce) = normalized_fraction(calibration);
+    let (af, ae) = normalized_fraction(command);
+    let gain = div_rn_f32(rf, mul_rn_f32(cf, af));
+    // Every difference of three Float32 exponents fits the Float64 normal
+    // range. Widen the final binary scaling to round once to Float32.
+    let scale = f64::from_bits(((1023 + re - ce - ae) as u64) << 52);
+    (f64::from(gain) * scale) as f32
+}
+
 #[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
 pub fn optical_gain_estimate_f32(
@@ -183,6 +220,7 @@ pub fn optical_gain_estimate_f32(
     phases: &[u64],
     completes: &[u8],
     expected_frame: &[DeviceAtomicU64],
+    interrupted: &[DeviceAtomicU32],
     modes: &[[u64; 2]],
     cosines: &[f32],
     sines: &[f32],
@@ -206,41 +244,57 @@ pub fn optical_gain_estimate_f32(
         return;
     };
 
-    // Error ranks preserve declaration validation order across the workgroups.
-    let i = mode as u32;
-    if !command[mode].is_finite() {
-        status[0].fetch_min(i, Relaxed);
-        return;
-    }
-    if !response[mode].is_finite() {
-        status[0].fetch_min(n + i, Relaxed);
-        return;
-    }
+    // All lanes share the window qualifier. The high status bit carries the
+    // resulting interruption flag on any rejection, without obscuring the
+    // first failing phase, input, accumulator, or output index.
     let expected = if first != 0 {
         0
     } else {
         expected_frame[0].load(Relaxed)
     };
-    if frame[0] != expected {
-        status[0].fetch_min(2 * n, Relaxed);
+    let was_interrupted = first == 0 && interrupted[0].load(Relaxed) != 0;
+    let frame = frame[0];
+    let in_range = frame <= i64::MAX as u64 && frame < window[0];
+    let unexpected = frame != expected;
+    let interruption = if was_interrupted || (in_range && unexpected) {
+        WINDOW_INTERRUPTED
+    } else {
+        0
+    };
+    if frame > i64::MAX as u64 {
+        status[0].fetch_min(interruption, Relaxed);
         return;
     }
+    if !in_range || (frame != 0 && interruption != 0) {
+        status[0].fetch_min(interruption | 1, Relaxed);
+        return;
+    }
+    let i = mode as u32;
     let [offset, period] = modes[mode];
-    let phase = expected % period;
+    let phase = frame % period;
     if phases[mode] != phase {
-        status[0].fetch_min(2 * n + 1 + i, Relaxed);
+        let rank = 2 + u32::from(unexpected) * n + i;
+        status[0].fetch_min(interruption | rank, Relaxed);
         return;
     }
-    let terminal = expected + 1 == window[0];
+    let terminal = frame + 1 == window[0];
     if (completes[0] != 0) != terminal {
-        status[0].fetch_min(3 * n + 1, Relaxed);
+        status[0].fetch_min(interruption | (2 + 2 * n + u32::from(terminal)), Relaxed);
+        return;
+    }
+    if !command[mode].is_finite() {
+        status[0].fetch_min(interruption | (4 + 2 * (n + i)), Relaxed);
+        return;
+    }
+    if !response[mode].is_finite() {
+        status[0].fetch_min(interruption | (5 + 2 * (n + i)), Relaxed);
         return;
     }
 
     let index = (offset + phase) as usize;
     let cosine = cosines[index];
     let sine = sines[index];
-    let previous = if expected == 0 {
+    let previous = if frame == 0 {
         [0.0; 4]
     } else {
         committed[mode]
@@ -252,10 +306,13 @@ pub fn optical_gain_estimate_f32(
         add_rn_f32(previous[3], mul_rn_f32(response[mode], sine)),
     ];
     if next.iter().any(|value| !value.is_finite()) {
-        status[0].fetch_min(3 * n + 2 + i, Relaxed);
+        status[0].fetch_min(interruption | (4 * n + 4 + i), Relaxed);
         return;
     }
     *accumulation = next;
+    if mode == 0 && unexpected {
+        status[0].fetch_min(WINDOW_RESTARTED, Relaxed);
+    }
     if !terminal {
         return;
     }
@@ -265,13 +322,10 @@ pub fn optical_gain_estimate_f32(
     let command_amplitude = amplitude(cc, cs);
     let response_amplitude = amplitude(rc, rs);
     if !command_amplitude.is_finite() || !response_amplitude.is_finite() {
-        status[0].fetch_min(4 * n + 2 + i, Relaxed);
+        status[0].fetch_min(interruption | (5 * n + 4 + i), Relaxed);
         return;
     }
-    let gain = div_rn_f32(
-        response_amplitude,
-        mul_rn_f32(calibration[mode], command_amplitude),
-    );
+    let gain = optical_gain(response_amplitude, calibration[mode], command_amplitude);
     let valid = command_amplitude > 0.0 && gain.is_finite() && gain > 0.0;
     let lag = if valid {
         let phase = quadrature_angle(rs, rc) - quadrature_angle(cs, cc);
@@ -286,7 +340,7 @@ pub fn optical_gain_estimate_f32(
         0.0
     };
     if !lag.is_finite() {
-        status[0].fetch_min(4 * n + 2 + i, Relaxed);
+        status[0].fetch_min(interruption | (5 * n + 4 + i), Relaxed);
         return;
     }
     if let Some(output) = command_amplitudes.get_mut(thread::index_1d()) {
@@ -315,9 +369,14 @@ pub fn commit_optical_gain_estimate_f32(
     staged: &[[f32; 4]],
     mut committed: DisjointSlice<[f32; 4]>,
     expected_frame: &[DeviceAtomicU64],
+    interrupted: &[DeviceAtomicU32],
     mut estimate_complete: DisjointSlice<u8>,
 ) {
-    if status[0].load(Relaxed) != u32::MAX {
+    let result = status[0].load(Relaxed);
+    if result != u32::MAX && result != WINDOW_RESTARTED {
+        if thread::index_1d().get() == 0 {
+            interrupted[0].store(u32::from(result & WINDOW_INTERRUPTED != 0), Relaxed);
+        }
         return;
     }
     let terminal = completes[0] != 0;
@@ -328,6 +387,7 @@ pub fn commit_optical_gain_estimate_f32(
     }
     if let Some(output) = estimate_complete.get_mut(thread::index_1d()) {
         *output = u8::from(terminal);
+        interrupted[0].store(0, Relaxed);
         expected_frame[0].store(if terminal { 0 } else { frame[0] + 1 }, Relaxed);
     }
 }

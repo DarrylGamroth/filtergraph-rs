@@ -706,6 +706,18 @@ impl<B> ResidentVector<B> {
     where
         B: Bindings,
     {
+        self.process_frame_with(mode, |_| result, decode_failure)
+    }
+
+    fn process_frame_with(
+        &mut self,
+        mode: usize,
+        publication: impl FnOnce(u64) -> AlgorithmProcessResult,
+        decode_failure: impl FnOnce(u64) -> Option<Error>,
+    ) -> Result<AlgorithmProcessResult, Error>
+    where
+        B: Bindings,
+    {
         self.ensure_healthy()?;
         let candidate = self.published.map_or(0, |slot| 1 - slot);
         let prepared = &*self.prepared;
@@ -726,14 +738,15 @@ impl<B> ResidentVector<B> {
         } else {
             status.iter().all(|&word| word == u32::MAX)
         };
+        let rank = u64::from(status[0]) | (u64::from(*status.get(1).unwrap_or(&0)) << 32);
         if !success {
-            let rank = u64::from(status[0]) | (u64::from(*status.get(1).unwrap_or(&0)) << 32);
             if let Some(error) = decode_failure(rank) {
                 return Err(error);
             }
             self.faulted = true;
             return Err(Error::Invalid("unexpected CUDA vector status"));
         }
+        let result = publication(rank);
         if result.is_complete() {
             self.published = Some(candidate);
         }
