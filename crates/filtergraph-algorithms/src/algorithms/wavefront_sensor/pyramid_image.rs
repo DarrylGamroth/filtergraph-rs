@@ -102,6 +102,17 @@ pub(crate) fn finite(values: &[f32]) -> bool {
     values.iter().all(|v| v.is_finite())
 }
 
+#[inline]
+fn normalized_pupil_difference(a: f32, b: f32, c: f32, d: f32, divisor: f32) -> f32 {
+    let raw = a - b + c - d;
+    if raw.is_finite() {
+        raw / divisor
+    } else {
+        // Match JFG's wider intermediate when finite pixels overflow FP32.
+        ((a as f64 - b as f64 + c as f64 - d as f64) / divisor as f64) as f32
+    }
+}
+
 /// Owned four-pupil calibration. Construction vectors retain JFG column-major meanings.
 #[derive(Clone, Debug)]
 pub struct PyramidImagePlan {
@@ -179,6 +190,29 @@ impl PyramidImagePlan {
     /// Pupil rows and columns.
     pub const fn pupil_size(&self) -> (usize, usize) {
         self.pupil_size
+    }
+    /// Zero-based origin pairs in q1, q2, q3, q4 order.
+    pub const fn pupil_origins(&self) -> &[[usize; 2]; 4] {
+        &self.origins
+    }
+    /// Selected pupil offsets in column-major coordinate order.
+    pub fn selected_offsets(&self) -> &[usize] {
+        &self.selected_offsets
+    }
+    /// Reference X/Y pairs in selected-coordinate order.
+    pub fn reference_signal(&self) -> &[f32] {
+        &self.reference_signal
+    }
+    /// Optical gain X/Y pairs in selected-coordinate order.
+    pub fn optical_gain(&self) -> &[f32] {
+        &self.optical_gain
+    }
+    /// The fixed incidence divisor, when selected instead of current mean valid flux.
+    pub fn incidence_flux(&self) -> Option<f32> {
+        match self.normalization {
+            PyramidImageNormalization::MeanValidFlux => None,
+            PyramidImageNormalization::IncidenceFlux => Some(self.incidence_flux),
+        }
     }
     /// Selected coordinate count in column-major support order.
     pub fn selected_count(&self) -> usize {
@@ -311,9 +345,10 @@ impl PyramidImagePlan {
         let mut finite_signal = true;
         for (i, &offset) in self.selected_offsets.iter().enumerate() {
             let [a, b, c, e] = self.pupil_values(image, offset);
-            let x = self.optical_gain[2 * i] * ((a - b + e - c) / d - self.reference_signal[2 * i]);
+            let x = self.optical_gain[2 * i]
+                * (normalized_pupil_difference(a, b, e, c, d) - self.reference_signal[2 * i]);
             let y = self.optical_gain[2 * i + 1]
-                * ((a - e + b - c) / d - self.reference_signal[2 * i + 1]);
+                * (normalized_pupil_difference(a, e, b, c, d) - self.reference_signal[2 * i + 1]);
             finite_signal &= x.is_finite() & y.is_finite();
             w.staged_signal[2 * i] = x;
             w.staged_signal[2 * i + 1] = y;

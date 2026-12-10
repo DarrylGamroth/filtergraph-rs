@@ -1,0 +1,597 @@
+//! Ordered, device-resident centroid measurements over calibrated detector regions.
+
+use cuda_core::bytemuck::cast_slice;
+use filtergraph_algorithms::{
+    AlgorithmProcessResult, AlgorithmProperties, CenterOfGravityPlan, ProcessError,
+    PropertyAssignment, RegionExtractionPlan, ShackHartmannWeightedCentroidPlan,
+    WeightedCenterOfGravityPlan,
+};
+
+use super::{Arguments, Bindings, PublishedParameter, ResidentVector, slice};
+use crate::{
+    Error,
+    driver::{DeviceBuffer, kernel_slice, parameter_buffer, write_parameter},
+    graph::byte_extent,
+};
+
+/// Prepared Float32 center of gravity of one selected-pixel vector.
+pub type CudaCenterOfGravity = CudaCentroid<CenterOfGravityPlan<f32>>;
+
+/// Prepared weighted Float32 center of gravity of one selected-pixel vector.
+pub type CudaWeightedCenterOfGravity = CudaCentroid<WeightedCenterOfGravityPlan>;
+
+/// Prepared weighted Float32 centroids of rectangular subapertures in a detector image.
+pub type CudaShackHartmannWeightedCentroid = CudaCentroid<ShackHartmannWeightedCentroidPlan>;
+
+/// Device-resident centroid measurement with separately published offset, flux and validity ports.
+pub struct CudaCentroid<P> {
+    replay: ResidentVector<Buffers>,
+    plan: PublishedParameter<P>,
+}
+
+struct Geometry {
+    rows: u32,
+    columns: u32,
+    row_stride: u32,
+    allow_input_padding: bool,
+}
+
+struct Buffers {
+    input: DeviceBuffer<f32>,
+    origins: DeviceBuffer<u32>,
+    coordinates: DeviceBuffer<[f32; 2]>,
+    calibration: DeviceBuffer<[f32; 4]>,
+    weights: DeviceBuffer<f32>,
+    active: DeviceBuffer<u8>,
+    flux: [DeviceBuffer<f32>; 2],
+    validity: [DeviceBuffer<u8>; 2],
+    geometry: Geometry,
+    summary: Option<[DeviceBuffer<f32>; 2]>,
+}
+
+impl Bindings for Buffers {
+    const CHECK_STATUS: bool = false;
+
+    fn launch_lanes(&self) -> Option<usize> {
+        Some(self.calibration.len())
+    }
+
+    fn companion_arguments(
+        &self,
+        slot: usize,
+        output: &DeviceBuffer<f32>,
+        _: &DeviceBuffer<u32>,
+    ) -> Arguments {
+        let summary = self
+            .summary
+            .as_ref()
+            .expect("summary enabled at preparation");
+        super::shack_hartmann_summary::summary_arguments(
+            output,
+            &self.flux[slot],
+            &self.validity[slot],
+            &summary[slot],
+        )
+    }
+
+    fn arguments(
+        &self,
+        slot: usize,
+        _previous: Option<&DeviceBuffer<f32>>,
+        output: &DeviceBuffer<f32>,
+        _status: &DeviceBuffer<u32>,
+    ) -> Arguments {
+        Arguments {
+            slices: vec![
+                slice(&self.input),
+                slice(&self.origins),
+                slice(&self.coordinates),
+                slice(&self.calibration),
+                slice(&self.weights),
+                slice(&self.active),
+                kernel_slice::<[f32; 2]>(output.cu_deviceptr(), (output.len() / 2) as u64),
+                slice(&self.flux[slot]),
+                slice(&self.validity[slot]),
+            ],
+            scalars: vec![
+                self.geometry.rows,
+                self.geometry.columns,
+                self.geometry.row_stride,
+            ],
+        }
+    }
+}
+
+struct Calibration<'a> {
+    origins: &'a [u32],
+    coordinates: &'a [[f32; 2]],
+    reference_and_thresholds: &'a [[f32; 4]],
+    weights: &'a [f32],
+    active: &'a [u8],
+}
+
+fn prepare(
+    device: usize,
+    input_len: usize,
+    geometry: Geometry,
+    calibration: Calibration<'_>,
+    with_summary: bool,
+) -> Result<ResidentVector<Buffers>, Error> {
+    let regions = calibration.origins.len();
+    byte_extent::<[f32; 4]>(regions)?;
+    byte_extent::<[f32; 2]>(calibration.coordinates.len())?;
+    let (largest_input_or_auxiliary_port, companion) = if with_summary {
+        filtergraph_algorithms::ShackHartmannSummaryPlan::new(regions)?;
+        (
+            input_len.max(8),
+            Some(super::Companion::After(
+                super::shack_hartmann_summary::KERNEL,
+            )),
+        )
+    } else {
+        (input_len, None)
+    };
+    ResidentVector::prepare_with_companion(
+        device,
+        largest_input_or_auxiliary_port,
+        2 * regions,
+        "centroid_f32",
+        companion,
+        |stream| {
+            Ok(Buffers {
+                input: DeviceBuffer::zeroed(stream, input_len)?,
+                origins: parameter_buffer(stream, calibration.origins)?,
+                coordinates: parameter_buffer(stream, calibration.coordinates)?,
+                calibration: parameter_buffer(stream, calibration.reference_and_thresholds)?,
+                weights: parameter_buffer(stream, calibration.weights)?,
+                active: parameter_buffer(stream, calibration.active)?,
+                flux: [
+                    DeviceBuffer::zeroed(stream, regions)?,
+                    DeviceBuffer::zeroed(stream, regions)?,
+                ],
+                validity: [
+                    DeviceBuffer::zeroed(stream, regions)?,
+                    DeviceBuffer::zeroed(stream, regions)?,
+                ],
+                geometry,
+                summary: if with_summary {
+                    Some([
+                        DeviceBuffer::zeroed(stream, 8)?,
+                        DeviceBuffer::zeroed(stream, 8)?,
+                    ])
+                } else {
+                    None
+                },
+            })
+        },
+    )
+}
+
+fn prepare_selected_region(
+    device: usize,
+    coordinates: &[[f32; 2]],
+    calibration: [f32; 4],
+    weights: &[f32],
+) -> Result<ResidentVector<Buffers>, Error> {
+    let count = coordinates.len();
+    byte_extent::<f32>(count)?;
+    let geometry = Geometry {
+        rows: 1,
+        columns: count as u32,
+        row_stride: 0,
+        allow_input_padding: false,
+    };
+    prepare(
+        device,
+        count,
+        geometry,
+        Calibration {
+            origins: &[0],
+            coordinates,
+            reference_and_thresholds: &[calibration],
+            weights,
+            active: &[1],
+        },
+        false,
+    )
+}
+
+fn output_extent(expected: usize, actual: usize) -> Error {
+    ProcessError::OutputExtent { expected, actual }.into()
+}
+
+fn coordinates(x: &[f32], y: &[f32]) -> Vec<[f32; 2]> {
+    x.iter().zip(y).map(|(&x, &y)| [x, y]).collect()
+}
+
+fn calibration(reference: [f32; 2], pixel: Option<f32>, flux: f32) -> [f32; 4] {
+    // Every finite pixel passes when thresholding is disabled.
+    [
+        reference[0],
+        reference[1],
+        pixel.unwrap_or(f32::NEG_INFINITY),
+        flux,
+    ]
+}
+
+fn origins(regions: &RegionExtractionPlan<f32>) -> Vec<u32> {
+    // Geometry validates every origin and the caller bounds the input byte extent.
+    regions
+        .origins()
+        .iter()
+        .map(|&(row, col)| (regions.first_pixel() + row * regions.row_stride() + col) as u32)
+        .collect()
+}
+
+fn region_calibration(plan: &ShackHartmannWeightedCentroidPlan) -> Vec<[f32; 4]> {
+    let measurement = plan.sensing().measurement();
+    measurement
+        .reference_slopes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(measurement.pixel_thresholds())
+        .zip(measurement.flux_thresholds())
+        .map(|((reference, &pixel), &flux)| {
+            calibration([reference[0], reference[1]], Some(pixel), flux)
+        })
+        .collect()
+}
+
+impl CudaCenterOfGravity {
+    /// Prepare the detector coordinates and scalar properties.
+    pub fn new(device: usize, plan: &CenterOfGravityPlan<f32>) -> Result<Self, Error> {
+        let coordinates = coordinates(plan.x_coordinates(), plan.y_coordinates());
+        let calibration = calibration(
+            plan.reference_centroid(),
+            plan.pixel_threshold(),
+            plan.flux_threshold(),
+        );
+        Ok(Self {
+            replay: prepare_selected_region(device, &coordinates, calibration, &[])?,
+            plan: PublishedParameter::new(plan.clone()),
+        })
+    }
+
+    /// Adopt finite pair-interleaved X/Y coordinates in selected-pixel order.
+    pub fn replace_coordinates(&mut self, values: &[f32]) -> Result<(), Error> {
+        self.replace(
+            |plan| Ok(plan.with_pair_interleaved_coordinates(values)?),
+            |buffers, _| write_parameter(&buffers.coordinates, cast_slice(values)),
+        )
+    }
+
+    /// Validate and adopt a complete runtime property transaction.
+    pub fn replace_properties(
+        &mut self,
+        assignments: &[PropertyAssignment<'_>],
+    ) -> Result<(), Error> {
+        self.replace(
+            |plan| Ok(plan.prepare_properties(assignments)?),
+            |buffers, plan| {
+                write_parameter(
+                    &buffers.calibration,
+                    &[calibration(
+                        plan.reference_centroid(),
+                        plan.pixel_threshold(),
+                        plan.flux_threshold(),
+                    )],
+                )
+            },
+        )
+    }
+
+    /// Read-only Float32 X/Y centroid offset in the last published measurement.
+    pub fn centroid_offset_device_address(&self) -> Result<u64, Error> {
+        self.replay.output_device_address()
+    }
+
+    /// Download the published X/Y centroid offset.
+    pub fn download_centroid_offset(&mut self, values: &mut [f32; 2]) -> Result<(), Error> {
+        self.download_offsets(values)
+    }
+}
+
+impl CudaWeightedCenterOfGravity {
+    /// Prepare the detector coordinates, dimensionless weights, and scalar properties.
+    pub fn new(device: usize, plan: &WeightedCenterOfGravityPlan) -> Result<Self, Error> {
+        let coordinates = coordinates(plan.x_coordinates(), plan.y_coordinates());
+        let calibration = calibration(
+            plan.reference_centroid(),
+            plan.pixel_threshold(),
+            plan.flux_threshold(),
+        );
+        Ok(Self {
+            replay: prepare_selected_region(device, &coordinates, calibration, plan.weights())?,
+            plan: PublishedParameter::new(plan.clone()),
+        })
+    }
+
+    /// Adopt finite pair-interleaved X/Y coordinates in selected-pixel order.
+    pub fn replace_coordinates(&mut self, values: &[f32]) -> Result<(), Error> {
+        self.replace(
+            |plan| Ok(plan.with_pair_interleaved_coordinates(values)?),
+            |buffers, _| write_parameter(&buffers.coordinates, cast_slice(values)),
+        )
+    }
+
+    /// Adopt one finite nonnegative unnormalized weight per selected pixel.
+    pub fn replace_weights(&mut self, values: &[f32]) -> Result<(), Error> {
+        self.replace(
+            |plan| Ok(plan.with_weights(values)?),
+            |buffers, _| write_parameter(&buffers.weights, values),
+        )
+    }
+
+    /// Validate and adopt a complete runtime property transaction.
+    pub fn replace_properties(
+        &mut self,
+        assignments: &[PropertyAssignment<'_>],
+    ) -> Result<(), Error> {
+        self.replace(
+            |plan| Ok(plan.prepare_properties(assignments)?),
+            |buffers, plan| {
+                write_parameter(
+                    &buffers.calibration,
+                    &[calibration(
+                        plan.reference_centroid(),
+                        plan.pixel_threshold(),
+                        plan.flux_threshold(),
+                    )],
+                )
+            },
+        )
+    }
+
+    /// Read-only Float32 X/Y centroid offset in the last published measurement.
+    pub fn centroid_offset_device_address(&self) -> Result<u64, Error> {
+        self.replay.output_device_address()
+    }
+
+    /// Download the published X/Y centroid offset.
+    pub fn download_centroid_offset(&mut self, values: &mut [f32; 2]) -> Result<(), Error> {
+        self.download_offsets(values)
+    }
+}
+
+impl CudaShackHartmannWeightedCentroid {
+    /// Prepare the image layout and one ordered weighted measurement per subaperture.
+    pub fn new(device: usize, plan: &ShackHartmannWeightedCentroidPlan) -> Result<Self, Error> {
+        Self::prepare_image(device, plan, false)
+    }
+
+    /// Capture weighted centroids followed by their eight-field diagnostic.
+    /// The summary kernel reads the candidate slopes, flux and validity in device memory.
+    pub fn with_summary(
+        device: usize,
+        plan: &ShackHartmannWeightedCentroidPlan,
+    ) -> Result<Self, Error> {
+        Self::prepare_image(device, plan, true)
+    }
+
+    fn prepare_image(
+        device: usize,
+        plan: &ShackHartmannWeightedCentroidPlan,
+        with_summary: bool,
+    ) -> Result<Self, Error> {
+        let regions = plan.sensing().regions();
+        let input_len = regions.image_extent();
+        let (rows, columns) = regions.region_size();
+        let measurement = plan.sensing().measurement();
+
+        byte_extent::<f32>(input_len)?;
+        byte_extent::<f32>(
+            regions
+                .len()
+                .checked_mul(measurement.pixel_count())
+                .ok_or(Error::Invalid("Shack-Hartmann weight extent overflow"))?,
+        )?;
+        let weights: Vec<_> = (0..regions.len())
+            .flat_map(|region| plan.weights(region).unwrap().iter().copied())
+            .collect();
+        // A region with several rows bounds its stride by the validated image extent.
+        let geometry = Geometry {
+            rows: rows as u32,
+            columns: columns as u32,
+            row_stride: if rows == 1 {
+                0
+            } else {
+                regions.row_stride() as u32
+            },
+            allow_input_padding: true,
+        };
+        let replay = prepare(
+            device,
+            input_len,
+            geometry,
+            Calibration {
+                origins: &origins(regions),
+                coordinates: &coordinates(measurement.x_coordinates(), measurement.y_coordinates()),
+                reference_and_thresholds: &region_calibration(plan),
+                weights: &weights,
+                active: cast_slice(measurement.active()),
+            },
+            with_summary,
+        )?;
+        Ok(Self {
+            replay,
+            plan: PublishedParameter::new(plan.clone()),
+        })
+    }
+
+    /// Read-only address of the last complete diagnostic from a graph prepared with
+    /// `with_summary`. Refresh after replay and complete reads before replay or destruction.
+    pub fn summary_device_address(&self) -> Result<u64, Error> {
+        let slot = self.replay.published_slot()?;
+        let summary = self
+            .replay
+            .prepared
+            .buffers
+            .summary
+            .as_ref()
+            .ok_or(Error::Invalid(
+                "centroid graph was prepared without a summary",
+            ))?;
+        Ok(summary[slot].cu_deviceptr())
+    }
+
+    /// Download the optional eight-field diagnostic.
+    pub fn download_summary(&mut self, values: &mut [f32]) -> Result<(), Error> {
+        let address = self.summary_device_address()?;
+        let extent_error = output_extent(8, values.len());
+        self.replay.download(address, 8, values, extent_error)
+    }
+
+    /// Adopt zero-based, pair-interleaved detector row and column origins.
+    pub fn replace_subaperture_origins(&mut self, values: &[u32]) -> Result<(), Error> {
+        self.replace(
+            |plan| Ok(plan.with_u32_subaperture_origins(values)?),
+            |buffers, plan| write_parameter(&buffers.origins, &origins(plan.sensing().regions())),
+        )
+    }
+
+    /// Adopt pair-interleaved X/Y coordinates shared across subapertures.
+    pub fn replace_coordinates(&mut self, values: &[f32]) -> Result<(), Error> {
+        self.replace(
+            |plan| Ok(plan.with_pair_interleaved_coordinates(values)?),
+            |buffers, _| write_parameter(&buffers.coordinates, cast_slice(values)),
+        )
+    }
+
+    /// Adopt pair-interleaved reference X/Y slopes.
+    pub fn replace_reference_slopes(&mut self, values: &[f32]) -> Result<(), Error> {
+        self.replace(
+            |plan| Ok(plan.with_reference_slopes(values)?),
+            |buffers, plan| write_parameter(&buffers.calibration, &region_calibration(plan)),
+        )
+    }
+
+    /// Adopt pair-interleaved pixel and flux thresholds for each subaperture.
+    pub fn replace_thresholds(&mut self, values: &[f32]) -> Result<(), Error> {
+        self.replace(
+            |plan| Ok(plan.with_pair_interleaved_thresholds(values)?),
+            |buffers, plan| write_parameter(&buffers.calibration, &region_calibration(plan)),
+        )
+    }
+
+    /// Adopt the active mask. Inactive subapertures keep their measured flux and validity.
+    pub fn replace_active(&mut self, values: &[bool]) -> Result<(), Error> {
+        self.replace(
+            |plan| Ok(plan.with_active(values)?),
+            |buffers, _| write_parameter(&buffers.active, cast_slice(values)),
+        )
+    }
+
+    /// Adopt one row-major dimensionless weight bank in subaperture, selected-pixel order.
+    pub fn replace_weights(&mut self, values: &[f32]) -> Result<(), Error> {
+        self.replace(
+            |plan| Ok(plan.with_weights(values)?),
+            |buffers, _| write_parameter(&buffers.weights, values),
+        )
+    }
+
+    /// Read-only pair-interleaved Float32 X/Y slopes in the last published image measurement.
+    pub fn slopes_device_address(&self) -> Result<u64, Error> {
+        self.replay.output_device_address()
+    }
+
+    /// Download pair-interleaved Float32 X/Y subaperture slopes.
+    pub fn download_slopes(&mut self, values: &mut [f32]) -> Result<(), Error> {
+        self.download_offsets(values)
+    }
+}
+
+impl<P> CudaCentroid<P> {
+    /// Borrow the adopted CPU calibration plan.
+    pub fn plan(&self) -> &P {
+        self.plan.adopted()
+    }
+
+    /// Borrow the exact calibration used in the last published measurement.
+    pub fn published_plan(&self) -> Option<&P> {
+        self.plan.published()
+    }
+
+    fn replace(
+        &mut self,
+        update: impl FnOnce(&P) -> Result<P, Error>,
+        upload: impl FnOnce(&Buffers, &P) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.replay.ensure_healthy()?;
+        let next = update(self.plan.adopted())?;
+        let transfer = upload(&self.replay.prepared.buffers, &next);
+        self.replay.faulted = matches!(transfer, Err(Error::Driver(_)));
+        transfer?;
+        self.plan.adopt(next);
+        Ok(())
+    }
+
+    /// Fixed writable device address in the prepared device's primary CUDA context.
+    /// Complete external writes before replay, host upload or destruction. After a
+    /// driver failure, establish quiescence before reusing any device address.
+    pub fn input_device_address(&self) -> u64 {
+        self.replay.prepared.buffers.input.cu_deviceptr()
+    }
+
+    /// Upload one complete image or selected-pixel vector in the prepared input layout.
+    pub fn upload_input(&mut self, input: &[f32]) -> Result<(), Error> {
+        let expected = self.replay.prepared.buffers.input.len();
+        let input = if self.replay.prepared.buffers.geometry.allow_input_padding {
+            &input[..input.len().min(expected)]
+        } else {
+            input
+        };
+        self.replay.upload_operand(
+            |b| &b.input,
+            input,
+            ProcessError::InputExtent {
+                expected,
+                actual: input.len(),
+            }
+            .into(),
+        )
+    }
+
+    /// Publish offsets, flux, and validity together. Invalid measurements publish zero offsets.
+    pub fn process(&mut self) -> Result<AlgorithmProcessResult, Error> {
+        let result = self.replay.process(|_| None)?;
+        self.plan.publish();
+        Ok(result)
+    }
+
+    /// Read-only Float32 flux port. Reacquire its address after each replay.
+    /// Finish external reads before replay or destruction.
+    pub fn flux_device_address(&self) -> Result<u64, Error> {
+        let slot = self.replay.published_slot()?;
+        Ok(self.replay.prepared.buffers.flux[slot].cu_deviceptr())
+    }
+
+    /// Read-only validity port, with one byte (0 or 1) per measurement.
+    /// Reacquire its address after replay. Finish external reads before replay or destruction.
+    pub fn validity_device_address(&self) -> Result<u64, Error> {
+        let slot = self.replay.published_slot()?;
+        Ok(self.replay.prepared.buffers.validity[slot].cu_deviceptr())
+    }
+
+    /// Download the published Float32 flux port.
+    pub fn download_flux(&mut self, values: &mut [f32]) -> Result<(), Error> {
+        let error = output_extent(self.replay.extent() / 2, values.len());
+        self.replay
+            .download_port(|b, slot| &b.flux[slot], values, error)
+    }
+
+    /// Download the published validity port as canonical Boolean bytes (zero or one).
+    pub fn download_validity(&mut self, values: &mut [u8]) -> Result<(), Error> {
+        let error = output_extent(self.replay.extent() / 2, values.len());
+        self.replay
+            .download_port(|b, slot| &b.validity[slot], values, error)
+    }
+
+    fn download_offsets(&mut self, values: &mut [f32]) -> Result<(), Error> {
+        let error = output_extent(self.replay.extent(), values.len());
+        self.replay.download_output(values, error)
+    }
+
+    /// Retain adopted calibration and the last publication. Centroiding has no temporal state.
+    pub fn reset(&mut self) {}
+}

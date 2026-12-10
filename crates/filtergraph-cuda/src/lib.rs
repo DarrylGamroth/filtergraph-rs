@@ -31,7 +31,13 @@ pub use pdm_offset::CudaPdmOffsetGraph;
 pub use replay::PyramidPupilReconstruction;
 #[cfg(feature = "device-buffers")]
 pub use replay::device::DevicePyramidPupilReconstruction;
+pub use resident_vector::centroid::{
+    CudaCenterOfGravity, CudaShackHartmannWeightedCentroid, CudaWeightedCenterOfGravity,
+};
 pub use resident_vector::curvature::CudaCurvature;
+pub use resident_vector::differential_pupils::{CudaBiOEdgeImage, CudaPyramidImage};
+pub use resident_vector::shack_hartmann_summary::CudaShackHartmannSummary;
+pub use resident_vector::zernike::CudaZernikePupilSignal;
 pub use signed_calibration::CudaPixelCalibrationF32;
 pub use vdm_shape_offset::CudaVdmShapeOffset;
 pub use vector::CudaVectorGraph;
@@ -50,6 +56,27 @@ use gpu::{DeviceMatrix, Gpu};
 pub enum Error {
     #[error("{0}")]
     Invalid(&'static str),
+    #[error(transparent)]
+    ZernikePupilSignal(#[from] filtergraph_algorithms::ZernikePupilSignalError),
+    #[error(transparent)]
+    CenterOfGravity(#[from] filtergraph_algorithms::CenterOfGravityPlanError),
+    #[error(transparent)]
+    WeightedCenterOfGravity(#[from] filtergraph_algorithms::WeightedCenterOfGravityPlanError),
+    #[error(transparent)]
+    ShackHartmannWeightedCentroid(
+        #[from] filtergraph_algorithms::ShackHartmannWeightedCentroidError,
+    ),
+    #[error(transparent)]
+    CentroidProperty(
+        #[from]
+        filtergraph_algorithms::PropertyError<filtergraph_algorithms::CenterOfGravityPlanError>,
+    ),
+    #[error(transparent)]
+    PyramidImage(#[from] filtergraph_algorithms::PyramidImageError),
+    #[error(transparent)]
+    BiOEdgeImage(#[from] filtergraph_algorithms::BiOEdgeImageError),
+    #[error(transparent)]
+    ShackHartmannSummary(#[from] filtergraph_algorithms::ShackHartmannSummaryError),
     #[error(transparent)]
     Curvature(#[from] filtergraph_algorithms::CurvaturePairedSignalError),
     #[error(transparent)]

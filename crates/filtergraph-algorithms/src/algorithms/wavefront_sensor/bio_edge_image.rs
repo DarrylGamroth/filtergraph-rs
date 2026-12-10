@@ -94,6 +94,14 @@ impl BiOEdgeImagePlan {
     pub fn selected_count(&self) -> usize {
         self.pupils.selected_count()
     }
+    /// Four-pupil geometry and differential calibration.
+    pub const fn pupils(&self) -> &PyramidImagePlan {
+        &self.pupils
+    }
+    /// The calibration signature required on an acquired frame.
+    pub const fn calibration_signature(&self) -> u64 {
+        self.calibration_signature
+    }
     /// Allocate fixed output and reduction scratch.
     pub fn workspace(&self) -> BiOEdgeImageWorkspace {
         BiOEdgeImageWorkspace {
