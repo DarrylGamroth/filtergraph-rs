@@ -566,7 +566,7 @@ impl<B> ResidentVector<B> {
         Ok(submission?)
     }
 
-    pub(crate) fn process(
+    fn process(
         &mut self,
         decode_failure: impl FnOnce(u32) -> Option<Error>,
     ) -> Result<AlgorithmProcessResult, Error>
