@@ -33,6 +33,7 @@ pub use pyramid_blocks::CudaPyramidPupils;
 pub use replay::PyramidPupilReconstruction;
 #[cfg(feature = "device-buffers")]
 pub use replay::device::DevicePyramidPupilReconstruction;
+pub use resident_vector::calibration_probe::{CudaCalibrationProbe, CudaDocrimeExcitation};
 pub use resident_vector::centroid::{
     CudaCenterOfGravity, CudaShackHartmannImage, CudaShackHartmannWeightedCentroid,
     CudaWeightedCenterOfGravity,
@@ -71,6 +72,12 @@ pub enum Error {
     PyramidPixels(#[from] filtergraph_algorithms::PyramidPixelError),
     #[error(transparent)]
     PyramidPixelParameters(#[from] filtergraph_algorithms::PyramidPixelImagePreparationError),
+    #[error(transparent)]
+    CalibrationProbe(#[from] filtergraph_algorithms::CalibrationProbePlanError),
+    #[error(transparent)]
+    ModalPushPull(#[from] filtergraph_algorithms::ModalPushPullPlanError),
+    #[error(transparent)]
+    DocrimeExcitation(#[from] filtergraph_algorithms::DocrimeExcitationPlanError),
     #[error(transparent)]
     ZernikePupilSignal(#[from] filtergraph_algorithms::ZernikePupilSignalError),
     #[error(transparent)]

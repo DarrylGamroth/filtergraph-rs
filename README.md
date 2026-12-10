@@ -278,7 +278,7 @@ the column-major signal from `output_device_address()` after completion.
 ### CPU and CUDA algorithm coverage
 
 The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. Forty-eight have Rust CUDA execution paths with the scopes shown below.
+declarations. Fifty-three have Rust CUDA execution paths with the scopes shown below.
 
 | CUDA API | Scientific operations | Scope |
 | --- | --- | --- |
@@ -304,11 +304,13 @@ declarations. Forty-eight have Rust CUDA execution paths with the scopes shown b
 | `CudaDenseVectorReconstructor` | `dense-vector-reconstructor-f32`, `scc-reconstructor-f32` | Resident ordered input and output, with replaceable row-major `fp32` matrices and cuBLAS |
 | `CudaMlLlowfs` | `ml-llowfs-f32` | Normalization and inference for the legacy preset or a prepared SimpleChains topology with resident model parameters |
 | `CudaSccCorrection` | `scc-correction-f32` | Rolling correction with explicit exposure metadata, resident exposure history, phase response, integration and command limits |
+| `CudaCalibrationProbe` | `modal-push-pull-f32`, `zonal-push-pull-f32`, `hadamard-push-pull-f32` | Excitation, zero-based pattern index, polarity and cycle completion share one replay |
+| `CudaDocrimeExcitation` | `docrime-excitation-f32`, `docrime-binary-excitation-f32` | Continuous and binary DO-CRIME sources with deterministic resident SplitMix64 state |
 | `CudaFrameDelay` | `frame-delay-f32` | Device-resident ring indexed by successful local adoptions |
 | `CudaLeakyIntegrator` | `leaky-integrator-f32` | Runtime properties with committed recurrence state retained on the device |
 | `CudaClosedLoopIntegrator` | `closed-loop-integrator-f32` | Paired device correction and controller state with preceding-frame constraint feedback |
 
-The other 40 declarations still require CUDA implementations. The released FGN
+The other 35 declarations still require CUDA implementations. The released FGN
 bundle selects CPU implementations. These CUDA paths are available through
 the Rust API.
 
@@ -337,6 +339,13 @@ For selected FP32 pixels `[16777216, 1, -16777216, 2]`, the ordered mean
 is 0.5 and the tree mean is 0.75. For `[MAX, MAX, -MAX, -MAX]`, ordered
 summation rejects the nonfinite normalization. The tree publishes an epsilon
 divisor and a zero signal.
+
+Calibration sources publish with one kernel and zero replay transfers.
+Push/pull calibration computes each command coordinate from its calibrated
+modal bank, zonal amplitude or Hadamard sign. Its three scalar step ports
+share a 16-byte device record. DO-CRIME uses the CPU implementation's
+indexed SplitMix64 sequence. Source reset selects an initial graph, while
+amplitude or modal-command replacement preserves the next sequence step.
 
 Temporal replays retain their last published device buffers across numerical
 rejections and resets. A positive frame delay validates the complete input

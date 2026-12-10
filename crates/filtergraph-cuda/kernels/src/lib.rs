@@ -2,6 +2,7 @@
 #![deny(unsafe_code, unsafe_op_in_unsafe_fn, unfulfilled_lint_expectations)]
 
 mod assembler;
+mod calibration_probe;
 mod centroid;
 mod command_conditioning;
 mod curvature;
