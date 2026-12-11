@@ -125,9 +125,15 @@ same scientific plans as CPU, prepares new device storage, and reclaims the
 retired graph before preparing another replacement. Budget for both active
 and replacement storage. At adoption, pyramid normalization and integrators
 transfer committed history on the device. Biquad coefficient updates reset
-history as on CPU. If history transfer fails, the host may already report
-the new generation. Processing fails closed until the host recreates the
-instance. A reset does not clear this fault.
+history as on CPU. The host reports the new active generation only after the
+transfer succeeds. A failed transfer leaves the previous generation active
+and inhibits processing until the host recreates the instance. A driver or
+cuBLAS execution fault also requires recreation. Preparation reports driver
+loading and device setup errors on the control thread.
+
+CUDA calls during preparation, processing, replacement and destruction
+restore the calling thread’s CUDA context, including a previously unbound
+thread. Other plugins can share the same host thread.
 
 **Timing.** The data loop waits for CUDA, including during history transfer.
 This path is experimental and does not meet the nonblocking execution and
@@ -255,8 +261,10 @@ python3 scripts/test_fgn_release_panic.py
 On a GPU host add `--cuda` to the declaration command to exercise the second
 shared library against the same C host. A host with
 `SPA_FGN_MEASUREMENT_SOURCE_SUPPORTED` also tests active-subaperture priming,
-pyramid priming and rejection of incomplete SCC pairs. Run the CUDA adapter
-tests separately with
+pyramid priming and rejection of incomplete SCC pairs. The workspace
+all-features test runs the portable configuration check on hosts without a GPU.
+
+Run the full CUDA adapter suite with
 
 ```sh
 cargo test --release --locked -p filtergraph-fgn-bundle \

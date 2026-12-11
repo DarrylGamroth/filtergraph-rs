@@ -305,6 +305,7 @@ name = "filtergraph-fgn-bundle"
 version = "0.3.4"
 dependencies = [
  "crossbeam-utils",
+ "cuda-bindings",
  "filtergraph-algorithms",
  "filtergraph-cuda",
  "filtergraph-fgn",

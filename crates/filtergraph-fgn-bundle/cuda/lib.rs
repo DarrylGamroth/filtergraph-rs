@@ -2,6 +2,9 @@
 //! owns links, parameter transactions, metadata and feedback scheduling.
 //! Every callback waits for its own device work and all host outputs.
 mod adapter;
+mod context;
+#[cfg(test)]
+mod context_tests;
 #[cfg(test)]
 mod tests;
 #[path = "../src/version.rs"]
@@ -516,15 +519,14 @@ impl Execution for SccPixelResidualF32 {
         inputs.finish()?;
         outputs.finish()?;
         device.upload_inputs(difference, validity)?;
-        let result = device.process(status, None).map_err(|error| {
-            if let Error::SccPixelResidual(error) = error
-                && Self::SAMPLE_REJECTION
-                    .is_some_and(|reject| reject(&DeclarationProcessError::Algorithm(error)))
+        let result = device.process(status, None).map_err(|error| match error {
+            Error::SccPixelResidual(reason)
+                if Self::SAMPLE_REJECTION
+                    .is_some_and(|reject| reject(&DeclarationProcessError::Algorithm(reason))) =>
             {
                 Failure::Rejected
-            } else {
-                Failure::Invalid
             }
+            error => error.into(),
         })?;
         device.download_output(residuals)?;
         device.download_validity(bytes)?;

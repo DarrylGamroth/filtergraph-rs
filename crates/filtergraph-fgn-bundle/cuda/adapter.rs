@@ -3,6 +3,7 @@
 //! loop owns the active device workspace.
 use std::marker::PhantomData;
 
+use super::context::{self, Device};
 use crossbeam_utils::atomic::AtomicCell;
 use filtergraph_algorithms::{
     AlgorithmConfiguration, AlgorithmDeclaration, AlgorithmInput, AlgorithmInputs,
@@ -35,6 +36,7 @@ pub(super) trait Execution:
         Ok(())
     }
 
+    // Reset host-side replay state. Device work belongs in execute.
     fn clear(_device: &mut Self::Device) {}
 }
 
@@ -42,6 +44,7 @@ pub(super) trait Execution:
 pub(super) enum Failure {
     Invalid,
     Rejected,
+    Device,
 }
 use Failure::Invalid;
 impl From<PortError> for Failure {
@@ -50,8 +53,15 @@ impl From<PortError> for Failure {
     }
 }
 impl From<Error> for Failure {
-    fn from(_: Error) -> Self {
-        Invalid
+    fn from(error: Error) -> Self {
+        match error {
+            Error::MissingLibrary(_)
+            | Error::IncompatibleRuntime
+            | Error::Driver(_)
+            | Error::Blas(_)
+            | Error::Faulted => Self::Device,
+            _ => Invalid,
+        }
     }
 }
 
@@ -64,11 +74,11 @@ pub(super) struct Plan<D: Execution> {
     initial: Option<D::Configuration>,
     // Control installs a new graph. The data loop hands back the old one
     // before the publication store admits another preparation.
-    exchange: AtomicCell<Option<Box<D::Device>>>,
+    exchange: AtomicCell<Option<Box<Device<D::Device>>>>,
 }
 
 pub(super) struct Workspace<D: Execution> {
-    device: Box<D::Device>,
+    device: Box<Device<D::Device>>,
     failed: bool,
 }
 
@@ -77,7 +87,7 @@ impl<D: Execution> Plan<D> {
         // Reclaim the retired device allocations on the control thread before
         // allocating another generation. The active device lives in Workspace.
         drop(self.exchange.take());
-        let device = Box::new(D::capture(&scientific, self.initial.clone())?);
+        let device = Device::capture(|| D::capture(&scientific, self.initial.clone()))?;
         Ok(Self {
             scientific,
             initial: self.initial.clone(),
@@ -101,6 +111,9 @@ impl<D: Execution> AlgorithmDeclaration for Cuda<D> {
     const PORTS: &'static [AlgorithmPort] = D::PORTS;
     const DATA_LOOP_RESET: bool = D::DATA_LOOP_RESET;
 
+    const PLAN_TRANSITION: Option<fn(&Self::Plan, &mut Self::Workspace) -> Result<(), Failure>> =
+        Some(Self::inherit);
+
     const SAMPLE_REJECTION: Option<fn(&Failure) -> bool> = if D::SAMPLE_REJECTION.is_some() {
         Some(|error| matches!(error, Failure::Rejected))
     } else {
@@ -116,10 +129,10 @@ impl<D: Execution> AlgorithmDeclaration for Cuda<D> {
     }
 
     fn prepare(config: Self::Configuration) -> Result<PreparedAlgorithm<Self>, Failure> {
-        const { assert!(AtomicCell::<Option<Box<D::Device>>>::is_lock_free()) };
+        const { assert!(AtomicCell::<Option<Box<Device<D::Device>>>>::is_lock_free()) };
         let initial = D::initial(&config);
         let (scientific, _, formats) = D::prepare(config).map_err(|_| Invalid)?.into_parts();
-        let device = Box::new(D::capture(&scientific, initial.clone())?);
+        let device = Device::capture(|| D::capture(&scientific, initial.clone()))?;
         Ok(PreparedAlgorithm::new(
             Plan {
                 scientific,
@@ -152,18 +165,10 @@ impl<D: Execution> AlgorithmDeclaration for Cuda<D> {
             .map_err(DeclarationParameterError::Algorithm)
     }
 
-    fn plan_adopted(plan: &Self::Plan, state: &mut Self::Workspace) {
-        let Some(mut next) = plan.exchange.take() else {
-            state.failed = true;
-            return;
-        };
-        state.failed |= D::inherit(&mut next, &state.device).is_err();
-        std::mem::swap(&mut next, &mut state.device);
-        plan.exchange.store(Some(next));
-    }
-
     fn reset(_: &Self::Plan, state: &mut Self::Workspace) {
-        D::clear(&mut state.device);
+        if !state.failed {
+            D::clear(state.device.get_mut());
+        }
     }
 
     fn process(
@@ -173,9 +178,35 @@ impl<D: Execution> AlgorithmDeclaration for Cuda<D> {
         outputs: AlgorithmOutputs<'_, '_>,
     ) -> Result<AlgorithmProcessResult, Failure> {
         if state.failed {
-            return Err(Invalid);
+            return Err(Failure::Device);
         }
-        D::execute(&mut state.device, inputs, outputs)
+        let result = context::preserve(|| D::execute(state.device.get_mut(), inputs, outputs));
+        state.failed = matches!(result, Err(Failure::Device));
+        result
+    }
+}
+
+impl<D: Execution> Cuda<D> {
+    fn inherit(plan: &Plan<D>, state: &mut Workspace<D>) -> Result<(), Failure> {
+        if state.failed {
+            return Err(Failure::Device);
+        }
+        let Some(mut next) = plan.exchange.take() else {
+            state.failed = true;
+            return Err(Invalid);
+        };
+        let result = context::preserve(|| {
+            D::inherit(next.get_mut(), state.device.get()).map_err(Failure::from)
+        });
+        if result.is_ok() {
+            std::mem::swap(&mut next, &mut state.device);
+        } else {
+            state.failed = true;
+        }
+        // Control reclaims the previous device on success and the rejected
+        // candidate on failure. Neither branch destroys a device here.
+        plan.exchange.store(Some(next));
+        result
     }
 }
 
@@ -202,6 +233,9 @@ where
     D::Plan: AlgorithmProperties,
 {
     type PropertyError = Failure;
+
+    const WORKSPACE_TRANSITION_ERROR: Option<fn() -> Failure> = Some(|| Failure::Device);
+
     fn property_info(&self, index: usize) -> Option<PropertyInfo<'static>> {
         self.scientific.property_info(index)
     }
@@ -214,5 +248,65 @@ where
             .prepare_properties(assignments)
             .map_err(|_| Invalid)?;
         self.replacement(scientific)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use filtergraph_algorithms::{
+        ValidityGatedClosedLoopIntegratorF32, ValidityGatedClosedLoopIntegratorF32Configuration,
+    };
+
+    impl Execution for ValidityGatedClosedLoopIntegratorF32 {
+        type Device = f32;
+
+        fn capture(
+            plan: &Self::Plan,
+            _: Option<Self::Configuration>,
+        ) -> Result<Self::Device, Error> {
+            Ok(plan.gain())
+        }
+
+        fn execute(
+            _: &mut Self::Device,
+            _: AlgorithmInputs<'_, '_>,
+            _: AlgorithmOutputs<'_, '_>,
+        ) -> Result<AlgorithmProcessResult, Failure> {
+            unreachable!("failed history transfer must stop device processing")
+        }
+
+        fn inherit(next: &mut Self::Device, _: &Self::Device) -> Result<(), Error> {
+            *next = f32::NAN;
+            Err(Error::Invalid("injected history transfer failure"))
+        }
+    }
+
+    #[test]
+    #[ignore = "requires CUDA context"]
+    fn failed_native_history_transfer_retains_the_old_plan_and_device() {
+        type Integrator = Cuda<ValidityGatedClosedLoopIntegratorF32>;
+        let mut prepared = Integrator::prepare(ValidityGatedClosedLoopIntegratorF32Configuration {
+            state_length: 1,
+            validity_length: 1,
+            validity_schema: "test.validity/1".into(),
+        })
+        .unwrap();
+        let replacement = [PropertyAssignment {
+            id: 0,
+            value: PropertyValue::Float(0.5),
+        }];
+
+        assert!(matches!(
+            prepared.replace_properties(&replacement),
+            Err(Failure::Device)
+        ));
+        assert_eq!(prepared.plan().scientific.gain(), 1.0);
+        assert_eq!(*prepared.workspace().device.get(), 1.0);
+        prepared.reset();
+        assert!(matches!(
+            prepared.process(&[], &mut []),
+            Err(Failure::Device)
+        ));
     }
 }

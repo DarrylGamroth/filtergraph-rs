@@ -154,6 +154,61 @@ fn long(runtime: &PropertyParameterRuntime<MixedPlan>, id: u32) -> i64 {
 }
 
 #[test]
+fn observers_see_the_old_plan_during_workspace_transition() {
+    let runtime = PropertyParameterRuntime::new(MixedPlan {
+        gain: 1.0,
+        parameter: Arc::from([0.0]),
+    })
+    .unwrap();
+    let assignment = float_property(2.0);
+    let mut token = core::ptr::null_mut();
+    // SAFETY: the assignment and writable token slot are live for this callback.
+    assert_eq!(
+        unsafe { runtime.prepare_properties(&assignment, 1, &mut token) },
+        0
+    );
+    // SAFETY: the token belongs to this runtime and is consumed once.
+    unsafe { runtime.commit_properties(token) };
+    let revision = runtime.revision();
+    assert_eq!(revision & 1, 0);
+
+    let (entered, transitioning) = std::sync::mpsc::channel();
+    let (resume, released) = std::sync::mpsc::channel();
+    thread::scope(|scope| {
+        let runtime = &runtime;
+        let transition = scope.spawn(move || {
+            runtime.try_adopt_with(|candidate| {
+                entered.send(candidate.gain).unwrap();
+                released.recv().unwrap();
+                true
+            })
+        });
+        let candidate = transitioning.recv().unwrap();
+        let current = runtime.property(0).unwrap();
+        // SAFETY: property 0 is a float.
+        let gain = unsafe { current.value.float_value };
+        let generation = long(runtime, ACTIVE_GENERATION_ID);
+        let visible_revision = runtime.revision();
+        let preparation = runtime.prepare_parameter_with(Some(1), |_| {
+            Ok::<_, ()>(MixedPlan {
+                gain: 1.0,
+                parameter: Arc::from([5.0]),
+            })
+        });
+        resume.send(()).unwrap();
+        assert_eq!(transition.join().unwrap(), Ok(true));
+        assert_eq!(candidate, 2.0);
+        assert_eq!(gain, 1.0);
+        assert_eq!(generation, 0);
+        assert_eq!(visible_revision, revision);
+        assert_eq!(preparation, Err(abi::EBUSY));
+    });
+    assert_eq!(runtime.active_plan().gain, 2.0);
+    assert_eq!(long(&runtime, ACTIVE_GENERATION_ID), 1);
+    assert_eq!(runtime.revision(), revision + 2);
+}
+
+#[test]
 fn property_and_parameter_updates_share_one_bounded_plan_owner() {
     let initial_parameter: Arc<[f32]> = Arc::from([1.0, 2.0]);
     let runtime = PropertyParameterRuntime::new(MixedPlan {

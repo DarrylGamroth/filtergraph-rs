@@ -1698,14 +1698,18 @@ where
         usable.then_some(identity)
     }
 
-    fn adopt_plan(&self, workspace: &mut D::Workspace) {
-        if self
-            .plans
-            .adopt_with(|plan| D::plan_adopted(plan, workspace))
-            && let Some(priming) = &self.priming
-        {
+    fn adopt_plan(&self, workspace: &mut D::Workspace) -> Result<(), i32> {
+        let adopted = if let Some(transition) = D::PLAN_TRANSITION {
+            self.plans
+                .try_adopt_with(|plan| transition(plan, workspace).is_ok())?
+        } else {
+            self.plans
+                .adopt_with(|plan| D::plan_adopted(plan, workspace))
+        };
+        if adopted && let Some(priming) = &self.priming {
             priming.plan_adopted(&self.plans);
         }
+        Ok(())
     }
 
     fn process_impl(
@@ -1722,7 +1726,7 @@ where
         }
         // SAFETY: FGN serializes the data-loop call and reset for this instance.
         let workspace = unsafe { &mut *self.workspace.get() };
-        self.adopt_plan(workspace);
+        self.adopt_plan(workspace)?;
         if let Some(priming) = &self.priming {
             priming.check_initial_plan(&self.plans)?;
         }
@@ -2176,7 +2180,7 @@ where
 
     fn adopt_props(&self) {
         // SAFETY: FGN adopts plans on the serialized data loop before node processing.
-        self.adopt_plan(unsafe { &mut *self.workspace.get() });
+        let _ = self.adopt_plan(unsafe { &mut *self.workspace.get() });
     }
 
     fn activate(&self) -> Result<(), i32> {
@@ -2282,7 +2286,7 @@ where
     fn adopt_parameters(&self) {
         // SAFETY: graph-transaction adoption runs on the same serialized data
         // owner immediately before node processing.
-        self.adopt_plan(unsafe { &mut *self.workspace.get() });
+        let _ = self.adopt_plan(unsafe { &mut *self.workspace.get() });
     }
 
     unsafe fn commit_parameter(&self, prepared: *mut c_void) {

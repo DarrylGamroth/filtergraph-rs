@@ -513,6 +513,14 @@ pub trait PlanStore: FgnProperties {
         }
     }
 
+    /// Reconcile the workspace before exposing a requested plan. Rejection
+    /// returns `EFAULT` and prevents later adoption by the two-slot stores.
+    /// Stores that stage replacements for a fallible declaration must
+    /// override this method. Fixed stores have no transition to perform.
+    fn try_adopt_with(&self, _transition: impl FnOnce(&Self::Plan) -> bool) -> Result<bool, i32> {
+        Ok(false)
+    }
+
     /// Prepare a complete plan replacement from one sparse ndarray parameter.
     ///
     /// Stores without a parameter publication surface return `EINVAL` without
@@ -559,7 +567,11 @@ where
     }
 
     fn adopt_with(&self, adopted: impl FnOnce(&P)) -> bool {
-        self.adopt_requested(adopted)
+        self.adopt_requested(|_| true, adopted).unwrap_or(false)
+    }
+
+    fn try_adopt_with(&self, transition: impl FnOnce(&P) -> bool) -> Result<bool, i32> {
+        self.adopt_requested(transition, |_| {})
     }
 }
 
