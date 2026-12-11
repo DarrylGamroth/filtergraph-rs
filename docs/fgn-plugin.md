@@ -75,6 +75,8 @@ a chain, build the plugin with `--features filtergraph-fgn/preserve-acquisition-
 The adapter adds optional layouts to data inputs that supply output metadata.
 The host must support those native layouts, and downstream ports must negotiate
 storage for preserved records. The detector supplies their values.
+Pass `--preserve-acquisition-metadata` to `scripts/test_fgn_declaration.py` to
+test the opt-in CPU plugin. Add `--cuda` to run the same native CUDA checks.
 
 ## CUDA nodes in a PipeWire filter chain
 

@@ -1390,13 +1390,18 @@ int main(int argc, char *argv[])
 	char config[4096];
 	int res;
 
+	const bool preserve_acquisition = argc > 2 &&
+			strcmp(argv[argc - 1], "--preserve-acquisition-metadata") == 0;
+	if (preserve_acquisition)
+		argc--;
+
 	if (argc == 3 && strcmp(argv[2], "--cuda") == 0) {
 		/* Use the same native fixtures and assertions for both plugins. */
 #ifdef SPA_FGN_MEASUREMENT_SOURCE_SUPPORTED
 		test_sensor_priming(argv[1], true);
 		test_sensor_priming(argv[1], false);
 		test_scc_rejection_withdraws_priming(argv[1]);
-		test_independent_controller_retention(argv[1]);
+		test_independent_controller_retention(argv[1], preserve_acquisition);
 #endif
 		test_controller_priming(argv[1]);
 		test_acquisition_chopped_declaration(argv[1]);
@@ -1466,7 +1471,7 @@ int main(int argc, char *argv[])
 	test_sensor_priming(argv[1], true);
 	test_sensor_priming(argv[1], false);
 	test_scc_rejection_withdraws_priming(argv[1]);
-	test_independent_controller_retention(argv[1]);
+	test_independent_controller_retention(argv[1], preserve_acquisition);
 #endif
 	test_modal_lqg(argv[1]);
 	test_pyramid_pupil_flux(argv[1]);

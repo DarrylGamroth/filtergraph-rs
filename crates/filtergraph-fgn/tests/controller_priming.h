@@ -198,7 +198,7 @@ static void test_scc_rejection_withdraws_priming(const char *plugin)
 	spa_fgn_graph_free(graph);
 }
 
-static void test_independent_controller_retention(const char *plugin)
+static void test_independent_controller_retention(const char *plugin, bool preserve_acquisition)
 {
 	struct spa_fgn_graph *graph = NULL;
 	struct raw_test_buffer left, right, combined, observation;
@@ -267,7 +267,13 @@ static void test_independent_controller_retention(const char *plugin)
 	assert(output_sample.identity.sequence == 2);
 	assert(output_sample.reference.timestamp_nsec == 10);
 	assert(observation.chunk.size == sizeof(observed));
-	assert(observation_sample.reference.clock == 0);
+	if (preserve_acquisition) {
+		assert(observation_sample.reference.clock == left_sample.reference.clock);
+		assert(observation_sample.reference.timestamp_nsec == left_sample.reference.timestamp_nsec);
+		assert(observation_sample.reference.duration_nsec == left_sample.reference.duration_nsec);
+	} else {
+		assert(observation_sample.reference.clock == 0);
+	}
 	assert(memcmp(domain, output_sample.identity.domain, sizeof(domain)) == 0);
 	assert(controller_bool(graph, "left:closed.primed"));
 	assert(controller_bool(graph, "right:closed.primed"));
