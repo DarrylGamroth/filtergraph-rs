@@ -4,8 +4,8 @@ use filtergraph_algorithms::{
     BiquadCascadePlan, ClosedLoopCorrectionPlan, DenseVectorReconstructorF32,
     DenseVectorReconstructorF32Configuration, PyramidPupilReconstructorF32,
     PyramidPupilReconstructorF32Configuration, ScalarOrVector, TipTiltCommandF32Configuration,
-    VdmExtrapolationStorage, VdmFeedbackToControllerPlan, VdmToControllerProjection, VdmToPdmPlan,
-    VdmToPdmProjection, VectorLinearCombinationPlan, schemas,
+    VdmExtrapolationStorage, VdmFeedbackToControllerPlan, VdmToControllerProjection, VdmToPdmError,
+    VdmToPdmPlan, VdmToPdmProjection, VectorLinearCombinationPlan, schemas,
 };
 use filtergraph_cuda::{
     CudaBiquadCascade, CudaClosedLoopIntegrator, CudaCommandConditioning,
@@ -298,6 +298,36 @@ fn grouped_controlled_extrapolation_preserves_copy_rows() {
         &output[ACTIVE..],
         &[(ACTIVE - 1) as f32 * 0.25; FULL - ACTIVE]
     );
+
+    // A directly copied finite coordinate can exceed the optimizer bound.
+    // The grouped candidate is discarded, then the ordered stage publishes it.
+    let large = 2.0_f32.powi(90);
+    input.fill(0.0);
+    input[ACTIVE - 1] = large;
+    assert!(!group.process_f32(&input).unwrap());
+    let projection = group
+        .standalone(1)
+        .unwrap()
+        .downcast_mut::<CudaMirrorProjection>()
+        .unwrap();
+    projection.upload_input(&input).unwrap();
+    assert!(projection.process().unwrap().is_complete());
+    let mut output = [f32::NAN; FULL];
+    projection.download_output(&mut output).unwrap();
+    assert_eq!(output[0], large);
+    assert_eq!(&output[1..ACTIVE], &[0.0; ACTIVE - 1]);
+    assert_eq!(&output[ACTIVE..], &[large * 0.25; FULL - ACTIVE]);
+
+    // The ordered sum of these finite terms overflows. Preserve the
+    // classification and the preceding publication.
+    projection.upload_input(&[f32::MAX; ACTIVE]).unwrap();
+    assert!(matches!(
+        projection.process(),
+        Err(Error::VdmToPdm(VdmToPdmError::NonFiniteOutput))
+    ));
+    let mut retained = [f32::NAN; FULL];
+    projection.download_output(&mut retained).unwrap();
+    assert_eq!(retained, output);
 }
 
 #[test]
