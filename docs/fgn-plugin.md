@@ -162,15 +162,29 @@ adopted science plans. Input-dependent scheduling, priming, measurement sources,
 acquisition-triggered resets and sample rejection require ordinary execution.
 A mixed CPU/CUDA chain can group a compatible CUDA segment.
 
-The first callback stages the input, launches one CUDA Graph and synchronizes
-the stream once. Later callbacks publish cached host outputs and keep the
-usual FGN chunk and metadata checks. GPU consumers read producer buffers
-directly. An FP32 copy used for observation can share the source download,
-while the receiving host port has its own storage. The graph downloads a
-status word per member in one transfer plus each distinct host-visible
-payload. The controller reads the previous constraint feedback on the GPU.
-The plugin also materializes the host feedback bridge for ordinary host
-semantics and sequential recovery.
+The first member callback stages the input, launches one CUDA Graph and
+synchronizes the stream once. Later callbacks publish cached host outputs
+with the usual FGN chunk and metadata checks. A host that offers the
+optional `spa_fgn_prepare_group_v2` hook can publish an eligible whole graph
+in one callback. Eligible outputs preserve metadata from the current input
+and carry fixed-width device results. The host validates the payload and
+metadata layouts before replay and commits the output sizes together.
+Incompatible layouts can use the member callbacks for that frame. A host
+with only the version 1 hook uses the same CUDA execution group.
+
+GPU consumers read producer buffers directly. An FP32 copy used for
+observation can share the source download. Its host port retains separate
+storage. A group with at least four distinct host-visible values packs the
+status and outputs for one download. Smaller groups copy the status and
+each value directly. The controller reads the previous constraint feedback
+on the GPU. The plugin also materializes the host feedback bridge for host
+scheduling and sequential recovery.
+
+A private detector calibration used solely by the immediately following
+whole-image pupil operation uploads and calibrates the pupil coordinates
+in declaration order, including masked coordinates and overlaps. The group
+still accepts a full detector frame. A published calibration image or
+another consumer of the calibration output keeps full-image calibration.
 
 Complete-image pupil processing gathers detector coordinates in parallel and
 sums them in declaration order so normalization retains the original rounding
@@ -186,6 +200,7 @@ Each of two alternating device slots has a cold-start and a steady-state
 executable. Reset selects cold start with zero feedback in the next slot
 and retains the previous publication. A numerical error discards the
 candidate and retries the same frame through the ordinary CUDA callbacks.
+Whole-group publication returns a retry result before writing any payload.
 The host sees the first failing node and keeps earlier successful
 publications. Each subsequent frame uses ordinary callbacks until the
 graph is reconstructed. Reset still clears the ordinary histories. A CUDA
