@@ -1,11 +1,10 @@
 use cuda_device::atomic::{AtomicOrdering::Relaxed, DeviceAtomicF32, DeviceAtomicU32};
 use cuda_device::float::{add_rn_f32, div_rn_f32, fma_rn_f32, mul_rn_f32};
-use cuda_device::{DisjointSlice, SharedArray, kernel, launch_contract, thread, warp};
+use cuda_device::{DisjointSlice, kernel, launch_contract, thread};
 
 const IMAGE: u32 = 0;
 const READOUT: u32 = 2;
 const UNSELECTED: u32 = u32::MAX;
-const MEAN_LANES: usize = 256;
 
 #[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
@@ -103,16 +102,6 @@ pub fn complete_pyramid_block_f32(
         return;
     }
     let i = thread::index_1d().get();
-    // The image mean uses exactly one complete block. All its lanes must
-    // participate in the shared-memory reduction, including unselected ones.
-    let image_sum = if mode == IMAGE && thread::blockIdx_x() == 0 {
-        bounded_image_sum(
-            &ordered_image[mean_start as usize..mean_end as usize],
-            mean_scale,
-        )
-    } else {
-        None
-    };
     if i == 0 && (mode != READOUT || last) {
         complete_mean(
             input,
@@ -127,7 +116,6 @@ pub fn complete_pyramid_block_f32(
             mode,
             ordinal == 0,
             last,
-            image_sum,
         );
     }
     if let Some(output) = reconstructed.get(i) {
@@ -164,7 +152,6 @@ fn complete_mean(
     mode: u32,
     first: bool,
     last: bool,
-    image_sum: Option<f32>,
 ) {
     let base = 2 * full.len() as u32;
     let mut sum = if first || mode == READOUT {
@@ -172,7 +159,12 @@ fn complete_mean(
     } else {
         partial_sum.load(Relaxed)
     };
-    if let Some(value) = image_sum {
+    // A complete image has a contiguous ordered buffer. An intermediate
+    // infinity or NaN cannot become finite through later FP32 additions.
+    // Only a nonfinite total needs the ordered checks to classify its error.
+    let ordered_sum = (mode == IMAGE)
+        .then(|| sum_image(&ordered_image[ready.start as usize..ready.end as usize]));
+    if let Some(value) = ordered_sum.filter(|total| total.is_finite()) {
         sum = value;
     } else {
         // Extend the declaration-order mean prefix. Readout plans make their
@@ -228,66 +220,21 @@ fn complete_mean(
 }
 
 #[inline(always)]
-#[expect(
-    unsafe_code,
-    reason = "the cross-warp mean stages require block-local shared memory"
-)]
-fn bounded_image_sum(values: &[f32], mean_scale: f32) -> Option<f32> {
-    let lane = thread::threadIdx_x() as usize;
-    let limit = mul_rn_f32(mul_rn_f32(f32::MAX, mean_scale), 0.5);
+fn sum_image(values: &[f32]) -> f32 {
+    let (chunks, tail) = values.as_chunks::<8>();
     let mut sum = 0.0;
-    let mut magnitude = 0.0;
-    let mut i = lane;
-    while i < values.len() {
-        let value = values[i];
+    for &[a, b, c, d, e, f, g, h] in chunks {
+        sum = add_rn_f32(sum, a);
+        sum = add_rn_f32(sum, b);
+        sum = add_rn_f32(sum, c);
+        sum = add_rn_f32(sum, d);
+        sum = add_rn_f32(sum, e);
+        sum = add_rn_f32(sum, f);
+        sum = add_rn_f32(sum, g);
+        sum = add_rn_f32(sum, h);
+    }
+    for &value in tail {
         sum = add_rn_f32(sum, value);
-        // Infinity also carries the serial-prefix overflow guard through
-        // the tree. Nonfinite values and partial sums force an ordered scan.
-        magnitude = if value.abs() >= limit {
-            f32::INFINITY
-        } else {
-            add_rn_f32(magnitude, value.abs())
-        };
-        i += MEAN_LANES;
     }
-
-    static mut PARTIALS: SharedArray<[f32; 2], MEAN_LANES> = SharedArray::UNINIT;
-    // Every lane initializes its exclusive slot. Every cross-warp stage
-    // follows a barrier; upper slots are read-only during that stage.
-    let partials = unsafe { SharedArray::as_raw_mut_ptr(&raw mut PARTIALS) };
-    unsafe { partials.add(lane).write([sum, magnitude]) };
-    thread::sync_threads();
-    for stride in [128, 64] {
-        if lane < stride {
-            let [other_sum, other_magnitude] = unsafe { partials.add(lane + stride).read() };
-            sum = add_rn_f32(sum, other_sum);
-            magnitude = add_rn_f32(magnitude, other_magnitude);
-            unsafe { partials.add(lane).write([sum, magnitude]) };
-        }
-        thread::sync_threads();
-    }
-    if lane < 32 {
-        // The first warp participates in every shuffle, matching JFG's
-        // stride-halving Float32 sum after the last cross-warp barrier.
-        let [other_sum, other_magnitude] = unsafe { partials.add(lane + 32).read() };
-        sum = add_rn_f32(sum, other_sum);
-        magnitude = add_rn_f32(magnitude, other_magnitude);
-        for stride in [16, 8, 4, 2, 1] {
-            sum = add_rn_f32(sum, warp::shuffle_down_f32(sum, stride));
-            magnitude = add_rn_f32(magnitude, warp::shuffle_down_f32(magnitude, stride));
-        }
-    }
-    let cancellation = (2.0 * f32::EPSILON * values.len() as f32).max(0.01);
-    // Only lane zero consumes this result. Preserve declaration-order first
-    // failure and gain decisions for sensitive frames, including signed zero.
-    if lane == 0
-        && sum.is_finite()
-        && magnitude.is_finite()
-        && sum.abs() > mul_rn_f32(cancellation, magnitude)
-        && mul_rn_f32(sum.abs(), mean_scale) >= f32::MIN_POSITIVE
-    {
-        Some(sum)
-    } else {
-        None
-    }
+    sum
 }

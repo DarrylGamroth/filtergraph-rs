@@ -170,10 +170,10 @@ payload. The controller reads the previous constraint feedback on the GPU.
 The plugin also materializes the host feedback bridge for ordinary host
 semantics and sequential recovery.
 
-The complete-image pupil mean uses a parallel Float32 reduction. It scans
-in declaration order for inputs near cancellation or overflow and when
-the reduced mean risks a different gain decision. Eligible FP32 pupil
-reconstruction and mirror projection matrices use cuBLAS in the group.
+Complete-image pupil processing gathers detector coordinates in parallel and
+sums them in declaration order so normalization retains the original rounding
+and failure behavior. Eligible FP32 pupil reconstruction and mirror projection
+matrices use cuBLAS in the group.
 Changed summation order can change low bits. A magnitude guard ensures
 finite partial sums in either order. Inputs outside the guard replay
 through the ordered operation, which decides whether the frame succeeds.
