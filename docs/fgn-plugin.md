@@ -70,6 +70,12 @@ commit, failure, and numerical behavior continue to follow the existing
 [declaration contract](algorithm-declaration-contract.md) and
 [property contract](scalar-property-contract.md).
 
+To carry acquisition identity, exposure timing and reference timestamps through
+a chain, build the plugin with `--features filtergraph-fgn/preserve-acquisition-metadata`.
+The adapter adds optional layouts to data inputs that supply output metadata.
+The host must support those native layouts, and downstream ports must negotiate
+storage for preserved records. The detector supplies their values.
+
 ## CUDA nodes in a PipeWire filter chain
 
 The experimental CUDA plugin uses the same FGN ABI, `type = ndarray`,

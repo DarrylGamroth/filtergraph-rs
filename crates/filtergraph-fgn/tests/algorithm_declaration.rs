@@ -2099,8 +2099,8 @@ fn pdm_command_port_schemas_follow_graph_configuration() {
 
 #[test]
 fn pdm_completion_and_command_preserve_optional_sample_metadata() {
-    let completion = AlgorithmDescriptor::new::<VdmToPdmF32>().unwrap();
-    let command = AlgorithmDescriptor::new::<PdmCommandF32>().unwrap();
+    let completion = AlgorithmDescriptor::new_with_metadata::<VdmToPdmF32>(&[]).unwrap();
+    let command = AlgorithmDescriptor::new_with_metadata::<PdmCommandF32>(&[]).unwrap();
     for (descriptor, config, second_output_bytes) in [
         (
             completion.as_abi(),
@@ -3468,8 +3468,8 @@ fn generated_ndarray_copy_preserves_schema_rate_bits_and_realtime_boundary() {
 #[test]
 fn metadata_contracts_follow_declarations_and_explicit_deployment_layouts() {
     use filtergraph_algorithms::{ChoppedImageDifferenceF32, SccCorrectionF32};
-    let scc = AlgorithmDescriptor::new::<SccCorrectionF32>().unwrap();
-    let chopped = AlgorithmDescriptor::new::<ChoppedImageDifferenceF32>().unwrap();
+    let scc = AlgorithmDescriptor::new_with_metadata::<SccCorrectionF32>(&[]).unwrap();
+    let chopped = AlgorithmDescriptor::new_with_metadata::<ChoppedImageDifferenceF32>(&[]).unwrap();
     // SAFETY: owned descriptors retain immutable, bounded metadata arrays.
     unsafe {
         let scc_ports =

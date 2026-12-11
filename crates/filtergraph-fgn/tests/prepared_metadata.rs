@@ -147,7 +147,7 @@ impl DescriptorCopy {
 
 #[test]
 fn prepared_requirements_admit_layouts_before_publishing_an_instance() {
-    let owned = AlgorithmDescriptor::new::<Chopped>().unwrap();
+    let owned = AlgorithmDescriptor::new_with_metadata::<Chopped>(&[]).unwrap();
     let source = owned.as_abi();
     // SAFETY: source owns its immutable metadata table for this test's lifetime.
     let original = unsafe {
@@ -926,7 +926,7 @@ fn prepared_facts_preflight_values_before_science_and_preserve_pair_history() {
 
 #[test]
 fn prepared_metadata_tables_are_stable_and_instance_specific() {
-    let owned = AlgorithmDescriptor::new::<Chopped>().unwrap();
+    let owned = AlgorithmDescriptor::new_with_metadata::<Chopped>(&[]).unwrap();
     let descriptor = owned.as_abi();
     let strict = Instance::new(descriptor, STRICT).unwrap();
     let normal = Instance::new(descriptor, DEFAULT).unwrap();

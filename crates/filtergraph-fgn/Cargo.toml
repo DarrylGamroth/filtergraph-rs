@@ -8,6 +8,7 @@ description = "FGN C ABI adapter for FilterGraph algorithms"
 
 [features]
 default = []
+preserve-acquisition-metadata = []
 blas = ["filtergraph-algorithms/blas"]
 # Compatibility feature; the selected backend is now OpenBLAS.
 oxiblas = ["blas"]

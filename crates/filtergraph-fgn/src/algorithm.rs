@@ -2369,7 +2369,38 @@ impl AlgorithmDescriptor {
         D::Workspace: Send,
         D::ScalarProperties: FgnDeclarationProperties<D::Plan, D::Parameters>,
     {
-        Self::new_with_metadata::<D>(&[])
+        if !cfg!(feature = "preserve-acquisition-metadata") {
+            return Self::new_with_metadata::<D>(&[]);
+        }
+        // Let the host preserve the detector's optional acquisition records
+        // through data ports named as an output metadata source.
+        let acquisition = [
+            abi::META_ACQUISITION_IDENTITY,
+            abi::META_EXPOSURE_TIMING,
+            abi::META_REFERENCE_TIMESTAMP,
+        ]
+        .map(|type_| abi::SpaMetaRequirement {
+            type_,
+            size: crate::metadata::record_size(type_).unwrap(),
+            flags: 0,
+            reserved: 0,
+        });
+        let metas: Vec<&[_]> = D::PORTS
+            .iter()
+            .map(|input| {
+                if input.direction() == PortDirection::Input
+                    && input.role() == PortRole::Data
+                    && D::PORTS
+                        .iter()
+                        .any(|output| output.metadata_source() == Some(input.name()))
+                {
+                    acquisition.as_slice()
+                } else {
+                    &[]
+                }
+            })
+            .collect();
+        Self::new_with_metadata::<D>(&metas)
     }
 
     /// Derive a descriptor with caller-selected additional layouts in port order.
@@ -2735,6 +2766,35 @@ macro_rules! export_algorithm_declarations {
 mod tests {
     use super::{Bool8, NdarrayFormat, abi, bool8_input, checked_partition_range};
     use core::ptr;
+
+    #[cfg(feature = "preserve-acquisition-metadata")]
+    #[test]
+    fn metadata_source_negotiates_acquisition_records() {
+        use super::{AlgorithmDeclaration, AlgorithmDescriptor};
+        use filtergraph_algorithms::PixelCalibrationU16F32;
+
+        let descriptor = AlgorithmDescriptor::new::<PixelCalibrationU16F32>().unwrap();
+        for (port, records) in PixelCalibrationU16F32::PORTS
+            .iter()
+            .zip(descriptor._metas.iter())
+        {
+            match port.name() {
+                "raw" | "calibrated" => {
+                    let types: Vec<_> = records.iter().map(|record| record.type_).collect();
+                    assert_eq!(
+                        types,
+                        [
+                            abi::META_ACQUISITION_IDENTITY,
+                            abi::META_EXPOSURE_TIMING,
+                            abi::META_REFERENCE_TIMESTAMP,
+                        ]
+                    );
+                    assert!(records.iter().all(|record| record.flags == 0));
+                }
+                _ => assert!(records.is_empty()),
+            }
+        }
+    }
 
     #[test]
     fn quiescent_bridge_borrows_the_initialized_declaration() {
