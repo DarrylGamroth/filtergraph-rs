@@ -250,6 +250,14 @@ impl CudaPyramidReconstructor {
 }
 
 impl CudaPyramidReconstructor {
+    pub(crate) fn group_publication_slot(&mut self) -> Option<&mut usize> {
+        self.replay.group_publication_slot()
+    }
+
+    pub(crate) fn accept_group_slot(&mut self, slot: usize) {
+        self.replay.accept_group_slot(slot);
+    }
+
     pub(crate) fn group_matrix(&self) -> Option<&DeviceBuffer<f32>> {
         let Plan::Pupil(plan) = &self.plan else {
             return None;

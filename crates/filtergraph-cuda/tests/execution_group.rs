@@ -228,6 +228,114 @@ fn reentry_nodes() -> Vec<CudaGroupNode> {
     chain
 }
 
+#[test]
+#[ignore = "requires a CUDA device"]
+fn reentry_preserves_stateless_publication_on_cold_and_steady_rejection() {
+    let plan = filtergraph_algorithms::VectorOffsetPlan::new(2)
+        .unwrap()
+        .with_offset(&[1.0, -2.0])
+        .unwrap();
+    for ticks in [1, 2] {
+        let mut group = CudaExecutionGroup::new(
+            0,
+            vec![
+                CudaGroupNode {
+                    stage: copy(2),
+                    inputs: vec![External],
+                    outputs: vec![false],
+                },
+                CudaGroupNode {
+                    stage: CudaGroupStage::Vector(Box::new(
+                        CudaVectorGraph::offset(0, &plan).unwrap(),
+                    )),
+                    inputs: vec![Link { node: 0, port: 0 }],
+                    outputs: vec![true],
+                },
+            ],
+        )
+        .unwrap();
+        let rejected = [f32::NAN, 0.];
+        assert!(group.process_f32(&[0.5, 0.75]).unwrap());
+        assert!(!group.process_f32(&rejected).unwrap());
+        let vector = ordinary_member::<CudaVectorGraph>(&mut group, 1);
+        for input in 1..=ticks {
+            vector.upload_left(&[input as f32, 2.0]).unwrap();
+            vector.process().unwrap();
+        }
+
+        group.reset();
+        assert!(!group.process_f32(&rejected).unwrap());
+        let mut output = [0.; 2];
+        ordinary_member::<CudaVectorGraph>(&mut group, 1)
+            .download_output(&mut output)
+            .unwrap();
+        assert_eq!(
+            output,
+            [1.0 + ticks as f32, 0.0],
+            "cold rejection after {ticks} ordinary ticks"
+        );
+
+        group.reset();
+        assert!(group.process_f32(&[6.0, 7.0]).unwrap());
+        assert!(!group.process_f32(&rejected).unwrap());
+        ordinary_member::<CudaVectorGraph>(&mut group, 1)
+            .download_output(&mut output)
+            .unwrap();
+        assert_eq!(
+            output,
+            [7.0, 5.0],
+            "steady rejection after {ticks} ordinary ticks"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn cold_reentry_retains_mirror_correction_role_bytes() {
+    let plan = VdmToPdmPlan::from_vdm_to_pdm_projections(
+        2,
+        3,
+        vec![1., 0., 0., 1., 0.5, 0.5].into(),
+        [VdmToPdmProjection::new(3, vec![1., 0., 0., 0., 1., 0., 0., 0., 1.].into()).unwrap()]
+            .into(),
+    )
+    .unwrap();
+    let mut group = CudaExecutionGroup::new(
+        0,
+        vec![
+            CudaGroupNode {
+                stage: copy(2),
+                inputs: vec![External],
+                outputs: vec![false],
+            },
+            CudaGroupNode {
+                stage: CudaGroupStage::Projection(Box::new(
+                    CudaMirrorProjection::vdm_to_pdm(0, &plan).unwrap(),
+                )),
+                inputs: vec![Link { node: 0, port: 0 }],
+                outputs: vec![true],
+            },
+        ],
+    )
+    .unwrap();
+    // Rejection leaves cold slot zero selected. Ordinary replay publishes
+    // into that slot, so reentry must move both payloads to the other slot.
+    let invalid = [f32::NAN; 2];
+    assert!(!group.process_f32(&invalid).unwrap());
+    let projection = ordinary_member::<CudaMirrorProjection>(&mut group, 1);
+    projection.upload_input(&[2., 4.]).unwrap();
+    projection.process().unwrap();
+    group.reset();
+    assert!(!group.process_f32(&invalid).unwrap());
+    let projection = ordinary_member::<CudaMirrorProjection>(&mut group, 1);
+    let mut projected = [0.0; 3];
+    let mut roles = [0; 3];
+    projection.download_output(&mut projected).unwrap();
+    projection.download_correction_role(&mut roles).unwrap();
+    assert_eq!(projected, [2., 4., 3.]);
+    assert_eq!(roles, [1, 1, 2]);
+}
+
 fn ordinary_member<T: 'static>(group: &mut CudaExecutionGroup, node: usize) -> &mut T {
     // SAFETY: The fixture only uploads, processes and downloads on the
     // borrowed member. All work completes before another group callback.

@@ -92,6 +92,7 @@ const PHASES: [Phase; 4] = [
 // CUDA Oxide slice representation. The only rebindings are equal-length
 // Float32 input slices and one UInt32 status word per operation.
 type Slice = [u64; 2];
+type PublicationSpan = (u64, usize);
 // For either sum order, a product is at most 2^80. A matrix whose
 // byte extent fits UInt32 has fewer than 2^30 columns. This leaves ample
 // room for intermediate sums, including rounding.
@@ -203,6 +204,8 @@ pub(crate) struct Step<'a> {
     pub(crate) second_input: Option<Slice>,
     pub(crate) feedback: Option<Slice>,
     pub(crate) outputs: Vec<Slice>,
+    // Auxiliary device publication, with its extent in bytes.
+    pub(crate) auxiliary_publication: Option<PublicationSpan>,
     pub(crate) status: Option<Slice>,
     gemvs: Vec<Gemv<'a>>,
     pub(crate) kernels: Vec<(&'a Function, u32, Arguments)>,
@@ -216,6 +219,7 @@ impl<'a> Step<'a> {
             second_input: None,
             feedback: None,
             outputs: vec![output],
+            auxiliary_publication: None,
             status: None,
             gemvs: Vec::new(),
             kernels: Vec::new(),
@@ -335,15 +339,35 @@ impl CudaGroupStage {
         }
     }
 
-    // These are the operations with paired publications and recurrent state
-    // shared between ordinary replay and the grouped device graph.
     fn publication_slot(&mut self) -> Option<&mut usize> {
         match self {
             Self::Pupils(d) => d.group_publication_slot(),
+            Self::Reconstructor(d) => d.group_publication_slot(),
             Self::Controller(d) => d.group_publication_slot(),
             Self::Biquad(d) => d.group_publication_slot(),
+            Self::Dense(d) => d.group_publication_slot(),
+            Self::Vector(d) => d.group_publication_slot(),
+            Self::Shape(d) => d.group_publication_slot(),
+            Self::Projection(d) => d.group_publication_slot(),
+            Self::Offset(d) => d.group_publication_slot(),
             Self::Command(d) => d.replay.group_publication_slot(),
-            _ => None,
+            Self::Calibration(_) | Self::Copy(_) => None,
+        }
+    }
+
+    fn accept_group_slot(&mut self, slot: usize) {
+        match self {
+            Self::Pupils(d) => d.accept_group_slot(slot),
+            Self::Reconstructor(d) => d.accept_group_slot(slot),
+            Self::Controller(d) => d.accept_group_slot(slot),
+            Self::Biquad(d) => d.accept_group_slot(slot),
+            Self::Dense(d) => d.accept_group_slot(slot),
+            Self::Vector(d) => d.accept_group_slot(slot),
+            Self::Shape(d) => d.accept_group_slot(slot),
+            Self::Projection(d) => d.accept_group_slot(slot),
+            Self::Offset(d) => d.accept_group_slot(slot),
+            Self::Command(d) => d.replay.accept_group_slot(slot),
+            Self::Calibration(_) | Self::Copy(_) => {}
         }
     }
 
@@ -593,11 +617,48 @@ impl Boundary {
     }
 }
 
+struct PairedPublication {
+    addresses: [u64; 2],
+    bytes: usize,
+}
+
+fn paired_publications(
+    cold_outputs: [Vec<Vec<PublicationSpan>>; 2],
+) -> Result<Vec<Vec<PairedPublication>>, Error> {
+    let [first, second] = cold_outputs;
+    first
+        .into_iter()
+        .zip(second)
+        .map(|(first, second)| {
+            if first.len() != second.len() {
+                return Err(Error::Invalid(
+                    "publication ports changed across cold captures",
+                ));
+            }
+            let mut pairs = Vec::with_capacity(first.len());
+            for ((address, bytes), (other, other_bytes)) in first.into_iter().zip(second) {
+                if bytes != other_bytes {
+                    return Err(Error::Invalid(
+                        "publication extent changed across cold captures",
+                    ));
+                }
+                if bytes != 0 && address != other {
+                    pairs.push(PairedPublication {
+                        addresses: [address, other],
+                        bytes,
+                    });
+                }
+            }
+            Ok(pairs)
+        })
+        .collect()
+}
+
 struct Prepared {
     graphs: Vec<Graph>,
     _gemvs: GroupGemvs,
     nodes: Vec<CudaGroupNode>,
-    cold_outputs: [Vec<Vec<Slice>>; 2],
+    paired_publications: Vec<Vec<PairedPublication>>,
     _execution: Vec<DeviceBuffer<u32>>,
     boundary: Boundary,
     ingress: Option<PupilIngress>,
@@ -613,21 +674,15 @@ impl Prepared {
             if member.stage.publication_slot().copied() != Some(slot) {
                 continue;
             }
-            let source = &self.cold_outputs[slot][index];
-            let retained = &self.cold_outputs[1 - slot][index];
-            for (&[address, count], &[destination, extent]) in source.iter().zip(retained) {
-                debug_assert_eq!(count, extent);
+            for publication in &self.paired_publications[index] {
+                let source = publication.addresses[slot];
+                let destination = publication.addresses[1 - slot];
                 // SAFETY: Both ports were bound to distinct candidate buffers
                 // of this operation in the same context. All member replays
                 // have finished. The captured kernel overwrites address only
                 // after this copy on the group stream.
                 unsafe {
-                    memcpy_dtod_async(
-                        destination,
-                        address,
-                        count as usize * size_of::<f32>(),
-                        stream,
-                    )?;
+                    memcpy_dtod_async(destination, source, publication.bytes, stream)?;
                 }
             }
         }
@@ -709,7 +764,16 @@ impl CudaExecutionGroup {
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             if phase.initial {
-                cold_outputs[phase.slot] = steps.iter().map(|step| step.outputs.clone()).collect();
+                cold_outputs[phase.slot] = steps
+                    .iter()
+                    .map(|step| {
+                        step.outputs
+                            .iter()
+                            .map(|&[address, count]| (address, count as usize * size_of::<f32>()))
+                            .chain(step.auxiliary_publication)
+                            .collect()
+                    })
+                    .collect();
             }
             if boundary.is_none() {
                 boundary = Some(Boundary::new(&stream, &nodes, &steps[0])?);
@@ -734,7 +798,7 @@ impl CudaExecutionGroup {
                 graphs,
                 _gemvs: gemvs,
                 nodes,
-                cold_outputs,
+                paired_publications: paired_publications(cold_outputs)?,
                 _execution: execution,
                 boundary: boundary.unwrap(),
                 ingress,
@@ -789,17 +853,16 @@ impl CudaExecutionGroup {
         }
         let slot = PHASES[self.phase].slot;
         let reentry = self.reentry;
-        if reentry && let Err(error) = p.preserve_cold_publications(&self.stream, slot) {
-            self.faulted = true;
-            // An earlier copy may have been submitted before this error.
-            let completion = self.stream.synchronize();
-            completion?;
-            return Err(error.into());
-        }
+        let submission = if reentry {
+            p.preserve_cold_publications(&self.stream, slot)
+        } else {
+            Ok(())
+        };
         // SAFETY: The group exclusively owns all kernels, DMA and state
         // allocations, and synchronizes before inspecting or reusing storage.
-        let launch = unsafe { p.graphs[self.phase].launch() };
-        if let Err(error) = launch.and_then(|()| self.stream.synchronize()) {
+        let submission = submission.and_then(|()| unsafe { p.graphs[self.phase].launch() });
+        let completion = self.stream.synchronize();
+        if let Err(error) = completion.and(submission) {
             self.faulted = true;
             return Err(error.into());
         }
@@ -821,13 +884,7 @@ impl CudaExecutionGroup {
             return Ok(false);
         }
         for node in &mut p.nodes {
-            match &mut node.stage {
-                CudaGroupStage::Pupils(d) => d.accept_group_slot(slot),
-                CudaGroupStage::Controller(d) => d.accept_group_slot(slot),
-                CudaGroupStage::Biquad(d) => d.accept_group_slot(slot),
-                CudaGroupStage::Command(d) => d.replay.accept_command(slot),
-                _ => {}
-            }
+            node.stage.accept_group_slot(slot);
         }
         self.phase = 2 + (1 - slot);
         Ok(true)

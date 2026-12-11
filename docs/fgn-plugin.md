@@ -210,7 +210,7 @@ publications. Subsequent frames use ordinary callbacks until all members
 reset without intervening processing. A host using private feedback must
 reset the complete chain and zero its retained feedback before processing
 resumes. The next frame uses the prepared cold graph. If ordinary replay
-left a stateful member's last publication in the cold candidate slot, the
+left a member's last paired publication in the cold candidate slot, the
 group copies that publication to the other slot before replay. This
 preserves it if the first frame after reset also fails. A CUDA driver or
 context failure stops the group until reconstruction.

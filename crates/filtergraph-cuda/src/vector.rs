@@ -173,6 +173,17 @@ impl CudaVectorGraph {
 }
 
 impl CudaVectorGraph {
+    pub(crate) fn group_publication_slot(&mut self) -> Option<&mut usize> {
+        self.replay.group_publication_slot()
+    }
+
+    pub(crate) fn accept_group_slot(&mut self, slot: usize) {
+        self.replay.accept_group_slot(slot);
+        if let Some(offset) = &mut self.offset {
+            offset.publish();
+        }
+    }
+
     pub(crate) fn group_step(
         &self,
         phase: crate::group::Phase,

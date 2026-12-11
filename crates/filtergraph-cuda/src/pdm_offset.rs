@@ -199,4 +199,15 @@ impl CudaPdmOffsetGraph {
 
     /// Retain the command, adopted calibration and publication across reset.
     pub fn reset(&mut self) {}
+
+    pub(crate) fn group_publication_slot(&mut self) -> Option<&mut usize> {
+        self.replay.group_publication_slot()
+    }
+
+    pub(crate) fn accept_group_slot(&mut self, slot: usize) {
+        self.replay.accept_group_slot(slot);
+        if let Some(engineering) = &mut self.engineering {
+            engineering.publish();
+        }
+    }
 }

@@ -782,6 +782,15 @@ impl CudaMirrorProjection {
 }
 
 impl CudaMirrorProjection {
+    pub(crate) fn group_publication_slot(&mut self) -> Option<&mut usize> {
+        self.replay.adopted_mut().group_publication_slot()
+    }
+
+    pub(crate) fn accept_group_slot(&mut self, slot: usize) {
+        self.replay.adopted_mut().accept_group_slot(slot);
+        self.replay.publish();
+    }
+
     fn group_extrapolation(&self) -> Option<(&VdmToPdmPlan<f32>, usize)> {
         let Plan::VdmToPdm(plan) = &self.plan else {
             return None;
@@ -890,7 +899,13 @@ impl CudaMirrorProjection {
         phase: crate::group::Phase,
     ) -> Result<crate::group::Step<'_>, Error> {
         let replay = self.replay.adopted();
-        replay.group_step(phase, &replay.prepared.buffers.input)
+        let buffers = &replay.prepared.buffers;
+        let mut step = replay.group_step(phase, &buffers.input)?;
+        step.auxiliary_publication = buffers.roles.as_ref().map(|(_, roles)| {
+            let values = &roles[phase.slot];
+            (values.cu_deviceptr(), values.len())
+        });
+        Ok(step)
     }
 }
 
