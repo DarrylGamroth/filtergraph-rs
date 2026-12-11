@@ -172,7 +172,11 @@ metadata layouts before replay and commits the output sizes together.
 Incompatible layouts can use the member callbacks for that frame. A host
 with only the version 1 hook uses the same CUDA execution group.
 
-GPU consumers read producer buffers directly. An FP32 copy used for
+GPU consumers read producer buffers directly. With a CUDA 12.3 or later
+driver, capture permits independent stages to execute concurrently. Each
+stage waits for all same-frame producers, and each concurrent matrix stage
+has a private cuBLAS workspace. Readback waits for all stage branches.
+A linear chain or an older driver uses serial capture. An FP32 copy used for
 observation can share the source download. Its host port retains separate
 storage. A group with at least four distinct host-visible values packs the
 status and outputs for one download. Smaller groups copy the status and

@@ -1,6 +1,7 @@
 //! Capture connected, fixed-shape, complete-frame operations on one stream.
 //! Capture is cold work. A phase selects the same candidate slot in every
 //! double-buffered operation, leaving the previous publication untouched.
+mod dependencies;
 mod pupil_ingress;
 mod readback;
 
@@ -22,6 +23,7 @@ use crate::{
     resident_vector::Arguments,
 };
 
+use dependencies::CaptureDependencies;
 use pupil_ingress::PupilIngress;
 use readback::Readback;
 
@@ -135,6 +137,54 @@ impl GroupGemv {
                     .gemv_column_major(rows, columns, matrix.cu_deviceptr(), input, output)
             }
         }
+    }
+}
+
+struct GroupGemvs {
+    // Each independent GEMV stage needs a private cuBLAS workspace. Linear
+    // chains can share one handle because CUDA executes their GEMVs in order.
+    handles: Vec<GraphResources<GroupGemv>>,
+    by_node: Vec<Option<usize>>,
+    parallel: bool,
+}
+
+impl GroupGemvs {
+    fn new(stream: &Arc<Stream>, nodes: &mut [CudaGroupNode]) -> Result<Self, Error> {
+        let mut groups = Self {
+            handles: Vec::new(),
+            by_node: vec![None; nodes.len()],
+            parallel: dependencies::available(nodes),
+        };
+        for (index, node) in nodes.iter_mut().enumerate() {
+            let uses_gemv = match &node.stage {
+                CudaGroupStage::Reconstructor(d) => d.group_matrix().is_some(),
+                CudaGroupStage::Dense(d) => d.group_matrix().is_some(),
+                CudaGroupStage::Projection(d) => d.group_uses_gemv(),
+                _ => false,
+            };
+            if !uses_gemv {
+                continue;
+            }
+            if groups.parallel || groups.handles.is_empty() {
+                match GroupGemv::new(stream) {
+                    Ok(gemv) => groups
+                        .handles
+                        .push(GraphResources::new(stream.clone(), gemv)),
+                    Err(Error::MissingLibrary(_) | Error::IncompatibleRuntime) => break,
+                    Err(error) => return Err(error),
+                }
+            }
+            if let CudaGroupStage::Projection(d) = &mut node.stage {
+                d.prepare_group_extrapolation()?;
+            }
+            groups.by_node[index] = Some(groups.handles.len() - 1);
+        }
+        Ok(groups)
+    }
+
+    fn get(&self, node: usize) -> Option<&GroupGemv> {
+        let index = self.by_node.get(node).copied().flatten()?;
+        self.handles.get(index).map(|handle| &**handle)
     }
 }
 
@@ -443,7 +493,7 @@ impl Boundary {
         nodes: &[CudaGroupNode],
         phase: Phase,
         mut steps: Vec<Step<'_>>,
-        gemv: Option<&GroupGemv>,
+        gemvs: &GroupGemvs,
         ingress: Option<&PupilIngress>,
     ) -> Result<Graph, Error> {
         let sources = self.wire(nodes, &mut steps, phase)?;
@@ -469,7 +519,14 @@ impl Boundary {
                     stream,
                 )?;
             }
-            for (node, step) in nodes.iter().zip(steps) {
+            let mut dependencies = gemvs
+                .parallel
+                .then(|| CaptureDependencies::new(stream))
+                .transpose()?;
+            for (index, (node, step)) in nodes.iter().zip(steps).enumerate() {
+                if let Some(dependencies) = &dependencies {
+                    dependencies.before_node(&node.inputs)?;
+                }
                 if phase.initial
                     && let Some([address, count]) = step.feedback
                 {
@@ -486,6 +543,7 @@ impl Boundary {
                         d.enqueue_calibration(stream)?;
                     }
                 }
+                let gemv = gemvs.get(index);
                 let mut products = step.gemvs.iter().peekable();
                 for (index, (kernel, blocks, arguments)) in step.kernels.into_iter().enumerate() {
                     if products
@@ -500,6 +558,12 @@ impl Boundary {
                 if products.next().is_some() {
                     return Err(Error::Invalid("group matrix product lacks validation"));
                 }
+                if let Some(dependencies) = &mut dependencies {
+                    dependencies.after_node()?;
+                }
+            }
+            if let Some(dependencies) = &dependencies {
+                dependencies.join()?;
             }
             readback.enqueue(stream, &self.status, &sources)
         })
@@ -508,14 +572,14 @@ impl Boundary {
 
 struct Prepared {
     graphs: Vec<Graph>,
-    _gemv: Option<GraphResources<GroupGemv>>,
+    _gemvs: GroupGemvs,
     nodes: Vec<CudaGroupNode>,
     _execution: Vec<DeviceBuffer<u32>>,
     boundary: Boundary,
     ingress: Option<PupilIngress>,
 }
 
-/// A single-stream CUDA Graph for connected complete-frame operations.
+/// A CUDA Graph for connected complete-frame operations on one device.
 ///
 /// Capture prepares cold and alternating history slots. Each replay submits
 /// one executable and waits once before allowing host publication.
@@ -550,29 +614,7 @@ impl CudaExecutionGroup {
             return Err(Error::Invalid("a group requires at least two operations"));
         }
         let stream = kernel_stream(device)?;
-        // All work is captured on one stream, so the matrix products share
-        // one cuBLAS workspace and execute in submission order.
-        let gemv = if nodes.iter().any(|node| match &node.stage {
-            CudaGroupStage::Reconstructor(d) => d.group_matrix().is_some(),
-            CudaGroupStage::Dense(d) => d.group_matrix().is_some(),
-            CudaGroupStage::Projection(d) => d.group_uses_gemv(),
-            _ => false,
-        }) {
-            match GroupGemv::new(&stream) {
-                Ok(gemv) => Some(GraphResources::new(stream.clone(), gemv)),
-                Err(Error::MissingLibrary(_) | Error::IncompatibleRuntime) => None,
-                Err(error) => return Err(error),
-            }
-        } else {
-            None
-        };
-        if gemv.is_some() {
-            for node in &mut nodes {
-                if let CudaGroupStage::Projection(projection) = &mut node.stage {
-                    projection.prepare_group_extrapolation()?;
-                }
-            }
-        }
+        let gemvs = GroupGemvs::new(&stream, &mut nodes)?;
         let lifecycle = lock_lifecycle();
         let ingress = PupilIngress::prepare(&nodes, &stream)?;
         let mut execution = Vec::new();
@@ -592,7 +634,7 @@ impl CudaExecutionGroup {
                 .enumerate()
                 .map(|(index, node)| {
                     let ingress = ingress.as_ref().filter(|_| index < 2);
-                    node.stage.step(phase, &control, gemv.as_deref(), ingress)
+                    node.stage.step(phase, &control, gemvs.get(index), ingress)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             if boundary.is_none() {
@@ -604,7 +646,7 @@ impl CudaExecutionGroup {
                 &nodes,
                 phase,
                 steps,
-                gemv.as_deref(),
+                &gemvs,
                 ingress.as_ref(),
             )?;
             graphs.push(graph);
@@ -615,7 +657,7 @@ impl CudaExecutionGroup {
             stream,
             prepared: Some(Prepared {
                 graphs,
-                _gemv: gemv,
+                _gemvs: gemvs,
                 nodes,
                 _execution: execution,
                 boundary: boundary.unwrap(),

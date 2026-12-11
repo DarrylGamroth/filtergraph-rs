@@ -440,7 +440,7 @@ fn grouped_pupil_gemv_admits_finite_frames_and_retries_outside_its_bound() {
 #[ignore = "requires CUDA"]
 fn packed_readback_keeps_short_and_partial_warps_disjoint() {
     const N: usize = 257;
-    let widths = [1, 31, 32, 33, 255, 256, 257];
+    let widths = [1, 31, 32, 33, 255, 256, 257, 257];
     let mut references = Vec::new();
     let mut nodes = vec![CudaGroupNode {
         stage: copy(N),
@@ -466,6 +466,29 @@ fn packed_readback_keeps_short_and_partial_warps_disjoint() {
         });
         references.push(plan);
     }
+    let left = widths.len() - 1;
+    let right = widths.len();
+    let sum = nodes.len();
+    nodes.push(CudaGroupNode {
+        stage: CudaGroupStage::Vector(Box::new(
+            CudaVectorGraph::linear_combination(
+                0,
+                &VectorLinearCombinationPlan::new(N, 1.0, 0.25).unwrap(),
+            )
+            .unwrap(),
+        )),
+        inputs: vec![
+            Link {
+                node: left,
+                port: 0,
+            },
+            Link {
+                node: right,
+                port: 0,
+            },
+        ],
+        outputs: vec![true],
+    });
     let mut group = CudaExecutionGroup::new(0, nodes).unwrap();
     for frame in 0..5 {
         let mut input: [f32; N] = std::array::from_fn(|i| (i + frame * N) as f32);
@@ -488,13 +511,19 @@ fn packed_readback_keeps_short_and_partial_warps_disjoint() {
                 assert_eq!(value.to_bits(), reference.to_bits());
             }
         }
+        let left = group.output(left, 0).unwrap();
+        let right = group.output(right, 0).unwrap();
+        let combined = group.output(sum, 0).unwrap();
+        for ((&combined, &left), &right) in combined.iter().zip(left).zip(right) {
+            assert_eq!(combined, left + 0.25 * right);
+        }
     }
     let mut invalid = [1.0; N];
     invalid[0] = f32::NAN;
     assert!(!group.process_f32(&invalid).unwrap());
     assert!(group.standalone(0).is_some());
-    for port in 0..widths.len() {
-        assert!(group.output(port + 1, 0).is_none());
+    for node in 1..=sum {
+        assert!(group.output(node, 0).is_none());
     }
 }
 
