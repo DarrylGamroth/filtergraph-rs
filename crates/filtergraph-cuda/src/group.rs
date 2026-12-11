@@ -1,6 +1,9 @@
 //! Capture connected, fixed-shape, complete-frame operations on one stream.
 //! Capture is cold work. A phase selects the same candidate slot in every
 //! double-buffered operation, leaving the previous publication untouched.
+mod pupil_ingress;
+mod readback;
+
 use std::{any::Any, sync::Arc};
 
 use cuda_core::bytemuck::cast_slice;
@@ -12,13 +15,15 @@ use crate::{
     cublas::Blas,
     driver::{
         DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_stream,
-        load_kernels, memcpy_dtoh_async, memcpy_htod_async, memset_d8_async, parameter_buffer,
-        pinned,
+        load_kernels, memcpy_htod_async, memset_d8_async, parameter_buffer, pinned,
     },
     gpu::{GraphResources, lock_lifecycle},
     graph::operations::THREADS,
     resident_vector::Arguments,
 };
+
+use pupil_ingress::PupilIngress;
+use readback::Readback;
 
 /// Data sources in group order. Parameter ports are already bound at preparation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,11 +220,25 @@ impl CudaGroupStage {
         phase: Phase,
         execution: &DeviceBuffer<u32>,
         gemv: Option<&'a GroupGemv>,
+        ingress: Option<&PupilIngress>,
     ) -> Result<Step<'a>, Error> {
         match self {
-            Self::Calibration(d) => d.group_step(true),
+            Self::Calibration(d) => {
+                let mut step = d.group_step(true)?;
+                if let Some(ingress) = ingress {
+                    let input = &ingress.calibration.input;
+                    let output = &ingress.calibration.output;
+                    step.input = [input.cu_deviceptr(), input.len() as u64];
+                    step.outputs[0] = [output.cu_deviceptr(), output.len() as u64];
+                }
+                Ok(step)
+            }
             Self::Copy(d) => d.group_step(false),
-            Self::Pupils(d) => d.group_step(phase, execution),
+            Self::Pupils(d) => d.group_step(
+                phase,
+                execution,
+                ingress.map(|ingress| (&ingress.calibration.output, &ingress.work)),
+            ),
             Self::Reconstructor(d) => {
                 let mut step = d.group_step(phase)?;
                 if let Some(gemv) = gemv
@@ -277,8 +296,8 @@ struct Boundary {
     raw: bool,
     input: PinnedHostBuffer<u8>,
     status: DeviceBuffer<u32>,
-    results: PinnedHostBuffer<u32>,
-    downloads: Vec<PinnedHostBuffer<f32>>,
+    readback: Option<Readback>,
+    sizes: Vec<usize>,
     ports: Vec<Vec<Option<usize>>>,
 }
 
@@ -295,8 +314,8 @@ impl Boundary {
             raw,
             input: pinned(stream.context(), bytes)?,
             status: DeviceBuffer::zeroed(stream, nodes.len())?,
-            results: pinned(stream.context(), nodes.len())?,
-            downloads: Vec::new(),
+            readback: None,
+            sizes: Vec::new(),
             ports: nodes
                 .iter()
                 .map(|node| vec![None; node.outputs.len()])
@@ -403,14 +422,13 @@ impl Boundary {
                         sources.push(source);
                         sources.len() - 1
                     });
-                if phase.initial && phase.slot == 0 {
-                    if self.downloads.len() == slot {
-                        self.downloads
-                            .push(pinned(self.status.stream().context(), source[1] as usize)?);
+                if self.readback.is_none() {
+                    if self.sizes.len() == slot {
+                        self.sizes.push(source[1] as usize);
                     }
                     self.ports[index][port] = Some(slot);
                 } else if self.ports[index][port] != Some(slot)
-                    || self.downloads[slot].len() != source[1] as usize
+                    || self.sizes.get(slot) != Some(&(source[1] as usize))
                 {
                     return Err(Error::Invalid("group output changed across captures"));
                 }
@@ -426,8 +444,14 @@ impl Boundary {
         phase: Phase,
         mut steps: Vec<Step<'_>>,
         gemv: Option<&GroupGemv>,
+        ingress: Option<&PupilIngress>,
     ) -> Result<Graph, Error> {
         let sources = self.wire(nodes, &mut steps, phase)?;
+        if self.readback.is_none() {
+            self.readback = Some(Readback::new(stream, self.status.len(), &self.sizes)?);
+        }
+        let readback = self.readback.as_mut().expect("prepared readback");
+        readback.prepare(stream, &self.status, &sources)?;
         capture(stream, || {
             // SAFETY: The validated root determines both spans. Each status
             // operand points at one word of this retained allocation.
@@ -441,7 +465,7 @@ impl Boundary {
                 memset_d8_async(
                     self.status.cu_deviceptr(),
                     0xff,
-                    self.results.len() * size_of::<u32>(),
+                    self.status.len() * size_of::<u32>(),
                     stream,
                 )?;
             }
@@ -456,7 +480,11 @@ impl Boundary {
                     };
                 }
                 if let CudaGroupStage::Calibration(d) = &node.stage {
-                    d.enqueue_calibration(stream)?;
+                    if let Some(ingress) = ingress {
+                        ingress.calibration.enqueue(stream)?;
+                    } else {
+                        d.enqueue_calibration(stream)?;
+                    }
                 }
                 let mut products = step.gemvs.iter().peekable();
                 for (index, (kernel, blocks, arguments)) in step.kernels.into_iter().enumerate() {
@@ -473,20 +501,7 @@ impl Boundary {
                     return Err(Error::Invalid("group matrix product lacks validation"));
                 }
             }
-            // SAFETY: Every source is a validated FP32 port with a corresponding
-            // pinned buffer. The group retains both sides until synchronization.
-            unsafe {
-                memcpy_dtoh_async(
-                    self.results.as_mut_ptr(),
-                    self.status.cu_deviceptr(),
-                    self.results.len(),
-                    stream,
-                )?;
-                for (source, dst) in sources.iter().zip(&mut self.downloads) {
-                    memcpy_dtoh_async(dst.as_mut_ptr(), source[0], dst.len(), stream)?;
-                }
-            }
-            Ok(())
+            readback.enqueue(stream, &self.status, &sources)
         })
     }
 }
@@ -497,6 +512,7 @@ struct Prepared {
     nodes: Vec<CudaGroupNode>,
     _execution: Vec<DeviceBuffer<u32>>,
     boundary: Boundary,
+    ingress: Option<PupilIngress>,
 }
 
 /// A single-stream CUDA Graph for connected complete-frame operations.
@@ -558,6 +574,7 @@ impl CudaExecutionGroup {
             }
         }
         let lifecycle = lock_lifecycle();
+        let ingress = PupilIngress::prepare(&nodes, &stream)?;
         let mut execution = Vec::new();
         let mut graphs = Vec::new();
         let mut boundary = None;
@@ -572,7 +589,11 @@ impl CudaExecutionGroup {
             let control = parameter_buffer(&stream, &[0, previous, phase.slot as u32])?;
             let steps = nodes
                 .iter()
-                .map(|node| node.stage.step(phase, &control, gemv.as_deref()))
+                .enumerate()
+                .map(|(index, node)| {
+                    let ingress = ingress.as_ref().filter(|_| index < 2);
+                    node.stage.step(phase, &control, gemv.as_deref(), ingress)
+                })
                 .collect::<Result<Vec<_>, _>>()?;
             if boundary.is_none() {
                 boundary = Some(Boundary::new(&stream, &nodes, &steps[0])?);
@@ -584,6 +605,7 @@ impl CudaExecutionGroup {
                 phase,
                 steps,
                 gemv.as_deref(),
+                ingress.as_ref(),
             )?;
             graphs.push(graph);
             execution.push(control);
@@ -597,6 +619,7 @@ impl CudaExecutionGroup {
                 nodes,
                 _execution: execution,
                 boundary: boundary.unwrap(),
+                ingress,
             }),
             phase: 0,
             faulted: false,
@@ -629,10 +652,18 @@ impl CudaExecutionGroup {
         }
         let p = self.prepared.as_mut().unwrap();
         let io = &mut p.boundary;
-        if raw != io.raw || input.len() != io.input.len() {
+        let expected = p
+            .ingress
+            .as_ref()
+            .map_or(io.input.len(), PupilIngress::frame_bytes);
+        if raw != io.raw || input.len() != expected {
             return Err(Error::Invalid("group input type or extent mismatch"));
         }
-        io.input.copy_from_slice(input);
+        if let Some(ingress) = &p.ingress {
+            ingress.pack(input, &mut io.input);
+        } else {
+            io.input.copy_from_slice(input);
+        }
         // SAFETY: The group exclusively owns all kernels, DMA and state
         // allocations, and synchronizes before inspecting or reusing storage.
         let launch = unsafe { p.graphs[self.phase].launch() };
@@ -640,7 +671,14 @@ impl CudaExecutionGroup {
             self.faulted = true;
             return Err(error.into());
         }
-        if io.results.iter().any(|&status| status != u32::MAX) {
+        if io
+            .readback
+            .as_ref()
+            .expect("prepared readback")
+            .status()
+            .iter()
+            .any(|&status| status != u32::MAX)
+        {
             // A failed candidate cannot replace history. Sequential replay
             // reproduces the exact first error and any earlier publications.
             self.fallback = true;
@@ -670,6 +708,13 @@ impl CudaExecutionGroup {
         self.faulted = true;
     }
 
+    /// Return the fixed element count of a prepared host-visible FP32 output.
+    pub fn output_len(&self, node: usize, port: usize) -> Option<usize> {
+        let io = &self.prepared.as_ref()?.boundary;
+        let slot = (*io.ports.get(node)?.get(port)?)?;
+        io.sizes.get(slot).copied()
+    }
+
     /// Return a requested FP32 boundary value only after successful publication.
     pub fn output(&self, node: usize, port: usize) -> Option<&[f32]> {
         if self.faulted || self.fallback || PHASES[self.phase].initial {
@@ -677,7 +722,7 @@ impl CudaExecutionGroup {
         }
         let io = &self.prepared.as_ref()?.boundary;
         let slot = (*io.ports.get(node)?.get(port)?)?;
-        Some(&io.downloads[slot])
+        Some(io.readback.as_ref()?.output(slot))
     }
 
     /// Restore the initial feedback, normalization, controller and slew state.

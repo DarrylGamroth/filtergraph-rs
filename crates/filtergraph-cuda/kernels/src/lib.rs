@@ -15,6 +15,7 @@ mod detector;
 mod differential_pupils;
 mod docrime;
 mod exposure_mean;
+mod group;
 mod indexed_reconstruction;
 mod mirror_offset;
 mod mirror_projection;

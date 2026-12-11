@@ -1006,10 +1006,31 @@ impl CudaPyramidPupils {
 }
 
 impl CudaPyramidPupils {
+    pub(crate) fn group_pupil_indices(&self, frame_extent: usize) -> Option<&[u32]> {
+        (matches!(self.acquisition, Acquisition::Image)
+            && self.reconstructor.is_none()
+            && self.plan.pupil_regions().image_extent() == frame_extent)
+            .then_some(&self.coordinates.full)
+    }
+
+    pub(crate) fn group_pupil_work(
+        &self,
+        stream: &Arc<Stream>,
+    ) -> Result<DeviceBuffer<[u32; 4]>, Error> {
+        let work: Vec<_> = self
+            .coordinates
+            .work
+            .iter()
+            .map(|&[_, full, selected, packed]| [full, full, selected, packed])
+            .collect();
+        parameter_buffer(stream, &work)
+    }
+
     pub(crate) fn group_step(
         &self,
         phase: crate::group::Phase,
         execution: &DeviceBuffer<u32>,
+        compact: Option<(&DeviceBuffer<f32>, &DeviceBuffer<[u32; 4]>)>,
     ) -> Result<crate::group::Step<'_>, Error> {
         self.ensure_healthy()?;
         if !matches!(self.acquisition, Acquisition::Image) || self.reconstructor.is_some() {
@@ -1017,18 +1038,25 @@ impl CudaPyramidPupils {
         }
         let p = &*self.prepared;
         let output = &p.outputs[phase.slot];
-        let [normalize, complete] = p.buffers.arguments(
+        let [mut normalize, mut complete] = p.buffers.arguments(
             output,
             execution,
             self.coordinates.full.len() as u32,
             self.plan.normalization().mean_pupil_intensity_scale(),
             self.acquisition.mode(),
         );
-        let mut step = crate::group::Step::new(
-            &p.stream,
-            slice(p.buffers.frame.buffer()),
-            slice(&output.pixels),
-        );
+        if let Some((image, work)) = compact {
+            normalize.slices[0] = slice(image);
+            normalize.slices[1] = slice(work);
+            // The compact calibration already produces all samples in
+            // declaration order, including the masked pupil coordinates.
+            *normalize.slices.last_mut().expect("ordered pupil samples") =
+                kernel_slice::<f32>(0, 0);
+            complete.slices[0] = slice(image);
+            *complete.slices.last_mut().expect("ordered pupil samples") = slice(image);
+        }
+        let mut step =
+            crate::group::Step::new(&p.stream, normalize.slices[0], slice(&output.pixels));
         step.status = Some(slice(&p.buffers.status));
         step.outputs.push(slice(&output.mean));
         step.kernels.push((
