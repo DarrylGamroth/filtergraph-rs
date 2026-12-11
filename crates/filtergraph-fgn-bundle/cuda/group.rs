@@ -739,6 +739,77 @@ mod tests {
         );
     }
 
+    #[test]
+    #[ignore = "requires CUDA"]
+    fn rejected_publication_preserves_payload_and_member_history() {
+        let group = Device::capture(|| {
+            let mut builder = CudaGraphBuilder::new(super::super::DEVICE)?;
+            let input = builder.input_f32(2)?;
+            let copied = builder.ndarray_copy_f32(&input)?;
+            let command = CudaCommandConditioning::tip_tilt(
+                super::super::DEVICE,
+                TipTiltCommandF32Configuration {
+                    command_limits: (ScalarOrVector::Scalar(-1.), ScalarOrVector::Scalar(1.)),
+                    slew_limit: Some(ScalarOrVector::Scalar(0.25)),
+                    initial_current: Some(vec![0.0; 2]),
+                },
+            )?;
+            CudaExecutionGroup::new(
+                super::super::DEVICE,
+                vec![
+                    CudaGroupNode {
+                        stage: CudaGroupStage::Copy(Box::new(builder.build_host(input, copied)?)),
+                        inputs: vec![CudaGroupInput::External],
+                        outputs: vec![false],
+                    },
+                    CudaGroupNode {
+                        stage: CudaGroupStage::Command(Box::new(command)),
+                        inputs: vec![CudaGroupInput::Link { node: 0, port: 0 }],
+                        outputs: vec![true, false],
+                    },
+                ],
+            )
+        })
+        .unwrap();
+        let shared = Arc::new(AtomicCell::new(Some(group)));
+        let mut publication = Box::new(Publication {
+            shared: shared.clone(),
+            raw: false,
+            outputs: Box::new([PublishedPort {
+                node: 1,
+                port: 0,
+                bytes: 8,
+            }]),
+        });
+        let data = (&mut *publication as *mut Publication).cast();
+        let mut output = [0.0; 2];
+        let first = [0.75f32, -0.75];
+        let invalid = [f32::NAN, 0.0];
+        let process = |input: &[f32; 2], output: &mut [f32; 2]| {
+            let view = abi::GroupOutput {
+                data: output.as_mut_ptr().cast(),
+                size: size_of_val(output),
+            };
+            // SAFETY: The call is serialized and borrows live, exact,
+            // disjoint input and output ranges and a live publication.
+            unsafe { publish(data, input.as_ptr().cast(), size_of_val(input), &view, 1) }
+        };
+        assert_eq!(process(&first, &mut output), 0);
+        assert_eq!(output, [0.25, -0.25]);
+        output.fill(7.0);
+        assert_eq!(process(&invalid, &mut output), abi::GROUP_RETRY);
+        assert_eq!(output, [7.0; 2]);
+        let mut owned = Borrowed::take(&shared).unwrap();
+        let command = owned
+            .graph()
+            .standalone(1)
+            .unwrap()
+            .downcast_mut::<CudaCommandConditioning>()
+            .unwrap();
+        command.download_demanded(&mut output).unwrap();
+        assert_eq!(output, [0.25, -0.25]);
+    }
+
     struct Buffer {
         values: Box<[f32]>,
         chunk: Box<abi::SpaChunk>,
