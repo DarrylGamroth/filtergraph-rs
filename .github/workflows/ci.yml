@@ -23,14 +23,14 @@ jobs:
       JULIA_PKG_PRECOMPILE_AUTO: '0'
       JULIA_LOAD_PATH: '@:@stdlib'
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Select the Rust toolchain
         run: |
           rustup toolchain install 1.100.0 --profile minimal
           rustup override set 1.100.0
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: DarrylGamroth/JuliaFilterGraph
           ref: main
@@ -63,7 +63,7 @@ jobs:
       CARGO_INCREMENTAL: 0
       PIPEWIREAO_REVISION: 9ffb1121cb1c0007dfc4a4721539c188bdfc5e40 # release/4.0.12
     steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
