@@ -27,15 +27,16 @@ the default backend and scratch limits.
 
 GitHub CI measures CPU line coverage across the default, portable, and
 all-features builds, selected AVX2/FMA tests, and native FGN graph tests.
-The CPU report excludes `filtergraph-cuda` and must reach 90.01%.
-The hosted job also builds the CUDA-enabled configuration and runs its
-host-side tests.
+The CPU threshold is 90.01%. The GPU report covers `filtergraph-cuda` and
+`filtergraph-fgn-bundle/cuda`. Hosted CI runs the portable configuration
+test for the CUDA plugin in its all-features build.
 
 On a CUDA host with the driver and toolkit described below, collect a
 separate CUDA report. `--include-ignored` runs the tests that require a GPU.
 
 ```sh
-cargo llvm-cov --locked -p filtergraph-cuda --all-features --lcov \
+cargo llvm-cov --locked -p filtergraph-cuda -p filtergraph-fgn-bundle \
+  --all-features --lcov \
   --output-path cuda.lcov -- --include-ignored
 ```
 

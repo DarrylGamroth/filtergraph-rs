@@ -137,7 +137,7 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_fgn_software_version.py'
           python3 -m unittest discover -s scripts -p 'test_install_fgn_bundle.py'
           cargo llvm-cov report --lcov --output-path target/cpu.lcov \
-            --ignore-filename-regex '(^|/)(tests|examples|benches|filtergraph-cuda)/'
+            --ignore-filename-regex '(^|/)(tests|examples|benches|filtergraph-cuda|filtergraph-fgn-bundle/cuda)/'
 
       - name: Require CPU line coverage above 90%
         run: |
