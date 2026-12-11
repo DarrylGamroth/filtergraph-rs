@@ -552,7 +552,11 @@ where
         unsafe { self.publication.discard(prepared) }
     }
 
-    pub(crate) fn adopt_requested(&self) -> bool {
+    pub(crate) fn adopt_requested(
+        &self,
+        transition: impl FnOnce(&P) -> bool,
+        adopted: impl FnOnce(&P),
+    ) -> Result<bool, i32> {
         self.publication.adopt(
             || {
                 self.revision.fetch_add(1, Ordering::AcqRel);
@@ -561,6 +565,8 @@ where
                 self.active_generation.store(*generation, Ordering::Release);
                 self.revision.fetch_add(1, Ordering::Release);
             },
+            |candidate| transition(candidate.plan()),
+            |active| adopted(active.plan()),
         )
     }
 }

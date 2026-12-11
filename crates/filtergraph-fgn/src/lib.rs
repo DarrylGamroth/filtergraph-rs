@@ -501,6 +501,26 @@ pub trait PlanStore: FgnProperties {
         false
     }
 
+    /// Run the workspace transition for a newly active plan. Two-slot stores
+    /// keep the previous slot unavailable to control until this hook returns.
+    /// The hook must not unwind.
+    fn adopt_with(&self, adopted: impl FnOnce(&Self::Plan)) -> bool {
+        if self.adopt() {
+            adopted(self.active_plan());
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Reconcile the workspace before exposing a requested plan. Rejection
+    /// returns `EFAULT` and prevents later adoption by the two-slot stores.
+    /// Stores that stage replacements for a fallible declaration must
+    /// override this method. Fixed stores have no transition to perform.
+    fn try_adopt_with(&self, _transition: impl FnOnce(&Self::Plan) -> bool) -> Result<bool, i32> {
+        Ok(false)
+    }
+
     /// Prepare a complete plan replacement from one sparse ndarray parameter.
     ///
     /// Stores without a parameter publication surface return `EINVAL` without
@@ -543,7 +563,15 @@ where
     }
 
     fn adopt(&self) -> bool {
-        self.adopt_requested()
+        self.adopt_with(|_| {})
+    }
+
+    fn adopt_with(&self, adopted: impl FnOnce(&P)) -> bool {
+        self.adopt_requested(|_| true, adopted).unwrap_or(false)
+    }
+
+    fn try_adopt_with(&self, transition: impl FnOnce(&P) -> bool) -> Result<bool, i32> {
+        self.adopt_requested(transition, |_| {})
     }
 }
 

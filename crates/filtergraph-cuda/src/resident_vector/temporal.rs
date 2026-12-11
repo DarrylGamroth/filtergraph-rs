@@ -8,12 +8,12 @@ use filtergraph_algorithms::{
 };
 
 use super::{
-    Arguments, Bindings, Companion, PublishedParameter, ResidentVector,
+    Arguments, Bindings, Companion, PublishedParameter, ResidentVector, UNPUBLISHED_HISTORY,
     pyramid_reconstruction::column_major, slice,
 };
 use crate::{
     Error,
-    driver::{DeviceBuffer, kernel_slice, parameter_buffer, write_parameter},
+    driver::{DeviceBuffer, copy_device_history, kernel_slice, parameter_buffer, write_parameter},
     graph::byte_extent,
 };
 use cuda_core::bytemuck::cast_slice;
@@ -417,6 +417,65 @@ impl<P> CudaIntegrator<P> {
     /// The adopted properties and last publication remain available.
     pub fn reset(&mut self) {
         self.replay.reset_current();
+    }
+
+    /// Seed a fresh integrator with the previous output and any associated controller state.
+    /// A previous reset selects this owner's construction state for the next replay. Both owners
+    /// must have matching dimensions and use the same CUDA device. Complete all external device
+    /// accesses before the transfer. Submit frame inputs normally and access the new owner's
+    /// outputs after its first successful replay.
+    pub fn inherit_history(&mut self, previous: &Self) -> Result<(), Error> {
+        self.replay.ensure_healthy()?;
+        previous.replay.ensure_healthy()?;
+        let extent = self.replay.extent();
+        let incompatible =
+            Error::Invalid("integrator history requires a fresh owner with matching dimensions");
+        if self.replay.published.is_some() || extent != previous.replay.extent() {
+            return Err(incompatible);
+        }
+
+        let previous_slot = previous.replay.published.unwrap_or(UNPUBLISHED_HISTORY);
+        let use_initial = previous.replay.use_initial_current;
+        let range = 0..if use_initial { 0 } else { extent };
+        let destination = &mut *self.replay.prepared;
+        let source = &*previous.replay.prepared;
+        let output = (
+            &mut destination.outputs[UNPUBLISHED_HISTORY],
+            &source.outputs[previous_slot],
+            range.clone(),
+        );
+        let transfer = match (
+            &mut destination.buffers.closed_loop,
+            &source.buffers.closed_loop,
+        ) {
+            (Some(next), Some(prior)) => {
+                if next.validity.as_ref().map(DeviceBuffer::len)
+                    != prior.validity.as_ref().map(DeviceBuffer::len)
+                    || next.hidden.as_ref().map(|hidden| hidden.modes.len())
+                        != prior.hidden.as_ref().map(|hidden| hidden.modes.len())
+                {
+                    return Err(incompatible);
+                }
+                copy_device_history(
+                    &destination.stream,
+                    &source.stream,
+                    &mut [
+                        output,
+                        (
+                            &mut next.state[UNPUBLISHED_HISTORY],
+                            &prior.state[previous_slot],
+                            range,
+                        ),
+                    ],
+                )
+            }
+            (None, None) => copy_device_history(&destination.stream, &source.stream, &mut [output]),
+            _ => return Err(incompatible),
+        };
+        self.replay.faulted = matches!(transfer, Err(Error::Driver(_)));
+        transfer?;
+        self.replay.use_initial_current = use_initial;
+        Ok(())
     }
 
     fn adopt(&mut self, next: P, properties: &[f32]) -> Result<(), Error> {

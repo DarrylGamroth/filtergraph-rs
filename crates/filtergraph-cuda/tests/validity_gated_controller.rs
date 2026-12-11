@@ -29,6 +29,72 @@ fn invalid_validity_extent_fails_before_device_selection() {
 
 #[test]
 #[ignore = "requires a CUDA device"]
+fn replacement_integrator_inherits_held_correction_state_and_pending_reset() {
+    let plan = ClosedLoopCorrectionPlan::new(0.5, 0.75, 0.5, 2).unwrap();
+    let mut previous = CudaClosedLoopIntegrator::with_measurement_validity(0, &plan, 1).unwrap();
+    previous.upload_measurement_validity(&[true]).unwrap();
+    previous.upload_residual_error(&[4.0, -4.0]).unwrap();
+    previous.process().unwrap();
+    previous.upload_residual_error(&[1.0, -2.0]).unwrap();
+    previous.upload_constraint_feedback(&[1.0, -0.5]).unwrap();
+    previous.process().unwrap();
+    previous.upload_measurement_validity(&[false]).unwrap();
+    previous.process().unwrap();
+
+    let new_plan = ClosedLoopCorrectionPlan::new(0.25, 0.5, 0.25, 2).unwrap();
+    let mut incompatible =
+        CudaClosedLoopIntegrator::with_measurement_validity(0, &new_plan, 2).unwrap();
+    assert!(matches!(
+        incompatible.inherit_history(&previous),
+        Err(Error::Invalid(_))
+    ));
+    let mut next = CudaClosedLoopIntegrator::with_measurement_validity(0, &new_plan, 1).unwrap();
+    next.inherit_history(&previous).unwrap();
+    drop(previous);
+    assert!(next.correction_device_address().is_err());
+    assert!(next.controller_state_device_address().is_err());
+    assert!(next.published_plan().is_none());
+
+    next.upload_residual_error(&[f32::NAN; 2]).unwrap();
+    next.upload_constraint_feedback(&[f32::NAN; 2]).unwrap();
+    next.upload_measurement_validity(&[true]).unwrap();
+    assert!(matches!(
+        next.process(),
+        Err(Error::ClosedLoopIntegrator(
+            ClosedLoopCorrectionError::NonFiniteInput
+        ))
+    ));
+    assert!(next.correction_device_address().is_err());
+
+    let read_pair = |integrator: &mut CudaClosedLoopIntegrator| {
+        let (mut correction, mut state) = ([0.0; 2], [0.0; 2]);
+        integrator.download_correction(&mut correction).unwrap();
+        integrator.download_controller_state(&mut state).unwrap();
+        (correction, state)
+    };
+    next.upload_measurement_validity(&[false]).unwrap();
+    assert!(next.process().unwrap().is_complete());
+    assert_eq!(read_pair(&mut next), ([1.625, -2.3125], [1.5, -1.75]));
+    assert_eq!(next.published_plan().unwrap().gain(), 0.25);
+
+    next.upload_residual_error(&[4.0, -2.0]).unwrap();
+    next.upload_constraint_feedback(&[0.5, -1.0]).unwrap();
+    next.upload_measurement_validity(&[true]).unwrap();
+    assert!(next.process().unwrap().is_complete());
+    assert_eq!(read_pair(&mut next), ([1.75, -1.53125], [1.5, -2.0625]));
+
+    next.reset();
+    let mut reset = CudaClosedLoopIntegrator::with_measurement_validity(0, &new_plan, 1).unwrap();
+    reset.inherit_history(&next).unwrap();
+    reset.upload_residual_error(&[4.0, -2.0]).unwrap();
+    reset.upload_constraint_feedback(&[f32::NAN; 2]).unwrap();
+    reset.upload_measurement_validity(&[true]).unwrap();
+    assert!(reset.process().unwrap().is_complete());
+    assert_eq!(read_pair(&mut reset), ([1.0, -0.5], [0.0; 2]));
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
 fn held_frames_publish_state_and_bypass_input_validation() {
     const VALIDITY: usize = 513;
     let configuration = ValidityGatedClosedLoopIntegratorF32Configuration {

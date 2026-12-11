@@ -14,3 +14,4 @@ flags:
     carryforward: false
     paths:
       - crates/filtergraph-cuda/
+      - crates/filtergraph-fgn-bundle/cuda/

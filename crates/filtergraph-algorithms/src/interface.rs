@@ -501,6 +501,12 @@ pub trait AlgorithmProperties: AlgorithmPlan + Sized {
     /// Direct property lookup or transaction-validation error.
     type PropertyError;
 
+    /// Construct the property error for a failed native workspace transition.
+    /// Plans used with a fallible declared transition must supply this factory
+    /// to use native scalar-property replacement.
+    #[doc(hidden)]
+    const WORKSPACE_TRANSITION_ERROR: Option<fn() -> Self::PropertyError> = None;
+
     /// Returns one property descriptor by enumeration index.
     fn property_info(&self, index: usize) -> Option<PropertyInfo<'static>>;
 

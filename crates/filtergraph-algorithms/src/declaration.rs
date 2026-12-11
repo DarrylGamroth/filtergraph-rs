@@ -1710,6 +1710,19 @@ pub trait AlgorithmDeclaration: Sized + 'static {
         AlgorithmOperationPlan::General
     }
 
+    /// Active Shack–Hartmann subapertures used to evaluate a measurement.
+    /// Optical validity alone does not imply that a subaperture participates.
+    /// Backends can expose this mask independently of host execution support.
+    #[doc(hidden)]
+    fn active_subapertures(plan: &Self::Plan) -> Option<&[bool]> {
+        match Self::operation_plan(plan) {
+            AlgorithmOperationPlan::ShackHartmannImageF32(image) => {
+                Some(image.measurement().active())
+            }
+            _ => None,
+        }
+    }
+
     /// Project the exact mutable workspace selected by [`Self::OPERATION`].
     #[doc(hidden)]
     fn operation_workspace(_workspace: &mut Self::Workspace) -> AlgorithmOperationWorkspace<'_> {
@@ -1738,6 +1751,17 @@ pub trait AlgorithmDeclaration: Sized + 'static {
     /// assembles a sample over several calls can abandon that partial sample
     /// here so one published result never mixes plan generations.
     fn plan_adopted(_plan: &Self::Plan, _workspace: &mut Self::Workspace) {}
+
+    /// Reconcile the workspace before a replacement becomes active when the
+    /// transition can fail. A failure must leave the previous plan selected.
+    /// This hook must not unwind. When provided, it replaces the infallible
+    /// hook for fallible activation paths. Native scalar-property replacement
+    /// uses the plan's [`AlgorithmProperties::WORKSPACE_TRANSITION_ERROR`]
+    /// to report transition failure.
+    #[doc(hidden)]
+    const PLAN_TRANSITION: Option<
+        fn(&Self::Plan, &mut Self::Workspace) -> Result<(), Self::ParameterError>,
+    > = None;
 
     /// Prepare a complete replacement plan from one sparse ndarray parameter.
     fn prepare_parameter(
@@ -1886,10 +1910,8 @@ where
         parameter: AlgorithmInput<'_>,
     ) -> Option<Result<(), DeclarationParameterError<D::ParameterError>>> {
         D::prepare_parameter(&self.plan, port, parameter).map(|replacement| {
-            replacement.map(|plan| {
-                self.plan = plan;
-                D::plan_adopted(&self.plan, &mut self.workspace);
-            })
+            self.adopt_plan(replacement?)
+                .map_err(DeclarationParameterError::Algorithm)
         })
     }
 
@@ -1902,8 +1924,19 @@ where
         &mut self,
         parameters: &[(usize, AlgorithmInput<'_>)],
     ) -> Result<(), DeclarationParameterError<D::ParameterError>> {
-        self.plan = D::prepare_parameters(&self.plan, parameters)?;
-        D::plan_adopted(&self.plan, &mut self.workspace);
+        let plan = D::prepare_parameters(&self.plan, parameters)?;
+        self.adopt_plan(plan)
+            .map_err(DeclarationParameterError::Algorithm)
+    }
+
+    fn adopt_plan(&mut self, plan: D::Plan) -> Result<(), D::ParameterError> {
+        if let Some(transition) = D::PLAN_TRANSITION {
+            transition(&plan, &mut self.workspace)?;
+            self.plan = plan;
+        } else {
+            self.plan = plan;
+            D::plan_adopted(&self.plan, &mut self.workspace);
+        }
         Ok(())
     }
 }
@@ -1917,17 +1950,26 @@ where
     ///
     /// This native convenience performs no publication. Deployment bindings
     /// prepare and publish the same replacement plan through their bounded
-    /// control/data-loop handoff.
+    /// control/data-loop handoff. Preparation and workspace transition must
+    /// both succeed for the new plan to become active.
     pub fn replace_properties(
         &mut self,
         assignments: &[PropertyAssignment<'_>],
     ) -> Result<(), <D::Plan as AlgorithmProperties>::PropertyError> {
+        let transition_error = const {
+            let factory = D::Plan::WORKSPACE_TRANSITION_ERROR;
+            assert!(
+                D::PLAN_TRANSITION.is_none() || factory.is_some(),
+                "native scalar-property replacement with a fallible plan transition requires a property error factory"
+            );
+            factory
+        };
         if assignments.is_empty() {
             return Ok(());
         }
-        self.plan = self.plan.prepare_properties(assignments)?;
-        D::plan_adopted(&self.plan, &mut self.workspace);
-        Ok(())
+        let plan = self.plan.prepare_properties(assignments)?;
+        self.adopt_plan(plan)
+            .map_err(|_| transition_error.unwrap()())
     }
 }
 

@@ -111,7 +111,11 @@ where
         unsafe { self.publication.discard(prepared) }
     }
 
-    fn adopt_requested(&self) -> bool {
+    fn adopt_requested(
+        &self,
+        transition: impl FnOnce(&P) -> bool,
+        adopted: impl FnOnce(&P),
+    ) -> Result<bool, i32> {
         self.publication.adopt(
             || {
                 self.revision.fetch_add(1, Ordering::AcqRel);
@@ -120,6 +124,8 @@ where
                 self.active_sequence.store(*sequence, Ordering::Release);
                 self.revision.fetch_add(1, Ordering::Release);
             },
+            transition,
+            adopted,
         )
     }
 }
@@ -139,7 +145,15 @@ where
     }
 
     fn adopt(&self) -> bool {
-        self.adopt_requested()
+        self.adopt_with(|_| {})
+    }
+
+    fn adopt_with(&self, adopted: impl FnOnce(&P)) -> bool {
+        self.adopt_requested(|_| true, adopted).unwrap_or(false)
+    }
+
+    fn try_adopt_with(&self, transition: impl FnOnce(&P) -> bool) -> Result<bool, i32> {
+        self.adopt_requested(transition, |_| {})
     }
 
     fn prepare_parameter_with<E>(
@@ -238,5 +252,94 @@ pub(crate) fn long_value(value: u64) -> abi::Value {
         value: abi::ValueBody {
             long_integer: value as i64,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn control_cannot_reclaim_a_slot_during_workspace_adoption() {
+        let store = ParameterRuntime::new(0u32);
+        let token = store.prepare_next_with(|_| Ok::<_, ()>(1)).unwrap();
+        // SAFETY: this store created the token and consumes it only once.
+        unsafe { store.commit(token) };
+        assert!(store.adopt_with(|plan| {
+            assert_eq!(*plan, 1);
+            assert_eq!(
+                store.prepare_next_with(|_| -> Result<u32, ()> { panic!("early preparation") }),
+                Err(abi::EBUSY)
+            );
+        }));
+        let token = store
+            .prepare_next_with(|plan| Ok::<_, ()>(*plan + 1))
+            .unwrap();
+        // SAFETY: the newly prepared token belongs to this store and is unused.
+        unsafe { store.commit(token) };
+        assert!(store.adopt());
+        assert_eq!(*store.active_plan(), 2);
+    }
+
+    #[test]
+    fn failed_adoption_keeps_the_active_sequence_and_reclaims_on_control() {
+        use std::sync::mpsc::{self, Sender};
+        use std::thread::{self, ThreadId};
+
+        struct Plan {
+            id: u32,
+            dropped: Sender<(u32, ThreadId)>,
+        }
+
+        impl Drop for Plan {
+            fn drop(&mut self) {
+                self.dropped
+                    .send((self.id, thread::current().id()))
+                    .unwrap();
+            }
+        }
+
+        let (dropped, drops) = mpsc::channel();
+        let store = ParameterRuntime::new(Plan { id: 0, dropped });
+        let token = store
+            .prepare_with(4, |active| {
+                Ok::<_, ()>(Plan {
+                    id: 1,
+                    dropped: active.dropped.clone(),
+                })
+            })
+            .unwrap();
+        // SAFETY: this store created the token and consumes it only once.
+        unsafe { store.commit(token) };
+        let revision = store.revision();
+        thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    assert_eq!(
+                        store.try_adopt_with(|candidate| {
+                            assert_eq!(candidate.id, 1);
+                            false
+                        }),
+                        Err(abi::EFAULT)
+                    );
+                    assert_eq!(store.try_adopt_with(|_| unreachable!()), Err(abi::EFAULT));
+                })
+                .join()
+                .unwrap();
+        });
+
+        assert!(drops.try_recv().is_err());
+        assert_eq!(store.active_plan().id, 0);
+        assert_eq!(store.requested_sequence.load(Ordering::Acquire), 4);
+        assert_eq!(store.active_sequence.load(Ordering::Acquire), 0);
+        assert_eq!(store.revision(), revision);
+        assert_eq!(
+            store.prepare_next_with(|_| -> Result<Plan, ()> { unreachable!() }),
+            Err(abi::EFAULT)
+        );
+        let control = thread::current().id();
+        assert_eq!(drops.try_recv().unwrap(), (1, control));
+        drop(store);
+        assert_eq!(drops.try_recv().unwrap(), (0, control));
     }
 }

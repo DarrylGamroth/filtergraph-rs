@@ -16,6 +16,7 @@ const SLOT_PREPARED: u8 = 3;
 const SLOT_REQUESTED: u8 = 4;
 const SLOT_RETIRED: u8 = 5;
 const SLOT_NONE: u32 = u32::MAX;
+const SLOT_FAILED: u32 = SLOT_NONE - 1;
 
 struct Slot<P, K> {
     state: AtomicU8,
@@ -39,7 +40,8 @@ impl<P, K> Slot<P, K> {
 /// publishes property replacements and adopts every replacement; the serial
 /// parameter owner publishes parameter replacements. Callers own the
 /// observable generation or sequence counters because their meaning depends
-/// on the update kind.
+/// on the update kind. A failed workspace transition leaves this publication
+/// on its old active slot until instance cleanup.
 pub(crate) struct Publication<P, K> {
     slots: [Slot<P, K>; 2],
     active_slot: AtomicU32,
@@ -112,8 +114,10 @@ where
         prepare: impl FnOnce(&P) -> Result<P, E>,
     ) -> Result<*mut c_void, i32> {
         self.reclaim_retired();
-        if self.requested_slot.load(Ordering::Acquire) != SLOT_NONE {
-            return Err(abi::EBUSY);
+        match self.requested_slot.load(Ordering::Acquire) {
+            SLOT_NONE => {}
+            SLOT_FAILED => return Err(abi::EFAULT),
+            _ => return Err(abi::EBUSY),
         }
         let Some(index) = self
             .slots
@@ -223,39 +227,56 @@ where
 
     /// Adopt one requested replacement immediately before processing.
     ///
-    /// `begin` and `finish` bracket the active-plan change for externally
-    /// observable counters. They must not allocate, block, destroy, or panic.
-    pub(crate) fn adopt(&self, begin: impl FnOnce(), finish: impl FnOnce(&K)) -> bool {
-        let requested = self.requested_slot.swap(SLOT_NONE, Ordering::AcqRel);
-        if requested == SLOT_NONE {
-            return false;
+    /// The fallible transition runs before any active observation changes.
+    /// On failure, only the control path can reclaim the rejected replacement.
+    /// `begin` and `finish` bracket the active-plan change. The post-adoption
+    /// hook runs before reclamation. Callbacks must not unwind.
+    pub(crate) fn adopt(
+        &self,
+        begin: impl FnOnce(),
+        finish: impl FnOnce(&K),
+        transition: impl FnOnce(&P) -> bool,
+        adopted: impl FnOnce(&P),
+    ) -> Result<bool, i32> {
+        let requested = match self.requested_slot.load(Ordering::Acquire) {
+            SLOT_NONE => return Ok(false),
+            SLOT_FAILED => return Err(abi::EFAULT),
+            requested => requested,
+        };
+        match self.requested_slot.compare_exchange(
+            requested,
+            SLOT_NONE,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => {}
+            Err(SLOT_FAILED) => return Err(abi::EFAULT),
+            Err(_) => return Ok(false),
         }
         let requested = requested as usize;
         let slot = &self.slots[requested];
-        if slot
-            .state
-            .compare_exchange(
-                SLOT_REQUESTED,
-                SLOT_ACTIVE,
-                Ordering::Acquire,
-                Ordering::Relaxed,
-            )
-            .is_err()
-        {
-            return false;
+        // SAFETY: the acquire load admits the initialized plan and kind. The
+        // transition owns the requested slot. Neither slot is free to prepare
+        // until it publishes retirement.
+        let candidate = unsafe { (&*slot.plan.get()).assume_init_ref() };
+        if !transition(candidate) {
+            self.requested_slot.store(SLOT_FAILED, Ordering::Release);
+            slot.state.store(SLOT_RETIRED, Ordering::Release);
+            return Err(abi::EFAULT);
         }
-        // SAFETY: acquire observation of requested_slot admits the initialized
-        // kind, and the slot remains ACTIVE through this call.
+        // SAFETY: the same request still admits the initialized kind.
         let kind = unsafe { (&*slot.kind.get()).assume_init_ref() };
         begin();
+        slot.state.store(SLOT_ACTIVE, Ordering::Relaxed);
         let previous = self.active_slot.swap(requested as u32, Ordering::AcqRel) as usize;
         finish(kind);
+        adopted(candidate);
         // Reclamation becomes visible only after the complete observation
         // bracket closes, so no plan is destroyed on this data-loop call.
         self.slots[previous]
             .state
             .store(SLOT_RETIRED, Ordering::Release);
-        true
+        Ok(true)
     }
 }
 

@@ -319,6 +319,9 @@ struct Prepared<B> {
     staging: PinnedHostBuffer<f32>,
 }
 
+// Without a publication, replay writes slot zero and recurrent graphs read slot one.
+const UNPUBLISHED_HISTORY: usize = 1;
+
 pub(crate) struct ResidentVector<B = VectorBuffers> {
     prepared: GraphResources<Prepared<B>>,
     published: Option<usize>,
@@ -727,7 +730,7 @@ impl<B> ResidentVector<B> {
         B: Bindings,
     {
         self.ensure_healthy()?;
-        let candidate = self.published.map_or(0, |slot| 1 - slot);
+        let candidate = 1 - self.published.unwrap_or(UNPUBLISHED_HISTORY);
         let prepared = &*self.prepared;
         let graphs = if self.use_initial_current
             && let Some(initial) = &prepared.initial_graphs

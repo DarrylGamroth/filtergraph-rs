@@ -7,13 +7,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use filtergraph_algorithms::{
-    AlgorithmPlan, AlgorithmProperties, ClosedLoopCorrectionF32, ClosedLoopCorrectionInput,
+    AlgorithmDeclaration, AlgorithmInputs, AlgorithmOutputs, AlgorithmPlan, AlgorithmProcessResult,
+    AlgorithmProperties, ClosedLoopCorrectionF32, ClosedLoopCorrectionInput,
     ClosedLoopCorrectionPlan, ExposureMeanF32, IncrementalDenseReconstructorF32,
-    IncrementalDenseReconstructorF32Configuration, LeakyIntegratorF32, NdarrayCopyF32,
-    OpticalGainCorrectionF32, PdmCommandF32, PdmEngineeringOffsetF32, PreparedGemv,
-    PropertyAssignment, PropertyValue, PyramidPupilImageF32, PyramidRowReconstructorF32,
-    PyramidRowReconstructorF32Configuration, SampleMetadata, ShackHartmannImageF32,
-    ShackHartmannImageF32Configuration, ShackHartmannReconstructorF32, VdmToPdmF32,
+    IncrementalDenseReconstructorF32Configuration, LeakyIntegratorF32,
+    LeakyIntegratorF32Configuration, LeakyIntegratorPlanError, NdarrayCopyF32,
+    OpticalGainCorrectionF32, PdmCommandF32, PdmEngineeringOffsetF32, PreparedAlgorithm,
+    PreparedGemv, PropertyAssignment, PropertyError, PropertyValue, PyramidPupilImageF32,
+    PyramidRowReconstructorF32, PyramidRowReconstructorF32Configuration, SampleMetadata,
+    ShackHartmannImageF32, ShackHartmannImageF32Configuration, ShackHartmannReconstructorF32,
+    VdmToPdmF32,
 };
 use filtergraph_fgn::{
     ACTIVE_GENERATION_ID, ACTIVE_PARAMETER_SEQUENCE_ID, AlgorithmDescriptor, Bool8,
@@ -193,6 +196,186 @@ fn long_property(descriptor: &abi::Descriptor, instance: *mut c_void, id: u32) -
     assert_eq!(value.type_, abi::TYPE_LONG);
     // SAFETY: the checked tag selects this union member.
     unsafe { value.value.long_integer }
+}
+
+struct FallibleIntegrator;
+
+impl AlgorithmDeclaration for FallibleIntegrator {
+    type Configuration = <LeakyIntegratorF32 as AlgorithmDeclaration>::Configuration;
+    type Plan = <LeakyIntegratorF32 as AlgorithmDeclaration>::Plan;
+    type Workspace = <LeakyIntegratorF32 as AlgorithmDeclaration>::Workspace;
+    type PreparationError = <LeakyIntegratorF32 as AlgorithmDeclaration>::PreparationError;
+    type ProcessError = <LeakyIntegratorF32 as AlgorithmDeclaration>::ProcessError;
+    type ScalarProperties = <LeakyIntegratorF32 as AlgorithmDeclaration>::ScalarProperties;
+    type Parameters = <LeakyIntegratorF32 as AlgorithmDeclaration>::Parameters;
+    type ParameterError = &'static str;
+
+    const NAME: &'static str = LeakyIntegratorF32::NAME;
+    const CONFIGURATION: &'static [filtergraph_algorithms::AlgorithmConfiguration] =
+        LeakyIntegratorF32::CONFIGURATION;
+    const PORTS: &'static [filtergraph_algorithms::AlgorithmPort] = LeakyIntegratorF32::PORTS;
+    const PLAN_TRANSITION: Option<
+        fn(&Self::Plan, &mut Self::Workspace) -> Result<(), Self::ParameterError>,
+    > = Some(|plan, _| {
+        if plan.gain() < 0.0 {
+            return Err("history transfer failed");
+        }
+        Ok(())
+    });
+
+    fn prepare(
+        config: Self::Configuration,
+    ) -> Result<PreparedAlgorithm<Self>, Self::PreparationError> {
+        let (plan, workspace, formats) = LeakyIntegratorF32::prepare(config)?.into_parts();
+        Ok(PreparedAlgorithm::new(plan, workspace, formats))
+    }
+
+    fn process(
+        plan: &Self::Plan,
+        workspace: &mut Self::Workspace,
+        inputs: AlgorithmInputs<'_, '_>,
+        outputs: AlgorithmOutputs<'_, '_>,
+    ) -> Result<AlgorithmProcessResult, Self::ProcessError> {
+        <LeakyIntegratorF32 as AlgorithmDeclaration>::process(plan, workspace, inputs, outputs)
+    }
+}
+
+#[test]
+fn native_cpu_property_replacement_preserves_its_error_type() {
+    let mut native = LeakyIntegratorF32::prepare(LeakyIntegratorF32Configuration {
+        extent: 1,
+        initial_state: 0.0,
+        input_schema: "test.residual/1".into(),
+        output_schema: "test.control/1".into(),
+    })
+    .unwrap();
+    let property = |id, gain| {
+        [PropertyAssignment {
+            id,
+            value: PropertyValue::Float(gain),
+        }]
+    };
+    let failure: Result<(), PropertyError<LeakyIntegratorPlanError>> =
+        native.replace_properties(&property(100, 0.0));
+    assert_eq!(failure, Err(PropertyError::UnknownProperty { id: 100 }));
+    assert_eq!(native.plan().gain(), 1.0);
+    native.replace_properties(&property(0, 0.5)).unwrap();
+    assert_eq!(native.plan().gain(), 0.5);
+}
+
+#[test]
+fn failed_plan_transition_keeps_active_properties_and_faults_the_abi_instance() {
+    for adopt_before_process in [true, false] {
+        check_failed_plan_transition(adopt_before_process);
+    }
+}
+
+fn check_failed_plan_transition(adopt_before_process: bool) {
+    let owned = AlgorithmDescriptor::new::<FallibleIntegrator>().unwrap();
+    let descriptor = owned.as_abi();
+    let mut instance = core::ptr::null_mut();
+
+    // SAFETY: all buffers and ABI borrows below remain live through their callbacks.
+    unsafe {
+        assert_eq!(
+            (descriptor.instantiate.unwrap())(
+                descriptor,
+                c"{\"extent\":1,\"initial_state\":0.0,\"input_schema\":\"test.residual/1\",\"output_schema\":\"test.control/1\"}".as_ptr(),
+                &TEST_EXECUTOR.0,
+                &mut instance,
+            ),
+            0
+        );
+
+        let active_gain = || {
+            let mut value = abi::Value::NONE;
+            assert_eq!((descriptor.get_prop.unwrap())(instance, 0, &mut value), 0);
+            assert_eq!(value.type_, abi::TYPE_FLOAT);
+            value.value.float_value
+        };
+        let request_gain = |gain| {
+            let mut token = core::ptr::null_mut();
+            let result = (descriptor.prepare_props.unwrap())(
+                instance,
+                &float_property(0, gain),
+                1,
+                &mut token,
+            );
+            if result == 0 {
+                assert!(!token.is_null());
+                (descriptor.commit_props.unwrap())(instance, token);
+            } else {
+                assert!(token.is_null());
+            }
+            result
+        };
+        let mut input_format = core::ptr::null();
+        let mut output_format = core::ptr::null();
+        let get_format = descriptor.get_port_format.unwrap();
+        assert_eq!(get_format(instance, 0, &mut input_format), 0);
+        assert_eq!(get_format(instance, 1, &mut output_format), 0);
+
+        let mut input = [4.0_f32];
+        let mut output = [f32::NAN];
+        let mut input_chunk = core::mem::zeroed();
+        let mut output_chunk = core::mem::zeroed();
+        let mut input_data = spa_data(&mut input, &mut input_chunk);
+        let mut output_data = spa_data(&mut output, &mut output_chunk);
+        let mut input_buffer = abi::SpaBuffer {
+            n_metas: 0,
+            n_datas: 1,
+            metas: core::ptr::null_mut(),
+            datas: &mut input_data,
+        };
+        let mut output_buffer = abi::SpaBuffer {
+            n_metas: 0,
+            n_datas: 1,
+            metas: core::ptr::null_mut(),
+            datas: &mut output_data,
+        };
+        let input = abi::Buffer {
+            buffer: &mut input_buffer,
+            format: input_format,
+        };
+        let mut output_view = abi::Buffer {
+            buffer: &mut output_buffer,
+            format: output_format,
+        };
+        let process = descriptor.process.unwrap();
+        let adopt = descriptor.adopt_props.unwrap();
+
+        assert_eq!(request_gain(0.5), 0);
+        adopt(instance);
+        assert_eq!(active_gain(), 0.5);
+        assert_eq!(process(instance, &input, 1, &mut output_view, 1), 0);
+        assert_eq!(output, [2.0]);
+
+        assert_eq!(request_gain(-1.0), 0);
+        let revision = (descriptor.get_prop_revision.unwrap())(instance);
+        if adopt_before_process {
+            adopt(instance);
+        }
+        assert_eq!(
+            process(instance, &input, 1, &mut output_view, 1),
+            -abi::EFAULT
+        );
+        assert_eq!(active_gain(), 0.5);
+        assert_eq!(
+            long_property(descriptor, instance, REQUESTED_GENERATION_ID),
+            2
+        );
+        assert_eq!(long_property(descriptor, instance, ACTIVE_GENERATION_ID), 1);
+        assert_eq!((descriptor.get_prop_revision.unwrap())(instance), revision);
+        assert_eq!(output_chunk.size, 0);
+        assert_eq!(output, [2.0]);
+        assert_eq!(request_gain(1.0), -abi::EFAULT);
+        assert_eq!((descriptor.reset.unwrap())(instance), 0);
+        assert_eq!(
+            process(instance, &input, 1, &mut output_view, 1),
+            -abi::EFAULT
+        );
+        (descriptor.cleanup.unwrap())(instance);
+    }
 }
 
 fn large_frame_origins() -> Vec<[usize; 2]> {

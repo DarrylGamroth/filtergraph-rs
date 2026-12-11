@@ -2,7 +2,7 @@ use crate::Error;
 use cuda_bindings as cuda;
 use cuda_core::{Context, DeviceCopy, DriverError, IntoResult};
 pub(crate) use cuda_core::{Function, Module, PinnedHostBuffer, Stream};
-use std::{ffi::c_void, marker::PhantomData, ptr, sync::Arc};
+use std::{ffi::c_void, marker::PhantomData, ops::Range, ptr, sync::Arc};
 
 pub(crate) fn kernel_stream(device: usize) -> Result<Arc<Stream>, Error> {
     match cuda::cuda_driver_load_error() {
@@ -39,8 +39,8 @@ pub(crate) fn pinned<T: DeviceCopy>(
     Ok(PinnedHostBuffer::zeroed(ctx, len)?)
 }
 
-/// Fixed-address memory used exclusively on the owner's stream.
-/// Prepared graphs retain it until the stream has completed all submitted work.
+/// Fixed-address memory owned by a stream.
+/// Prepared graphs retain it until the stream completes its accesses.
 pub(crate) struct DeviceBuffer<T> {
     address: cuda::CUdeviceptr,
     len: usize,
@@ -107,6 +107,19 @@ impl<T> DeviceBuffer<T> {
     pub(crate) fn stream(&self) -> &Arc<Stream> {
         &self.stream
     }
+
+    fn leak(&mut self) {
+        let empty = Self {
+            address: 0,
+            len: 0,
+            stream: self.stream.clone(),
+            stream_ordered: false,
+            element: PhantomData,
+        };
+        // Retain the allocation and its context when a cross-stream copy may
+        // still be writing it after an unsuccessful synchronization.
+        std::mem::forget(std::mem::replace(self, empty));
+    }
 }
 
 impl<T> Drop for DeviceBuffer<T> {
@@ -168,6 +181,64 @@ pub(crate) fn parameter_buffer<T: DeviceCopy>(
     Ok(dst)
 }
 
+/// Transfer equal-offset history ranges between two prepared owners. A driver
+/// failure during transfer requires the caller to fault the destination owner.
+pub(crate) fn copy_device_history<T: DeviceCopy>(
+    destination: &Arc<Stream>,
+    source: &Arc<Stream>,
+    copies: &mut [(&mut DeviceBuffer<T>, &DeviceBuffer<T>, Range<usize>)],
+) -> Result<(), Error> {
+    if destination.context().cu_ctx() != source.context().cu_ctx() {
+        return Err(Error::Invalid(
+            "history belongs to a different CUDA context",
+        ));
+    }
+    for (dst, src, range) in &*copies {
+        if !Arc::ptr_eq(dst.stream(), destination)
+            || !Arc::ptr_eq(src.stream(), source)
+            || range.start > range.end
+            || range.end > dst.len().min(src.len())
+        {
+            return Err(Error::Invalid("history range differs from preparation"));
+        }
+    }
+    if size_of::<T>() == 0 || copies.iter().all(|(_, _, range)| range.is_empty()) {
+        return Ok(());
+    }
+
+    // Complete earlier uses and any stream-ordered allocations on the destination.
+    // Submitting on the source stream orders the copy after earlier writes and
+    // before later reuse or stream-ordered frees of the source allocation.
+    destination.synchronize()?;
+    let submission = copies.iter().try_for_each(|(dst, src, range)| {
+        if range.is_empty() {
+            return Ok(());
+        }
+        let offset = (range.start * size_of::<T>()) as cuda::CUdeviceptr;
+        // SAFETY: The borrows refer to distinct owned allocations in the same
+        // context. The checked range fits both. Source stream order preserves
+        // its allocation, and the destination remains live through completion.
+        unsafe {
+            memcpy_dtod_async(
+                dst.address + offset,
+                src.address + offset,
+                range.len() * size_of::<T>(),
+                source,
+            )
+        }
+    });
+    if let Err(error) = source.synchronize() {
+        // An earlier copy may have been queued even if a later submission failed.
+        for (dst, _, range) in copies {
+            if !Range::is_empty(range) {
+                dst.leak();
+            }
+        }
+        return Err(error.into());
+    }
+    Ok(submission?)
+}
+
 /// # Safety
 /// `src` and `dst` must cover `len` elements and remain alive until completion.
 /// The pinned host source must stay unchanged, and the device destination is exclusively
@@ -200,6 +271,7 @@ pub(crate) unsafe fn memcpy_dtoh_async<T>(
 
 /// # Safety
 /// The two device ranges must cover `bytes`, must not overlap, and must remain alive until completion.
+/// The source contents must remain unchanged and the destination must be exclusively available.
 pub(crate) unsafe fn memcpy_dtod_async(
     dst: cuda::CUdeviceptr,
     src: cuda::CUdeviceptr,
@@ -242,6 +314,11 @@ pub(crate) struct Graph {
     executable: cuda::CUgraphExec,
     stream: Arc<Stream>,
 }
+
+// SAFETY: Graph owns its handles exclusively. The driver requires serialized
+// access, and this type remains !Sync. Each operation binds the retained CUDA
+// context before touching either handle, including destruction on a new thread.
+unsafe impl Send for Graph {}
 
 impl Graph {
     pub(crate) fn upload(&self) -> Result<(), DriverError> {

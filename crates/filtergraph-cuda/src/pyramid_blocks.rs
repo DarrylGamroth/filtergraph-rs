@@ -17,9 +17,9 @@ use crate::{
     Error,
     block_input::{FrameInput, acquisition_indices},
     driver::{
-        DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_arg, kernel_slice,
-        kernel_stream, load_kernels, memcpy_dtoh_async, memcpy_htod_async, memset_d8_async,
-        parameter_buffer, pinned, write_parameter,
+        DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, copy_device_history,
+        kernel_arg, kernel_slice, kernel_stream, load_kernels, memcpy_dtoh_async,
+        memcpy_htod_async, memset_d8_async, parameter_buffer, pinned, write_parameter,
     },
     gpu::{GraphResources, lock_lifecycle},
     graph::{byte_extent, operations::THREADS},
@@ -641,6 +641,49 @@ impl CudaPyramidPupils {
         } else {
             Ok(())
         }
+    }
+
+    /// Seed a fresh complete-image owner with the previous owner's committed normalization gain.
+    /// Both owners must have matching geometry and use the same CUDA device. Complete all external
+    /// device accesses before the transfer. The new calibration applies to the next image, which
+    /// must process successfully before any output is available from this owner.
+    pub fn inherit_history(&mut self, previous: &Self) -> Result<(), Error> {
+        self.ensure_healthy()?;
+        previous.ensure_healthy()?;
+        let next = self.plan.pupil_regions();
+        let prior = previous.plan.pupil_regions();
+        if !matches!(self.acquisition, Acquisition::Image)
+            || !matches!(previous.acquisition, Acquisition::Image)
+            || self.published.is_some()
+            || next.image_size() != prior.image_size()
+            || next.image_extent() != prior.image_extent()
+            || next.region_size() != prior.region_size()
+            || next.origins().len() != prior.origins().len()
+            || self.coordinates.selected.len() != previous.coordinates.selected.len()
+        {
+            return Err(Error::Invalid(
+                "pyramid history requires a fresh complete-image owner with matching geometry",
+            ));
+        }
+
+        let gain = previous.committed_gain.map_or(0..0, |slot| {
+            let slot = slot as usize;
+            slot..slot + 1
+        });
+        let prepared = &mut *self.prepared;
+        let transfer = copy_device_history(
+            &prepared.stream,
+            &previous.prepared.stream,
+            &mut [(
+                &mut prepared.buffers.gain,
+                &previous.prepared.buffers.gain,
+                gain,
+            )],
+        );
+        self.faulted = matches!(transfer, Err(Error::Driver(_)));
+        transfer?;
+        self.committed_gain = previous.committed_gain;
+        Ok(())
     }
 
     /// Writable address of a block in the device's primary context.

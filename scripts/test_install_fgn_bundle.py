@@ -46,12 +46,24 @@ class InstallerTests(unittest.TestCase):
         self.artifact.parent.mkdir(parents=True)
         shutil.copyfile(self.fixture, self.artifact)
 
-    def install(self):
+    def test_cuda_install_preserves_cpu_plugin(self):
+        self.assertEqual(self.install().returncode, 0)
+        gpu = self.target / "release/examples/libfiltergraph_fgn_cuda.so"
+        gpu.parent.mkdir()
+        gpu.write_bytes(self.fixture.read_bytes() + b"cuda")
+        result = self.install("--cuda")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cpu = self.destination / LIBRARY
+        self.assertEqual(cpu.read_bytes(), self.fixture.read_bytes())
+        self.assertEqual(cpu.with_name("libfiltergraph-fgn-cuda.so").read_bytes(), gpu.read_bytes())
+
+    def install(self, *flags):
         return subprocess.run(
             [
                 sys.executable,
                 ROOT / "scripts/install_fgn_bundle.py",
                 "--no-build",
+                *flags,
                 "--destdir",
                 self.destination,
             ],

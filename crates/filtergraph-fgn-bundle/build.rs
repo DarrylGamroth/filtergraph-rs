@@ -82,6 +82,11 @@ fn main() {
         env::var_os("CARGO_MANIFEST_DIR").expect("Cargo supplies CARGO_MANIFEST_DIR"),
     )
     .join("fgn-exports.map");
+    println!("cargo:rustc-link-arg-examples=-Wl,--exclude-libs,ALL");
+    println!(
+        "cargo:rustc-link-arg-examples=-Wl,--version-script={}",
+        exports.display()
+    );
     println!("cargo:rustc-cdylib-link-arg=-Wl,--exclude-libs,ALL");
     println!(
         "cargo:rustc-cdylib-link-arg=-Wl,--version-script={}",

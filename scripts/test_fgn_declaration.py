@@ -110,6 +110,10 @@ def main() -> None:
     parser.add_argument(
         "--no-default-features", action="store_true", help="exercise the bundle without BLAS"
     )
+    parser.add_argument(
+        "--cuda", action="store_true",
+        help="also build and run the CUDA node fixtures on a CUDA host",
+    )
     arguments = parser.parse_args()
 
     verify_production_selection(repository)
@@ -130,6 +134,12 @@ def main() -> None:
         "cargo", "build", *release_flag, *default_features, "--locked", "-p", "filtergraph-fgn-bundle"
     ]
     run(bundle_command, repository, env=build_environment)
+    if arguments.cuda:
+        run(
+            ["cargo", "build", *release_flag, "--locked", "-p", "filtergraph-fgn-bundle",
+             "--no-default-features", "--features", "cuda", "--example", "filtergraph_fgn_cuda"],
+            repository, env=build_environment,
+        )
     run(
         [
             "cargo",
@@ -153,7 +163,11 @@ def main() -> None:
     metadata_library = (
         target / profile / "examples/libfiltergraph_fgn_metadata_fixture.so"
     )
-    for artifact in (library, metadata_library):
+    artifacts = [library, metadata_library]
+    if arguments.cuda:
+        cuda_library = target / profile / "examples/libfiltergraph_fgn_cuda.so"
+        artifacts.append(cuda_library)
+    for artifact in artifacts:
         dynamic_symbols = subprocess.run(
             ["nm", "-D", "--defined-only", str(artifact)],
             cwd=repository,
@@ -163,7 +177,7 @@ def main() -> None:
         ).stdout.splitlines()
         exported = {line.rsplit(maxsplit=1)[-1] for line in dynamic_symbols}
         expected = {"spa_filter_graph_ndarray_plugin_get_interface"}
-        if artifact == library:
+        if artifact != metadata_library:
             expected.add("filtergraph_software_version")
         if exported != expected:
             raise RuntimeError(
@@ -256,6 +270,8 @@ def main() -> None:
             repository,
         )
         run([str(executable), str(library)], repository)
+        if arguments.cuda:
+            run([str(executable), str(cuda_library), "--cuda"], repository)
 
         metadata_executable = Path(directory) / "metadata-graph"
         run(
