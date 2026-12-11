@@ -36,6 +36,25 @@ pub struct GroupNode {
     pub n_outputs: u32,
 }
 
+/// A host-owned output payload at its checked chunk offset.
+#[repr(C)]
+pub struct GroupOutput {
+    pub data: *mut c_void,
+    pub size: usize,
+}
+
+/// Optional version 2 group callback. The host owns chunk and metadata publication.
+#[repr(C)]
+pub struct GroupExecution {
+    pub data: *mut c_void,
+    pub process:
+        unsafe extern "C" fn(*mut c_void, *const c_void, usize, *const GroupOutput, u32) -> i32,
+    pub destroy: unsafe extern "C" fn(*mut c_void),
+}
+
+/// Request the member callbacks on the same input without committing any candidate.
+pub const GROUP_RETRY: i32 = 1;
+
 pub const GROUP_INPUT_EXTERNAL: u32 = u32::MAX;
 pub const GROUP_INPUT_FEEDBACK: u32 = 1;
 pub const GROUP_INPUT_PARAMETER: u32 = 2;

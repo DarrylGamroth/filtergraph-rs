@@ -60,13 +60,14 @@ correction and state to the candidate publication.
 The kernel crate denies `unsafe_code` and implicit unsafe operations in
 unsafe functions. Each exception has a scoped `#[expect(unsafe_code, reason = ...)]`.
 The build rejects an exception once its operation no longer needs it.
-The current exceptions cover three device operations.
 
 | Operation | Requirement |
 | --- | --- |
 | Pupil flux reduction | All 256 lanes enter CUDA Oxide's cooperative `block_reduce` with the same block-local `SharedArray<u64, 8>`. Each warp contributes one total. |
+| Ordered pyramid image mean | All 256 lanes of block zero stage the tile before lane zero reads it. A second block barrier joins reads before any lane reuses shared storage. |
 | Pyramid validity vote | Every participating lane reaches the block-wide OR barrier. The pinned API exposes this instruction through inline PTX. |
 | Rotating external buffers | The replay descriptor contains device addresses supplied by the caller. Its input must be initialized and every range must be aligned, live and correctly ordered. Each output lane writes distinct elements. Warm-up skips a destination identical to its source. |
+| Packed group readback | Each warp reads one live, aligned device span after its producer. Its destination is disjoint and padded to a whole warp. |
 
 The host loads the separately compiled PTX and captures its fixed-argument
 launches. Each typed slice crosses this boundary as a 64-bit address and a

@@ -374,7 +374,65 @@ impl<I> CudaHostGraph<I, f32> {
     }
 }
 
+pub(crate) struct CompactCalibration {
+    operation: Operation,
+    pub(crate) input: DeviceBuffer<u16>,
+    pub(crate) output: DeviceBuffer<f32>,
+}
+
+impl CompactCalibration {
+    pub(crate) fn enqueue(&self, stream: &Arc<Stream>) -> Result<(), Error> {
+        // SAFETY: The group owns the operation and both allocations. The
+        // capture stream is the same stream used to prepare them.
+        unsafe { self.operation.enqueue(stream) }
+    }
+}
+
 impl CudaHostGraph<u16, f32> {
+    pub(crate) fn group_calibration_extent(&self) -> usize {
+        self.input.len
+    }
+
+    pub(crate) fn prepare_compact(
+        &self,
+        stream: &Arc<Stream>,
+        indices: &[u32],
+    ) -> Result<CompactCalibration, Error> {
+        let builder = &self.graph.prepared.builder;
+        if builder.stream.context().cu_ctx() != stream.context().cu_ctx() {
+            return Err(Error::Invalid(
+                "compact calibration uses a different CUDA context",
+            ));
+        }
+        let [Operation::Calibrate { plan, .. }] = builder.operations.as_slice() else {
+            return Err(Error::Invalid("expected a detector calibration"));
+        };
+        let gather = |source: &[f32]| {
+            indices
+                .iter()
+                .map(|&i| source[i as usize])
+                .collect::<Vec<_>>()
+        };
+        let packed = filtergraph_algorithms::PixelCalibrationPlan::new(
+            gather(plan.flat()),
+            gather(plan.background()),
+        )?;
+        let input = DeviceBuffer::zeroed(stream, packed.len())?;
+        let output = DeviceBuffer::zeroed(stream, packed.len())?;
+        let operation = Operation::calibrate(
+            stream,
+            &builder.module,
+            &packed,
+            input.cu_deviceptr(),
+            output.cu_deviceptr(),
+        )?;
+        Ok(CompactCalibration {
+            operation,
+            input,
+            output,
+        })
+    }
+
     pub(crate) fn enqueue_calibration(&self, stream: &Arc<Stream>) -> Result<(), Error> {
         let builder = &self.graph.prepared.builder;
         // SAFETY: Group admission checks for a single calibration in the same

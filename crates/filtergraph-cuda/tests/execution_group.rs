@@ -1,7 +1,7 @@
 #![cfg(feature = "cuda")]
 
 use filtergraph_algorithms::{
-    BiquadCascadePlan, ClosedLoopCorrectionPlan, DenseVectorReconstructorF32,
+    AlgorithmPlan, BiquadCascadePlan, ClosedLoopCorrectionPlan, DenseVectorReconstructorF32,
     DenseVectorReconstructorF32Configuration, PyramidPupilReconstructorF32,
     PyramidPupilReconstructorF32Configuration, ScalarOrVector, TipTiltCommandF32Configuration,
     VdmExtrapolationStorage, VdmFeedbackToControllerPlan, VdmToControllerProjection, VdmToPdmError,
@@ -434,4 +434,209 @@ fn grouped_pupil_gemv_admits_finite_frames_and_retries_outside_its_bound() {
     filter.process().unwrap();
     filter.download_output(&mut output).unwrap();
     assert_eq!(output, expected_filtered);
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn packed_readback_keeps_short_and_partial_warps_disjoint() {
+    const N: usize = 257;
+    let widths = [1, 31, 32, 33, 255, 256, 257, 257];
+    let mut references = Vec::new();
+    let mut nodes = vec![CudaGroupNode {
+        stage: copy(N),
+        inputs: vec![External],
+        outputs: vec![false],
+    }];
+    for (port, width) in widths.into_iter().enumerate() {
+        let mut matrix = vec![0.; N * width];
+        for row in 0..width {
+            matrix[row * N + (row + port) % N] = 1.;
+        }
+        let plan = VdmFeedbackToControllerPlan::from_vdm_to_controller_projections(
+            N,
+            [VdmToControllerProjection::new(width, matrix.into()).unwrap()].into(),
+        )
+        .unwrap();
+        nodes.push(CudaGroupNode {
+            stage: CudaGroupStage::Projection(Box::new(
+                CudaMirrorProjection::vdm_feedback_to_controller(0, &plan).unwrap(),
+            )),
+            inputs: vec![Link { node: 0, port: 0 }],
+            outputs: vec![true],
+        });
+        references.push(plan);
+    }
+    let left = widths.len() - 1;
+    let right = widths.len();
+    let sum = nodes.len();
+    nodes.push(CudaGroupNode {
+        stage: CudaGroupStage::Vector(Box::new(
+            CudaVectorGraph::linear_combination(
+                0,
+                &VectorLinearCombinationPlan::new(N, 1.0, 0.25).unwrap(),
+            )
+            .unwrap(),
+        )),
+        inputs: vec![
+            Link {
+                node: left,
+                port: 0,
+            },
+            Link {
+                node: right,
+                port: 0,
+            },
+        ],
+        outputs: vec![true],
+    });
+    let mut group = CudaExecutionGroup::new(0, nodes).unwrap();
+    for frame in 0..5 {
+        let mut input: [f32; N] = std::array::from_fn(|i| (i + frame * N) as f32);
+        input[frame] = -0.;
+        assert!(group.process_f32(&input).unwrap());
+        for (port, width) in widths.into_iter().enumerate() {
+            let values = group.output(port + 1, 0).unwrap();
+            assert_eq!(values.len(), width);
+            // A projection can add to positive zero even for a one-hot row.
+            // Use the algorithm's result, including the sign of exact zeros.
+            let mut expected = vec![0.; width];
+            references[port]
+                .process(
+                    &mut expected,
+                    &mut filtergraph_algorithms::NoWorkspace,
+                    &input,
+                )
+                .unwrap();
+            for (value, reference) in values.iter().zip(expected) {
+                assert_eq!(value.to_bits(), reference.to_bits());
+            }
+        }
+        let left = group.output(left, 0).unwrap();
+        let right = group.output(right, 0).unwrap();
+        let combined = group.output(sum, 0).unwrap();
+        for ((&combined, &left), &right) in combined.iter().zip(left).zip(right) {
+            assert_eq!(combined, left + 0.25 * right);
+        }
+    }
+    let mut invalid = [1.0; N];
+    invalid[0] = f32::NAN;
+    assert!(!group.process_f32(&invalid).unwrap());
+    assert!(group.standalone(0).is_some());
+    for node in 1..=sum {
+        assert!(group.output(node, 0).is_none());
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn compact_pupil_ingress_matches_full_calibration_and_retains_fallback() {
+    use filtergraph_algorithms::{
+        PixelCalibrationPlan, PyramidPixelError, PyramidPupilImageF32,
+        PyramidPupilImageF32Configuration,
+    };
+    use filtergraph_cuda::{CudaHostGraph, CudaPyramidPupils};
+
+    const IMAGE_PIXELS: usize = 30;
+    const MASKED_PIXEL: usize = 2;
+    const OUTSIDE_PUPILS: usize = 29;
+    let mut flat = std::array::from_fn::<_, IMAGE_PIXELS, _>(|i| 1. + (i % 5) as f32 * 0.25);
+    let mut background = std::array::from_fn::<_, IMAGE_PIXELS, _>(|i| (i % 3) as f32 * 0.5);
+    for index in [MASKED_PIXEL, OUTSIDE_PUPILS] {
+        flat[index] = f32::MAX;
+        background[index] = 1.;
+    }
+    let calibration = PixelCalibrationPlan::new(flat, background).unwrap();
+    let pupil = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        image_size: (6, 5),
+        pupil_size: (2, 2),
+        pupil_origins: vec![[2, 2], [0, 0], [0, 1], [2, 1]],
+        pupil_mask: Some(vec![true, false, true, true]),
+    })
+    .unwrap();
+    let prepare_group = |show_calibration, root_fanout| {
+        let mut builder = CudaGraphBuilder::new(0).unwrap();
+        let raw = builder.input_u16(IMAGE_PIXELS).unwrap();
+        let calibrated = builder
+            .pixel_calibration_u16_f32(&raw, &calibration)
+            .unwrap();
+        let link = Link { node: 0, port: 0 };
+        let mut nodes = vec![
+            CudaGroupNode {
+                stage: CudaGroupStage::Calibration(Box::new(
+                    builder.build_host(raw, calibrated).unwrap(),
+                )),
+                inputs: vec![External],
+                outputs: vec![show_calibration],
+            },
+            CudaGroupNode {
+                stage: CudaGroupStage::Pupils(Box::new(
+                    CudaPyramidPupils::image(0, pupil.plan()).unwrap(),
+                )),
+                inputs: vec![link],
+                outputs: vec![true, true],
+            },
+        ];
+        if root_fanout {
+            nodes.push(CudaGroupNode {
+                stage: copy(IMAGE_PIXELS),
+                inputs: vec![link],
+                outputs: vec![true],
+            });
+        }
+        CudaExecutionGroup::new(0, nodes).unwrap()
+    };
+    let mut compact = prepare_group(false, false);
+    let mut full = prepare_group(true, false);
+    let mut fanout = prepare_group(false, true);
+    let mut frame = [0; IMAGE_PIXELS];
+    let mut last = [Vec::new(), Vec::new()];
+    for sample in 0..3 {
+        for (index, value) in frame.iter_mut().enumerate() {
+            *value = (index + 2 + sample) as u16;
+        }
+        frame[MASKED_PIXEL] = 1;
+        frame[OUTSIDE_PUPILS] = [u16::MIN, 1, u16::MAX][sample];
+        assert!(compact.process_u16(&frame).unwrap());
+        assert!(full.process_u16(&frame).unwrap());
+        assert!(fanout.process_u16(&frame).unwrap());
+        assert_eq!(compact.output(0, 0), None);
+        assert_eq!(fanout.output(0, 0), None);
+        let calibrated_image = full.output(0, 0).unwrap();
+        assert_eq!(fanout.output(2, 0).unwrap(), calibrated_image);
+        assert_eq!(
+            calibrated_image[OUTSIDE_PUPILS],
+            [-f32::MAX, 0., f32::INFINITY][sample]
+        );
+        for (port, expected) in last.iter_mut().enumerate() {
+            let actual = compact.output(1, port).unwrap();
+            assert_eq!(actual, full.output(1, port).unwrap());
+            *expected = actual.to_vec();
+        }
+    }
+
+    // A masked detector sample still participates in the ordered normalization.
+    frame[MASKED_PIXEL] = 3;
+    assert!(!compact.process_u16(&frame).unwrap());
+    let calibrate = compact
+        .standalone(0)
+        .unwrap()
+        .downcast_mut::<CudaHostGraph<u16, f32>>()
+        .unwrap();
+    let mut calibrated = [0.; IMAGE_PIXELS];
+    calibrate.process(&frame, &mut calibrated).unwrap();
+    let pupils = compact
+        .standalone(1)
+        .unwrap()
+        .downcast_mut::<CudaPyramidPupils>()
+        .unwrap();
+    assert!(matches!(
+        pupils.process_host(&calibrated, None),
+        Err(Error::PyramidPixels(
+            PyramidPixelError::NonFiniteInput { .. }
+        ))
+    ));
+    let (mut pixels, mut mean) = ([0.; 12], [0.]);
+    pupils.download_pupils(&mut pixels, &mut mean).unwrap();
+    assert_eq!(pixels.as_slice(), &last[0]);
+    assert_eq!(mean.as_slice(), &last[1]);
 }

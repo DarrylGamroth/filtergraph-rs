@@ -1,5 +1,6 @@
-//! Cold admission of optional local CUDA groups. The host keeps its callbacks,
-//! metadata and chunk accounting; the first member replays the device graph.
+//! Cold admission of optional local CUDA groups. The host owns metadata and
+//! chunk publication. A whole-group callback and the ordinary member
+//! callbacks share the device state.
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -181,6 +182,7 @@ fn copy<T: Copy>(source: &[T], output: &mut [T]) -> Result<(), Failure> {
 }
 
 struct Captured {
+    raw: bool,
     stage: CudaGroupStage,
     constant: Option<Constant>,
     workspace: *mut c_void,
@@ -199,6 +201,7 @@ unsafe fn install<D: Execution>(workspace: *mut c_void, member: Member) {
 unsafe fn capture<D: Execution>(
     node: &abi::GroupNode,
     wrap: fn(Box<D::Device>) -> CudaGroupStage,
+    direct: bool,
 ) -> Result<Captured, ()>
 where
     D::Plan: Send + Sync,
@@ -237,10 +240,31 @@ where
             if workspace.failed || workspace.group.is_some() || workspace.device.is_none() {
                 return Err(());
             }
+            // Every output must inherit the current sample. A delay is
+            // allowed for data, but cannot be a metadata source.
+            if direct
+                && !D::PORTS.iter().enumerate().all(|(index, port)| {
+                    if port.direction() == PortDirection::Input {
+                        return D::required_sample_metadata(&plan.scientific, index).is_empty();
+                    }
+                    port.publication() != PortPublication::Conditional
+                        && port.produced_sample_metadata().is_empty()
+                        && port.metadata_source().is_some_and(|name| {
+                            D::PORTS
+                                .iter()
+                                .filter(|p| p.direction() == PortDirection::Input)
+                                .zip(inputs)
+                                .any(|(p, link)| p.name() == name && link.flags == 0)
+                        })
+                })
+            {
+                return Err(());
+            }
             let stage = wrap(Box::new(
                 D::capture(&plan.scientific, plan.initial.clone()).map_err(|_| ())?,
             ));
             Ok(Captured {
+                raw: D::NAME == PixelCalibrationU16F32::NAME,
                 stage,
                 constant: D::group_constant(&plan.scientific),
                 workspace: (workspace as *mut Workspace<D>).cast(),
@@ -251,7 +275,7 @@ where
     .map_err(|_| ())?
 }
 
-unsafe fn capture_named(node: &abi::GroupNode) -> Result<Captured, ()> {
+unsafe fn capture_named(node: &abi::GroupNode, direct: bool) -> Result<Captured, ()> {
     if node.instance.is_null() {
         return Err(());
     }
@@ -265,7 +289,7 @@ unsafe fn capture_named(node: &abi::GroupNode) -> Result<Captured, ()> {
             $(<$d>::NAME => {
                 // SAFETY: the registry identifies the exact declaration, and
                 // the host supplies its matching live and quiescent instance.
-                unsafe { capture::<$d>(node, CudaGroupStage::$stage) }
+                unsafe { capture::<$d>(node, CudaGroupStage::$stage, direct) }
             },)*
             _ => Err(()),
         } };
@@ -299,13 +323,22 @@ struct PreparedMember {
     outputs: Vec<Output>,
 }
 
-unsafe fn prepare(nodes: &[abi::GroupNode]) -> Result<(Shared, Vec<PreparedMember>), ()> {
+struct PreparedGroup {
+    shared: Shared,
+    members: Vec<PreparedMember>,
+    publication: Option<Box<Publication>>,
+}
+
+unsafe fn prepare(nodes: &[abi::GroupNode], direct: bool) -> Result<PreparedGroup, ()> {
     const { assert!(AtomicCell::<Option<Box<Device<CudaExecutionGroup>>>>::is_lock_free()) };
     let mut members = Vec::with_capacity(nodes.len());
     let mut description = Vec::with_capacity(nodes.len());
+    let mut raw = false;
     for (index, node) in nodes.iter().enumerate() {
         if node.inputs.is_null()
+            || !node.inputs.is_aligned()
             || node.outputs.is_null()
+            || !node.outputs.is_aligned()
             || node.n_inputs > 64
             || node.n_outputs > 64
             || nodes[..index]
@@ -359,7 +392,10 @@ unsafe fn prepare(nodes: &[abi::GroupNode]) -> Result<(Shared, Vec<PreparedMembe
             return Err(());
         }
         // SAFETY: every node follows the hook's live, typed instance contract.
-        let mut capture = unsafe { capture_named(node) }?;
+        let mut capture = unsafe { capture_named(node, direct) }?;
+        if index == 0 {
+            raw = capture.raw;
+        }
         let outputs: Vec<_> = outputs
             .iter()
             .enumerate()
@@ -375,6 +411,13 @@ unsafe fn prepare(nodes: &[abi::GroupNode]) -> Result<(Shared, Vec<PreparedMembe
                 }
             })
             .collect();
+        if direct
+            && outputs
+                .iter()
+                .any(|output| matches!(output, Output::Constant(_)))
+        {
+            return Err(());
+        }
         let device_outputs = outputs
             .iter()
             .map(|output| matches!(output, Output::Device))
@@ -390,10 +433,221 @@ unsafe fn prepare(nodes: &[abi::GroupNode]) -> Result<(Shared, Vec<PreparedMembe
             outputs: device_outputs,
         });
     }
-    let group =
+    let mut group =
         Device::capture(|| CudaExecutionGroup::new(super::DEVICE, description)).map_err(|_| ())?;
+    let mut published = Vec::new();
+    if direct {
+        for (node, member) in members.iter().enumerate() {
+            for (port, output) in member.outputs.iter().enumerate() {
+                if matches!(output, Output::Device) {
+                    let bytes = group
+                        .get_mut()
+                        .output_len(node, port)
+                        .and_then(|len| len.checked_mul(size_of::<f32>()))
+                        .ok_or(())?;
+                    published.push(PublishedPort { node, port, bytes });
+                }
+            }
+        }
+        if published.is_empty() {
+            return Err(());
+        }
+    }
     let shared = Arc::new(AtomicCell::new(Some(group)));
-    Ok((shared, members))
+    let publication = direct.then(|| {
+        Box::new(Publication {
+            shared: shared.clone(),
+            raw,
+            outputs: published.into_boxed_slice(),
+        })
+    });
+    Ok(PreparedGroup {
+        shared,
+        members,
+        publication,
+    })
+}
+
+unsafe fn admit(
+    nodes: &[abi::GroupNode],
+    direct: bool,
+) -> Result<Option<Box<Publication>>, Failure> {
+    let PreparedGroup {
+        shared,
+        members,
+        publication,
+    } = context::preserve(|| {
+        // SAFETY: all instances obey the common v1/v2 host contract.
+        unsafe { prepare(nodes, direct) }.map_err(|_| Failure::Invalid)
+    })?;
+    // The original CUDA context is restored before installing any members.
+    for (index, member) in members.into_iter().enumerate() {
+        // SAFETY: each typed workspace remains exclusive and live until the
+        // cold hook returns. Preparation checked its type and identity.
+        unsafe {
+            (member.install)(
+                member.workspace,
+                Member {
+                    shared: shared.clone(),
+                    index,
+                    outputs: member.outputs,
+                },
+            );
+        }
+    }
+    Ok(publication)
+}
+
+struct PublishedPort {
+    node: usize,
+    port: usize,
+    bytes: usize,
+}
+
+struct Publication {
+    shared: Shared,
+    raw: bool,
+    outputs: Box<[PublishedPort]>,
+}
+
+unsafe fn replay<T>(
+    input: *const c_void,
+    bytes: usize,
+    run: impl FnOnce(&[T]) -> Result<bool, Error>,
+) -> Result<bool, Failure> {
+    if input.is_null()
+        || !input.cast::<T>().is_aligned()
+        || bytes > isize::MAX as usize
+        || !bytes.is_multiple_of(size_of::<T>())
+    {
+        return Err(Failure::Invalid);
+    }
+    // SAFETY: the host lends a readable range of the captured input type
+    // for the duration of this callback.
+    let values = unsafe { std::slice::from_raw_parts(input.cast::<T>(), bytes / size_of::<T>()) };
+    Ok(run(values)?)
+}
+
+unsafe extern "C" fn publish(
+    data: *mut c_void,
+    input: *const c_void,
+    bytes: usize,
+    outputs: *const abi::GroupOutput,
+    count: u32,
+) -> i32 {
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: admission returned the unique box and the host serializes
+        // replay with every member callback, reset and destruction.
+        let publication = unsafe { data.cast::<Publication>().as_ref() }.ok_or(Failure::Invalid)?;
+        if count as usize != publication.outputs.len() || outputs.is_null() || !outputs.is_aligned()
+        {
+            return Err(Failure::Invalid);
+        }
+        // SAFETY: the host lends the initialized output table and its disjoint payloads.
+        let outputs = unsafe { std::slice::from_raw_parts(outputs, count as usize) };
+        if publication
+            .outputs
+            .iter()
+            .zip(outputs)
+            .any(|(port, output)| {
+                output.data.is_null()
+                    || !output.data.cast::<f32>().is_aligned()
+                    || output.size != port.bytes
+            })
+        {
+            return Err(Failure::Invalid);
+        }
+        let mut owned = Borrowed::take(&publication.shared)?;
+        let group = owned.graph();
+        let complete = context::preserve(|| {
+            // SAFETY: group preparation captured the input type and the host
+            // lends the corresponding aligned initialized payload.
+            unsafe {
+                if publication.raw {
+                    replay(input, bytes, |values| group.process_u16(values))
+                } else {
+                    replay(input, bytes, |values| group.process_f32(values))
+                }
+            }
+        });
+        if matches!(complete, Err(Failure::Device)) {
+            group.fault();
+        }
+        if !complete? {
+            return Ok(abi::GROUP_RETRY);
+        }
+        for (port, output) in publication.outputs.iter().zip(outputs) {
+            let source = group
+                .output(port.node, port.port)
+                .expect("prepared publication");
+            // SAFETY: DMA has completed. The prepared, fixed output extent
+            // matches the host range checked above. The host lends writable
+            // disjoint payloads and publishes sizes after the callback succeeds.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    source.as_ptr().cast::<u8>(),
+                    output.data.cast::<u8>(),
+                    port.bytes,
+                )
+            };
+        }
+        Ok(0)
+    }));
+    match result {
+        Ok(Ok(status)) => status,
+        // The member adapter maps process failures to EINVAL.
+        Ok(Err(_)) => -abi::EINVAL,
+        Err(_) => -abi::EFAULT,
+    }
+}
+
+unsafe extern "C" fn destroy_publication(data: *mut c_void) {
+    // SAFETY: the host returns the unique box once, quiescently, before
+    // destroying member instances that retain the CUDA group.
+    drop(unsafe { Box::from_raw(data.cast::<Publication>()) });
+}
+
+#[unsafe(no_mangle)]
+/// Admit an eligible graph for optional whole-group publication.
+/// # Safety
+/// The v1 admission contract applies. The host checks layouts and metadata,
+/// lends exact, disjoint payload ranges, and commits their sizes on success.
+/// The host owns the initialized execution descriptor on success and calls
+/// its destroy function once before destroying the member instances.
+pub unsafe extern "C" fn spa_fgn_prepare_group_v2(
+    nodes: *const abi::GroupNode,
+    n: u32,
+    execution: *mut abi::GroupExecution,
+) -> i32 {
+    if nodes.is_null()
+        || !nodes.is_aligned()
+        || !(2..=1024).contains(&n)
+        || execution.is_null()
+        || !execution.is_aligned()
+    {
+        return -abi::ENOTSUP;
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: the host lends the initialized nodes and live, quiescent instances.
+        let nodes = unsafe { std::slice::from_raw_parts(nodes, n as usize) };
+        // SAFETY: same host contract as the v1 path.
+        unsafe { admit(nodes, true) }
+    }));
+    match result {
+        Ok(Ok(Some(publication))) => {
+            // SAFETY: the host lends writable execution descriptor storage.
+            unsafe {
+                execution.write(abi::GroupExecution {
+                    data: Box::into_raw(publication).cast(),
+                    process: publish,
+                    destroy: destroy_publication,
+                });
+            }
+            0
+        }
+        Ok(_) => -abi::ENOTSUP,
+        Err(_) => -abi::EFAULT,
+    }
 }
 
 /// Optional FGN local group extension, called by a quiescent control host.
@@ -407,32 +661,14 @@ unsafe fn prepare(nodes: &[abi::GroupNode]) -> Result<(Shared, Vec<PreparedMembe
 /// updates to admitted groups. `-ENOTSUP` leaves every workspace unchanged.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spa_fgn_prepare_group_v1(nodes: *const abi::GroupNode, n: u32) -> i32 {
-    if nodes.is_null() || !(2..=1024).contains(&n) {
+    if nodes.is_null() || !nodes.is_aligned() || !(2..=1024).contains(&n) {
         return -abi::ENOTSUP;
     }
     let result = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: the caller provides the readable array and quiescent instances.
+        // SAFETY: the host lends the initialized nodes and live, quiescent instances.
         let nodes = unsafe { std::slice::from_raw_parts(nodes, n as usize) };
-        let (shared, members) = context::preserve(|| {
-            // SAFETY: all instances obey the same documented host contract.
-            unsafe { prepare(nodes) }.map_err(|_| Failure::Invalid)
-        })?;
-        // Resources and the original context are ready before installing any members.
-        for (index, member) in members.into_iter().enumerate() {
-            // SAFETY: each typed workspace remains exclusive and live until this
-            // cold hook returns. The descriptors and captures checked its type.
-            unsafe {
-                (member.install)(
-                    member.workspace,
-                    Member {
-                        shared: shared.clone(),
-                        index,
-                        outputs: member.outputs,
-                    },
-                );
-            }
-        }
-        Ok::<(), Failure>(())
+        // SAFETY: all instances obey the documented v1 contract.
+        unsafe { admit(nodes, false) }.map(drop)
     }));
     match result {
         Ok(Ok(())) => 0,
@@ -503,6 +739,77 @@ mod tests {
         );
     }
 
+    #[test]
+    #[ignore = "requires CUDA"]
+    fn rejected_publication_preserves_payload_and_member_history() {
+        let group = Device::capture(|| {
+            let mut builder = CudaGraphBuilder::new(super::super::DEVICE)?;
+            let input = builder.input_f32(2)?;
+            let copied = builder.ndarray_copy_f32(&input)?;
+            let command = CudaCommandConditioning::tip_tilt(
+                super::super::DEVICE,
+                TipTiltCommandF32Configuration {
+                    command_limits: (ScalarOrVector::Scalar(-1.), ScalarOrVector::Scalar(1.)),
+                    slew_limit: Some(ScalarOrVector::Scalar(0.25)),
+                    initial_current: Some(vec![0.0; 2]),
+                },
+            )?;
+            CudaExecutionGroup::new(
+                super::super::DEVICE,
+                vec![
+                    CudaGroupNode {
+                        stage: CudaGroupStage::Copy(Box::new(builder.build_host(input, copied)?)),
+                        inputs: vec![CudaGroupInput::External],
+                        outputs: vec![false],
+                    },
+                    CudaGroupNode {
+                        stage: CudaGroupStage::Command(Box::new(command)),
+                        inputs: vec![CudaGroupInput::Link { node: 0, port: 0 }],
+                        outputs: vec![true, false],
+                    },
+                ],
+            )
+        })
+        .unwrap();
+        let shared = Arc::new(AtomicCell::new(Some(group)));
+        let mut publication = Box::new(Publication {
+            shared: shared.clone(),
+            raw: false,
+            outputs: Box::new([PublishedPort {
+                node: 1,
+                port: 0,
+                bytes: 8,
+            }]),
+        });
+        let data = (&mut *publication as *mut Publication).cast();
+        let mut output = [0.0; 2];
+        let first = [0.75f32, -0.75];
+        let invalid = [f32::NAN, 0.0];
+        let process = |input: &[f32; 2], output: &mut [f32; 2]| {
+            let view = abi::GroupOutput {
+                data: output.as_mut_ptr().cast(),
+                size: size_of_val(output),
+            };
+            // SAFETY: The call is serialized and borrows live, exact,
+            // disjoint input and output ranges and a live publication.
+            unsafe { publish(data, input.as_ptr().cast(), size_of_val(input), &view, 1) }
+        };
+        assert_eq!(process(&first, &mut output), 0);
+        assert_eq!(output, [0.25, -0.25]);
+        output.fill(7.0);
+        assert_eq!(process(&invalid, &mut output), abi::GROUP_RETRY);
+        assert_eq!(output, [7.0; 2]);
+        let mut owned = Borrowed::take(&shared).unwrap();
+        let command = owned
+            .graph()
+            .standalone(1)
+            .unwrap()
+            .downcast_mut::<CudaCommandConditioning>()
+            .unwrap();
+        command.download_demanded(&mut output).unwrap();
+        assert_eq!(output, [0.25, -0.25]);
+    }
+
     struct Buffer {
         values: Box<[f32]>,
         chunk: Box<abi::SpaChunk>,
@@ -569,6 +876,11 @@ mod tests {
     #[test]
     #[ignore = "requires CUDA"]
     fn copy_group_preserves_host_callbacks_and_private_payloads() {
+        check_copy_group(false);
+        check_copy_group(true);
+    }
+
+    fn check_copy_group(direct: bool) {
         let descriptor = crate::filtergraph_algorithm_registry()
             .unwrap()
             .find(c"ndarray-copy-f32");
@@ -633,7 +945,17 @@ mod tests {
             let _foreign_context = ForeignContext::new();
             let caller_context = current_context();
             assert!(!caller_context.is_null());
-            assert_eq!(spa_fgn_prepare_group_v1(nodes.as_ptr(), 2), 0);
+            let execution = if direct {
+                let mut execution = std::mem::MaybeUninit::uninit();
+                assert_eq!(
+                    spa_fgn_prepare_group_v2(nodes.as_ptr(), 2, execution.as_mut_ptr()),
+                    0
+                );
+                Some(execution.assume_init())
+            } else {
+                assert_eq!(spa_fgn_prepare_group_v1(nodes.as_ptr(), 2), 0);
+                None
+            };
             assert_eq!(current_context(), caller_context);
             assert_eq!(spa_fgn_prepare_group_v1(nodes.as_ptr(), 2), -abi::ENOTSUP);
             assert_eq!(current_context(), caller_context);
@@ -648,6 +970,29 @@ mod tests {
             let mut middle = Buffer::new([77.0; 4], format);
             let mut output = Buffer::new([88.0; 4], format);
             output.chunk.size = 0;
+            if let Some(execution) = &execution {
+                let source = input.values[1..3].as_ptr().cast();
+                let mut destination = abi::GroupOutput {
+                    data: output.values[1..3].as_mut_ptr().cast(),
+                    size: 4,
+                };
+                // A malformed destination cannot commit state or change payloads.
+                assert_eq!(
+                    (execution.process)(execution.data, source, 8, &destination, 1),
+                    -abi::EINVAL
+                );
+                assert_eq!(output.values.as_ref(), &[88.0; 4]);
+                destination.size = 8;
+                assert_eq!(
+                    (execution.process)(execution.data, source, 8, &destination, 1),
+                    0
+                );
+                assert_eq!(current_context(), caller_context);
+                assert_eq!(output.values.as_ref(), &[88.0, 2.0, -3.0, 88.0]);
+                assert_eq!(output.chunk.size, 0);
+                assert_eq!((output.header.seq, output.header.pts), (0, 0));
+                input.values[1..3].copy_from_slice(&[4.0, -5.0]);
+            }
             assert_eq!(
                 (descriptor.process.unwrap())(
                     instances[0],
@@ -673,9 +1018,17 @@ mod tests {
                 0
             );
             assert_eq!(current_context(), caller_context);
-            assert_eq!(output.values.as_ref(), &[88.0, 2.0, -3.0, 88.0]);
+            let expected = if direct { [4.0, -5.0] } else { [2.0, -3.0] };
+            assert_eq!(
+                output.values.as_ref(),
+                &[88.0, expected[0], expected[1], 88.0]
+            );
             assert_eq!((output.chunk.offset, output.chunk.size), (4, 8));
             assert_eq!((output.header.seq, output.header.pts), (42, 1234));
+            if let Some(execution) = execution {
+                (execution.destroy)(execution.data);
+                assert_eq!(current_context(), caller_context);
+            }
             for instance in instances {
                 (descriptor.cleanup.unwrap())(instance);
                 assert_eq!(current_context(), caller_context);
