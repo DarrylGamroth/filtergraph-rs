@@ -206,11 +206,14 @@ and retains the previous publication. A numerical error discards the
 candidate and retries the same frame through the ordinary CUDA callbacks.
 Whole-group publication returns a retry result before writing any payload.
 The host sees the first failing node and keeps earlier successful
-publications. Each subsequent frame uses ordinary callbacks until the
-graph is reconstructed. Reset still clears the ordinary histories. A CUDA
-driver or context failure stops the entire group until reconstruction. A
-host using private feedback must reset the complete chain and its bridges
-after a process error before allowing another frame.
+publications. Subsequent frames use ordinary callbacks until all members
+reset without intervening processing. A host using private feedback must
+reset the complete chain and zero its retained feedback before processing
+resumes. The next frame uses the prepared cold graph. If ordinary replay
+left a stateful member's last publication in the cold candidate slot, the
+group copies that publication to the other slot before replay. This
+preserves it if the first frame after reset also fails. A CUDA driver or
+context failure stops the group until reconstruction.
 
 Grouped startup temporarily holds both standalone and grouped resources.
 Accepted groups are fixed until graph reconstruction. Runtime changes to

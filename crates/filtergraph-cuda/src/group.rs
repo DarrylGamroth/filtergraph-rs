@@ -7,7 +7,7 @@ mod readback;
 
 use std::{any::Any, sync::Arc};
 
-use cuda_core::bytemuck::cast_slice;
+use cuda_core::{DriverError, bytemuck::cast_slice};
 
 use crate::{
     CudaBiquadCascade, CudaClosedLoopIntegrator, CudaCommandConditioning,
@@ -16,7 +16,8 @@ use crate::{
     cublas::Blas,
     driver::{
         DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_stream,
-        load_kernels, memcpy_htod_async, memset_d8_async, parameter_buffer, pinned,
+        load_kernels, memcpy_dtod_async, memcpy_htod_async, memset_d8_async, parameter_buffer,
+        pinned,
     },
     gpu::{GraphResources, lock_lifecycle},
     graph::operations::THREADS,
@@ -324,6 +325,28 @@ impl CudaGroupStage {
         }
     }
 
+    fn reset(&mut self) {
+        match self {
+            Self::Pupils(d) => d.reset(),
+            Self::Controller(d) => d.reset(),
+            Self::Biquad(d) => d.reset(),
+            Self::Command(d) => d.reset(),
+            _ => {}
+        }
+    }
+
+    // These are the operations with paired publications and recurrent state
+    // shared between ordinary replay and the grouped device graph.
+    fn publication_slot(&mut self) -> Option<&mut usize> {
+        match self {
+            Self::Pupils(d) => d.group_publication_slot(),
+            Self::Controller(d) => d.group_publication_slot(),
+            Self::Biquad(d) => d.group_publication_slot(),
+            Self::Command(d) => d.replay.group_publication_slot(),
+            _ => None,
+        }
+    }
+
     fn device(&mut self) -> &mut (dyn Any + Send) {
         match self {
             Self::Calibration(d) => d.as_mut(),
@@ -574,9 +597,52 @@ struct Prepared {
     graphs: Vec<Graph>,
     _gemvs: GroupGemvs,
     nodes: Vec<CudaGroupNode>,
+    cold_outputs: [Vec<Vec<Slice>>; 2],
     _execution: Vec<DeviceBuffer<u32>>,
     boundary: Boundary,
     ingress: Option<PupilIngress>,
+}
+
+impl Prepared {
+    fn preserve_cold_publications(
+        &mut self,
+        stream: &Stream,
+        slot: usize,
+    ) -> Result<(), DriverError> {
+        for (index, member) in self.nodes.iter_mut().enumerate() {
+            if member.stage.publication_slot().copied() != Some(slot) {
+                continue;
+            }
+            let source = &self.cold_outputs[slot][index];
+            let retained = &self.cold_outputs[1 - slot][index];
+            for (&[address, count], &[destination, extent]) in source.iter().zip(retained) {
+                debug_assert_eq!(count, extent);
+                // SAFETY: Both ports were bound to distinct candidate buffers
+                // of this operation in the same context. All member replays
+                // have finished. The captured kernel overwrites address only
+                // after this copy on the group stream.
+                unsafe {
+                    memcpy_dtod_async(
+                        destination,
+                        address,
+                        count as usize * size_of::<f32>(),
+                        stream,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn relocate_publications(&mut self, slot: usize) {
+        for node in &mut self.nodes {
+            if let Some(published) = node.stage.publication_slot()
+                && *published == slot
+            {
+                *published = 1 - slot;
+            }
+        }
+    }
 }
 
 /// A CUDA Graph for connected complete-frame operations on one device.
@@ -589,6 +655,10 @@ pub struct CudaExecutionGroup {
     phase: usize,
     faulted: bool,
     fallback: bool,
+    standalone_exposed: bool,
+    reset_members: Vec<bool>,
+    n_reset_members: usize,
+    reentry: bool,
 }
 
 impl Drop for CudaExecutionGroup {
@@ -620,6 +690,7 @@ impl CudaExecutionGroup {
         let mut execution = Vec::new();
         let mut graphs = Vec::new();
         let mut boundary = None;
+        let mut cold_outputs = [Vec::new(), Vec::new()];
         for phase in PHASES {
             // The whole-image normalizer consumes a constant ordinal and
             // previous/candidate gain slots for each executable.
@@ -637,6 +708,9 @@ impl CudaExecutionGroup {
                     node.stage.step(phase, &control, gemvs.get(index), ingress)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            if phase.initial {
+                cold_outputs[phase.slot] = steps.iter().map(|step| step.outputs.clone()).collect();
+            }
             if boundary.is_none() {
                 boundary = Some(Boundary::new(&stream, &nodes, &steps[0])?);
                 stream.synchronize()?;
@@ -653,12 +727,14 @@ impl CudaExecutionGroup {
             execution.push(control);
         }
         drop(lifecycle);
+        let reset_members = vec![false; nodes.len()];
         let group = Self {
             stream,
             prepared: Some(Prepared {
                 graphs,
                 _gemvs: gemvs,
                 nodes,
+                cold_outputs,
                 _execution: execution,
                 boundary: boundary.unwrap(),
                 ingress,
@@ -666,6 +742,10 @@ impl CudaExecutionGroup {
             phase: 0,
             faulted: false,
             fallback: false,
+            standalone_exposed: false,
+            reset_members,
+            n_reset_members: 0,
+            reentry: false,
         };
         for graph in &group.prepared.as_ref().unwrap().graphs {
             graph.upload()?;
@@ -690,6 +770,7 @@ impl CudaExecutionGroup {
             return Err(Error::Faulted);
         }
         if self.fallback {
+            self.forget_member_resets();
             return Ok(false);
         }
         let p = self.prepared.as_mut().unwrap();
@@ -706,6 +787,15 @@ impl CudaExecutionGroup {
         } else {
             io.input.copy_from_slice(input);
         }
+        let slot = PHASES[self.phase].slot;
+        let reentry = self.reentry;
+        if reentry && let Err(error) = p.preserve_cold_publications(&self.stream, slot) {
+            self.faulted = true;
+            // An earlier copy may have been submitted before this error.
+            let completion = self.stream.synchronize();
+            completion?;
+            return Err(error.into());
+        }
         // SAFETY: The group exclusively owns all kernels, DMA and state
         // allocations, and synchronizes before inspecting or reusing storage.
         let launch = unsafe { p.graphs[self.phase].launch() };
@@ -713,7 +803,11 @@ impl CudaExecutionGroup {
             self.faulted = true;
             return Err(error.into());
         }
-        if io
+        if reentry {
+            p.relocate_publications(slot);
+            self.reentry = false;
+        }
+        if p.boundary
             .readback
             .as_ref()
             .expect("prepared readback")
@@ -726,7 +820,6 @@ impl CudaExecutionGroup {
             self.fallback = true;
             return Ok(false);
         }
-        let slot = PHASES[self.phase].slot;
         for node in &mut p.nodes {
             match &mut node.stage {
                 CudaGroupStage::Pupils(d) => d.accept_group_slot(slot),
@@ -767,32 +860,92 @@ impl CudaExecutionGroup {
         Some(io.readback.as_ref()?.output(slot))
     }
 
-    /// Restore the initial feedback, normalization, controller and slew state.
-    /// Once sequential replay is selected, reset each standalone device instead.
+    /// Restore the group's initial state, including zero delayed feedback.
+    /// A previously rejected group can resume captured execution at the next
+    /// frame when its original devices have been used only for replay.
     pub fn reset(&mut self) {
-        if self.fallback || self.faulted {
+        if self.faulted || self.standalone_exposed {
             return;
         }
-        // Replay cold history in the same candidate slot selected for the
-        // next frame, leaving the previous publication untouched on failure.
-        self.phase = PHASES[self.phase].slot;
         for node in &mut self.prepared.as_mut().unwrap().nodes {
-            match &mut node.stage {
-                CudaGroupStage::Pupils(d) => d.reset(),
-                CudaGroupStage::Controller(d) => d.reset(),
-                CudaGroupStage::Biquad(d) => d.reset(),
-                CudaGroupStage::Command(d) => d.reset(),
-                _ => {}
+            node.stage.reset();
+        }
+        self.reset_phase();
+    }
+
+    /// Reset a member through the host callback. During sequential fallback
+    /// all members must reset without intervening processing before reentry.
+    /// The host must also clear retained feedback before processing resumes.
+    #[doc(hidden)]
+    pub fn reset_member(&mut self, node: usize) {
+        if self.faulted || node >= self.reset_members.len() {
+            return;
+        }
+        if !self.fallback {
+            if node == 0 {
+                self.reset();
+            }
+            return;
+        }
+        self.prepared.as_mut().unwrap().nodes[node].stage.reset();
+        if !self.standalone_exposed && !self.reset_members[node] {
+            self.reset_members[node] = true;
+            self.n_reset_members += 1;
+            if self.n_reset_members == self.reset_members.len() {
+                self.reset_phase();
             }
         }
     }
 
-    /// After a numerical rejection, access the original owner with the last
-    /// accepted history. Grouped launch stays disabled for its remaining lifetime.
+    fn reset_phase(&mut self) {
+        // Use the cold graph for the next candidate slot. If the ordinary
+        // callbacks advanced only some stages, the first replay preserves
+        // any last publication that currently occupies that slot.
+        self.phase = PHASES[self.phase].slot;
+        self.reentry |= self.fallback;
+        self.fallback = false;
+        self.forget_member_resets();
+    }
+
+    fn forget_member_resets(&mut self) {
+        if self.n_reset_members != 0 {
+            self.reset_members.fill(false);
+            self.n_reset_members = 0;
+        }
+    }
+
+    /// Whether a numerical rejection has selected ordinary member callbacks.
+    #[doc(hidden)]
+    pub fn uses_standalone(&self) -> bool {
+        self.fallback && !self.faulted
+    }
+
+    /// After numerical rejection, use the original owner until reentry.
+    ///
+    /// # Safety
+    /// Use this borrow only to upload frame data, replay and read an output.
+    /// Do not replace a plan, rebind an operand, or change any resource retained
+    /// by capture. Complete all device work before releasing the borrow.
+    #[doc(hidden)]
+    pub unsafe fn standalone_for_replay(&mut self, node: usize) -> Option<&mut (dyn Any + Send)> {
+        self.borrow_standalone(node)
+    }
+
+    /// After numerical rejection, access the original owner with the last
+    /// accepted history. This unrestricted borrow permanently selects
+    /// sequential replay because captured resources can be changed.
     pub fn standalone(&mut self, node: usize) -> Option<&mut (dyn Any + Send)> {
-        if !self.fallback || self.faulted {
+        if self.uses_standalone() && node < self.reset_members.len() {
+            self.standalone_exposed = true;
+        }
+        self.borrow_standalone(node)
+    }
+
+    fn borrow_standalone(&mut self, node: usize) -> Option<&mut (dyn Any + Send)> {
+        if !self.uses_standalone() {
             return None;
         }
+        self.forget_member_resets();
         Some(self.prepared.as_mut()?.nodes.get_mut(node)?.stage.device())
     }
 }

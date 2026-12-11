@@ -175,6 +175,10 @@ impl CudaBiquadCascade {
             .group_step(phase, &self.replay.prepared.buffers.input)
     }
 
+    pub(crate) fn group_publication_slot(&mut self) -> Option<&mut usize> {
+        self.replay.group_publication_slot()
+    }
+
     pub(crate) fn accept_group_slot(&mut self, slot: usize) {
         self.replay.accept_group_slot(slot);
         self.plan.publish();

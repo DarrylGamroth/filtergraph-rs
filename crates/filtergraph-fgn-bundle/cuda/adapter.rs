@@ -175,7 +175,7 @@ impl<D: Execution> AlgorithmDeclaration for Cuda<D> {
     fn reset(_: &Self::Plan, state: &mut Self::Workspace) {
         if !state.failed {
             if let Some(member) = &state.group {
-                member.reset::<D>();
+                member.reset();
             } else if let Some(device) = &mut state.device {
                 D::clear(device.get_mut());
             }

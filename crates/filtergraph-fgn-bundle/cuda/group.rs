@@ -70,7 +70,7 @@ impl Member {
         if group.is_faulted() {
             return Err(Failure::Device);
         }
-        if self.index == 0 && group.standalone(0).is_none() {
+        if self.index == 0 && !group.uses_standalone() {
             let input = if D::NAME == PixelCalibrationU16F32::NAME {
                 AlgorithmInput::U16(inputs.take::<u16>()?)
             } else {
@@ -87,7 +87,7 @@ impl Member {
             let success = result?;
             if !success {
                 // The same sample must reach the first original stage when
-                // graph validation enters permanent sequential fallback.
+                // graph validation requests sequential fallback.
                 if matches!(
                     D::NAME,
                     ClosedLoopCorrectionF32::NAME | ClosedLoopIntegratorF32::NAME
@@ -107,7 +107,7 @@ impl Member {
                 return execute::<D>(group, self.index, AlgorithmInputs::new(&[input]), outputs);
             }
         }
-        if group.standalone(self.index).is_some() {
+        if group.uses_standalone() {
             return execute::<D>(group, self.index, inputs, outputs);
         }
         for (index, (port, source)) in D::PORTS
@@ -141,18 +141,11 @@ impl Member {
         Ok(AlgorithmProcessResult::complete())
     }
 
-    pub(super) fn reset<D: Execution>(&self) {
+    pub(super) fn reset(&self) {
         let Ok(mut owned) = Borrowed::take(&self.shared) else {
             return;
         };
-        let group = owned.graph();
-        if let Some(device) = group.standalone(self.index) {
-            if let Some(device) = device.downcast_mut::<D::Device>() {
-                D::clear(device);
-            }
-        } else if self.index == 0 {
-            group.reset();
-        }
+        owned.graph().reset_member(self.index);
     }
 }
 
@@ -162,8 +155,10 @@ fn execute<D: Execution>(
     inputs: AlgorithmInputs<'_, '_>,
     outputs: AlgorithmOutputs<'_, '_>,
 ) -> Result<AlgorithmProcessResult, Failure> {
-    let device = group
-        .standalone(index)
+    // SAFETY: Admitted instances exclude plan and resource changes. The
+    // typed execution adapter only uploads this frame, replays synchronously
+    // and reads its results before releasing the borrow.
+    let device = unsafe { group.standalone_for_replay(index) }
         .and_then(|device| device.downcast_mut::<D::Device>())
         .ok_or(Failure::Invalid)?;
     let result = context::preserve(|| D::execute(device, inputs, outputs));
