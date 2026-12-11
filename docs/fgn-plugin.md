@@ -149,15 +149,16 @@ At first activation the host adopts startup changes and offers consecutive,
 connected nodes from the same library in processing order. The CUDA plugin
 accepts a fixed-shape, complete-frame chain with one external data input
 on the first node. Other data inputs must be earlier FP32 outputs or a
-one-frame controller feedback link from a projection in the same group.
-Supported operations are calibration from UInt16, pyramid pupil imaging
-and pupil reconstruction, closed-loop correction and integration, mirror
-projection in either direction, system flat, engineering offset, PDM or
-tip/tilt command conditioning, and FP32 array copy. A required host output
-that cannot be exported, such as the correction-role array, declines the
-whole candidate. Input-dependent scheduling, priming, measurement sources,
-acquisition-triggered resets and sample rejection also require ordinary
-execution. A mixed CPU/CUDA chain can still group a compatible CUDA segment.
+one-frame controller feedback link from a projection or a vector combination
+in the same group. Supported operations are calibration from UInt16, pyramid
+pupil imaging and reconstruction, dense vector reconstruction, biquad cascades,
+vector offsets and linear combinations, closed-loop correction and integration,
+mirror projection in either direction, VDM shape offsets, system flat,
+engineering offsets, PDM and tip/tilt command conditioning, and FP32 array copy.
+The plugin can publish fixed correction roles and current offsets from the
+adopted science plans. Input-dependent scheduling, priming, measurement sources,
+acquisition-triggered resets and sample rejection require ordinary execution.
+A mixed CPU/CUDA chain can group a compatible CUDA segment.
 
 The first callback stages the input, launches one CUDA Graph and synchronizes
 the stream once. Later callbacks publish cached host outputs and keep the
@@ -165,18 +166,20 @@ usual FGN chunk and metadata checks. GPU consumers read producer buffers
 directly. An FP32 copy used for observation can share the source download,
 while the receiving host port has its own storage. The graph downloads a
 status word per member in one transfer plus each distinct host-visible
-payload. The controller reads the previous projected feedback on the GPU.
+payload. The controller reads the previous constraint feedback on the GPU.
 The plugin also materializes the host feedback bridge for ordinary host
 semantics and sequential recovery.
 
-The plugin captures a cold-start executable and two alternating steady-state
-executables. Reset selects cold start, including zero feedback. A numerical
-error discards the speculative candidate and retries that frame in the
-ordinary CUDA callbacks, preserving the first failing node and earlier
-successful publications. That group stays sequential until reconstruction.
-A driver failure latches a fault and requires reconstruction. A host using
-private feedback must reset the complete chain and its bridges after a
-process error before allowing another frame.
+Each of two alternating device slots has a cold-start and a steady-state
+executable. Reset selects cold start with zero feedback in the next slot
+and retains the previous publication. A numerical error discards the
+candidate and retries the same frame through the ordinary CUDA callbacks.
+The host sees the first failing node and keeps earlier successful
+publications. Each subsequent frame uses ordinary callbacks until the
+graph is reconstructed. Reset still clears the ordinary histories. A CUDA
+driver or context failure stops the entire group until reconstruction. A
+host using private feedback must reset the complete chain and its bridges
+after a process error before allowing another frame.
 
 Grouped startup temporarily holds both standalone and grouped resources.
 Accepted groups are fixed until graph reconstruction. Runtime changes to

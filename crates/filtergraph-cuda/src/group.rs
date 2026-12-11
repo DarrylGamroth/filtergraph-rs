@@ -60,17 +60,21 @@ pub(crate) struct Phase {
     pub(crate) initial: bool,
 }
 
-const PHASES: [Phase; 3] = [
+const PHASES: [Phase; 4] = [
     Phase {
         slot: 0,
         initial: true,
     },
     Phase {
         slot: 1,
-        initial: false,
+        initial: true,
     },
     Phase {
         slot: 0,
+        initial: false,
+    },
+    Phase {
+        slot: 1,
         initial: false,
     },
 ];
@@ -202,6 +206,7 @@ impl Boundary {
             let step = &mut current[0];
             let is_copy = matches!(node.stage, CudaGroupStage::Copy(_));
             if step.stream.context().cu_ctx() != self.status.stream().context().cu_ctx()
+                || (index != 0 && matches!(node.stage, CudaGroupStage::Calibration(_)))
                 || node.inputs.len()
                     != 1 + usize::from(step.feedback.is_some())
                         + usize::from(step.second_input.is_some())
@@ -288,7 +293,7 @@ impl Boundary {
                         sources.push(source);
                         sources.len() - 1
                     });
-                if phase.initial {
+                if phase.initial && phase.slot == 0 {
                     if self.downloads.len() == slot {
                         self.downloads
                             .push(pinned(self.status.stream().context(), source[1] as usize)?);
@@ -428,7 +433,7 @@ impl CudaExecutionGroup {
         let mut boundary = None;
         for phase in PHASES {
             // The whole-image normalizer consumes a constant ordinal and
-            // previous/candidate gain slots for each of the three variants.
+            // previous/candidate gain slots for each executable.
             let previous = if phase.initial {
                 2
             } else {
@@ -521,7 +526,7 @@ impl CudaExecutionGroup {
                 _ => {}
             }
         }
-        self.phase = 1 + slot;
+        self.phase = 2 + (1 - slot);
         Ok(true)
     }
 
@@ -537,7 +542,7 @@ impl CudaExecutionGroup {
 
     /// Return a requested FP32 boundary value only after successful publication.
     pub fn output(&self, node: usize, port: usize) -> Option<&[f32]> {
-        if self.faulted || self.fallback || self.phase == 0 {
+        if self.faulted || self.fallback || PHASES[self.phase].initial {
             return None;
         }
         let io = &self.prepared.as_ref()?.boundary;
@@ -551,7 +556,9 @@ impl CudaExecutionGroup {
         if self.fallback || self.faulted {
             return;
         }
-        self.phase = 0;
+        // Replay cold history in the same candidate slot selected for the
+        // next frame, leaving the previous publication untouched on failure.
+        self.phase = PHASES[self.phase].slot;
         for node in &mut self.prepared.as_mut().unwrap().nodes {
             match &mut node.stage {
                 CudaGroupStage::Pupils(d) => d.reset(),
