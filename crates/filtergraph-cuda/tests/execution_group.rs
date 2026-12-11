@@ -199,6 +199,7 @@ fn grouped_feedback_and_slew_match_sequential_replay_across_reset_and_rejection(
         .unwrap();
     retained.download_demanded(&mut previous).unwrap();
     assert_eq!(previous, demanded);
+    group.reset();
     assert!(!group.process_f32(&[0.; 2]).unwrap());
 }
 
@@ -218,6 +219,210 @@ fn rejected_first_frame_after_reset_retains_the_previous_device_publication() {
     let mut retained = [0.; 2];
     controller.download_correction(&mut retained).unwrap();
     assert_eq!(retained.as_slice(), published);
+}
+
+fn reentry_nodes() -> Vec<CudaGroupNode> {
+    let mut chain = nodes();
+    let plan = BiquadCascadePlan::new(vec![4., 0., 0., 0., 0.], 2, 1, 1).unwrap();
+    chain[1].stage = CudaGroupStage::Biquad(Box::new(CudaBiquadCascade::new(0, &plan).unwrap()));
+    chain
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn reentry_preserves_stateless_publication_on_cold_and_steady_rejection() {
+    let plan = filtergraph_algorithms::VectorOffsetPlan::new(2)
+        .unwrap()
+        .with_offset(&[1.0, -2.0])
+        .unwrap();
+    for ticks in [1, 2] {
+        let mut group = CudaExecutionGroup::new(
+            0,
+            vec![
+                CudaGroupNode {
+                    stage: copy(2),
+                    inputs: vec![External],
+                    outputs: vec![false],
+                },
+                CudaGroupNode {
+                    stage: CudaGroupStage::Vector(Box::new(
+                        CudaVectorGraph::offset(0, &plan).unwrap(),
+                    )),
+                    inputs: vec![Link { node: 0, port: 0 }],
+                    outputs: vec![true],
+                },
+            ],
+        )
+        .unwrap();
+        let rejected = [f32::NAN, 0.];
+        assert!(group.process_f32(&[0.5, 0.75]).unwrap());
+        assert!(!group.process_f32(&rejected).unwrap());
+        let vector = ordinary_member::<CudaVectorGraph>(&mut group, 1);
+        for input in 1..=ticks {
+            vector.upload_left(&[input as f32, 2.0]).unwrap();
+            vector.process().unwrap();
+        }
+
+        group.reset();
+        assert!(!group.process_f32(&rejected).unwrap());
+        let mut output = [0.; 2];
+        ordinary_member::<CudaVectorGraph>(&mut group, 1)
+            .download_output(&mut output)
+            .unwrap();
+        assert_eq!(
+            output,
+            [1.0 + ticks as f32, 0.0],
+            "cold rejection after {ticks} ordinary ticks"
+        );
+
+        group.reset();
+        assert!(group.process_f32(&[6.0, 7.0]).unwrap());
+        assert!(!group.process_f32(&rejected).unwrap());
+        ordinary_member::<CudaVectorGraph>(&mut group, 1)
+            .download_output(&mut output)
+            .unwrap();
+        assert_eq!(
+            output,
+            [7.0, 5.0],
+            "steady rejection after {ticks} ordinary ticks"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn cold_reentry_retains_mirror_correction_role_bytes() {
+    let plan = VdmToPdmPlan::from_vdm_to_pdm_projections(
+        2,
+        3,
+        vec![1., 0., 0., 1., 0.5, 0.5].into(),
+        [VdmToPdmProjection::new(3, vec![1., 0., 0., 0., 1., 0., 0., 0., 1.].into()).unwrap()]
+            .into(),
+    )
+    .unwrap();
+    let mut group = CudaExecutionGroup::new(
+        0,
+        vec![
+            CudaGroupNode {
+                stage: copy(2),
+                inputs: vec![External],
+                outputs: vec![false],
+            },
+            CudaGroupNode {
+                stage: CudaGroupStage::Projection(Box::new(
+                    CudaMirrorProjection::vdm_to_pdm(0, &plan).unwrap(),
+                )),
+                inputs: vec![Link { node: 0, port: 0 }],
+                outputs: vec![true],
+            },
+        ],
+    )
+    .unwrap();
+    // Rejection leaves cold slot zero selected. Ordinary replay publishes
+    // into that slot, so reentry must move both payloads to the other slot.
+    let invalid = [f32::NAN; 2];
+    assert!(!group.process_f32(&invalid).unwrap());
+    let projection = ordinary_member::<CudaMirrorProjection>(&mut group, 1);
+    projection.upload_input(&[2., 4.]).unwrap();
+    projection.process().unwrap();
+    group.reset();
+    assert!(!group.process_f32(&invalid).unwrap());
+    let projection = ordinary_member::<CudaMirrorProjection>(&mut group, 1);
+    let mut projected = [0.0; 3];
+    let mut roles = [0; 3];
+    projection.download_output(&mut projected).unwrap();
+    projection.download_correction_role(&mut roles).unwrap();
+    assert_eq!(projected, [2., 4., 3.]);
+    assert_eq!(roles, [1, 1, 2]);
+}
+
+fn ordinary_member<T: 'static>(group: &mut CudaExecutionGroup, node: usize) -> &mut T {
+    // SAFETY: The fixture only uploads, processes and downloads on the
+    // borrowed member. All work completes before another group callback.
+    unsafe { group.standalone_for_replay(node) }
+        .unwrap()
+        .downcast_mut::<T>()
+        .unwrap()
+}
+
+fn reject_after_controller_commits(group: &mut CudaExecutionGroup) -> ([f32; 2], [f32; 2]) {
+    let input = [f32::MAX, 0.];
+    let feedback: [f32; 2] = group.output(5, 0).unwrap().try_into().unwrap();
+    assert!(!group.process_f32(&input).unwrap());
+
+    let controller = ordinary_member::<CudaClosedLoopIntegrator>(group, 0);
+    controller.upload_residual_error(&input).unwrap();
+    controller.upload_constraint_feedback(&feedback).unwrap();
+    controller.process().unwrap();
+    let (mut correction, mut state) = ([0.; 2], [0.; 2]);
+    controller.download_correction(&mut correction).unwrap();
+    controller.download_controller_state(&mut state).unwrap();
+
+    let cascade = ordinary_member::<CudaBiquadCascade>(group, 1);
+    cascade.upload_input(&correction).unwrap();
+    assert!(matches!(cascade.process(), Err(Error::BiquadCascade(_))));
+    (correction, state)
+}
+
+fn check_cold_group_replay(group: &mut CudaExecutionGroup) {
+    let mut fresh = CudaExecutionGroup::new(0, reentry_nodes()).unwrap();
+    for input in [[3.5, -4.], [-0.5, 0.25], [0.75, -0.25]] {
+        assert!(group.process_f32(&input).unwrap());
+        assert!(fresh.process_f32(&input).unwrap());
+        for (node, port) in [(0, 0), (0, 1), (3, 0), (5, 0)] {
+            assert_eq!(group.output(node, port), fresh.output(node, port));
+        }
+        assert!(group.standalone(0).is_none());
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device and cuBLAS 13"]
+fn cold_reentry_retains_divergent_publications_on_rejection() {
+    let mut group = CudaExecutionGroup::new(0, reentry_nodes()).unwrap();
+    assert!(group.process_f32(&[3.5, -4.]).unwrap());
+    let previous_command: [f32; 2] = group.output(3, 0).unwrap().try_into().unwrap();
+    let (previous_correction, previous_state) = reject_after_controller_commits(&mut group);
+
+    // The controller committed the ordinary retry and the command did not run.
+    // Their last publications occupy different slots at this full reset.
+    group.reset();
+    assert!(!group.process_f32(&[f32::NAN, 0.]).unwrap());
+    let controller = ordinary_member::<CudaClosedLoopIntegrator>(&mut group, 0);
+    let mut retained = [0.; 2];
+    controller.download_correction(&mut retained).unwrap();
+    assert_eq!(retained, previous_correction);
+    controller.download_controller_state(&mut retained).unwrap();
+    assert_eq!(retained, previous_state);
+    let command = ordinary_member::<CudaCommandConditioning>(&mut group, 3);
+    command.download_demanded(&mut retained).unwrap();
+    assert_eq!(retained, previous_command);
+
+    group.reset();
+    check_cold_group_replay(&mut group);
+}
+
+#[test]
+#[ignore = "requires a CUDA device and cuBLAS 13"]
+fn incomplete_member_resets_do_not_reenter_or_carry_across_processing() {
+    let chain = reentry_nodes();
+    let members = chain.len();
+    let mut group = CudaExecutionGroup::new(0, chain).unwrap();
+    assert!(group.process_f32(&[3.5, -4.]).unwrap());
+    reject_after_controller_commits(&mut group);
+
+    group.reset_member(0);
+    group.reset_member(0);
+    assert!(!group.process_f32(&[0.5, -1.]).unwrap());
+    for index in 1..members {
+        group.reset_member(index);
+    }
+    // The first reset collection was interrupted by a process callback.
+    assert!(!group.process_f32(&[0.5, -1.]).unwrap());
+    for index in 0..members {
+        group.reset_member(index);
+    }
+    check_cold_group_replay(&mut group);
 }
 
 #[test]

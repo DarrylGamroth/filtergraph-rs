@@ -138,6 +138,15 @@ impl CudaVdmShapeOffset {
 }
 
 impl CudaVdmShapeOffset {
+    pub(crate) fn group_publication_slot(&mut self) -> Option<&mut usize> {
+        self.vector.group_publication_slot()
+    }
+
+    pub(crate) fn accept_group_slot(&mut self, slot: usize) {
+        self.vector.accept_group_slot(slot);
+        self.plan.publish();
+    }
+
     pub(crate) fn group_step(
         &self,
         phase: crate::group::Phase,

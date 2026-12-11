@@ -325,6 +325,16 @@ impl CudaDenseVectorReconstructor {
 }
 
 impl CudaDenseVectorReconstructor {
+    pub(crate) fn group_publication_slot(&mut self) -> Option<&mut usize> {
+        self.replay.adopted_mut().group_publication_slot()
+    }
+
+    pub(crate) fn accept_group_slot(&mut self, slot: usize) {
+        self.replay.adopted_mut().accept_group_slot(slot);
+        self.replay.publish();
+        self.metadata = None;
+    }
+
     pub(crate) fn group_matrix(&self) -> Option<&DeviceMatrix> {
         match &self.replay.adopted().prepared.buffers.matrix {
             Matrix::F32 { values, .. } => Some(values),

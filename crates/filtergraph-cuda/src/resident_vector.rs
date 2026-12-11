@@ -877,7 +877,11 @@ impl<B: Bindings> ResidentVector<B> {
         Ok(step)
     }
 
-    fn accept_group_slot(&mut self, slot: usize) {
+    pub(crate) fn group_publication_slot(&mut self) -> Option<&mut usize> {
+        self.published.as_mut()
+    }
+
+    pub(crate) fn accept_group_slot(&mut self, slot: usize) {
         self.published = Some(slot);
         self.use_initial_current = false;
     }
@@ -907,9 +911,5 @@ impl ResidentVector<VectorBuffers> {
             step.second_input = Some(slice(&buffers.operands[1]));
         }
         Ok(step)
-    }
-
-    pub(crate) fn accept_command(&mut self, slot: usize) {
-        self.accept_group_slot(slot);
     }
 }

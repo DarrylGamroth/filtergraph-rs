@@ -1068,6 +1068,10 @@ impl CudaPyramidPupils {
         Ok(step)
     }
 
+    pub(crate) fn group_publication_slot(&mut self) -> Option<&mut usize> {
+        self.published.as_mut().map(|(slot, _)| slot)
+    }
+
     pub(crate) fn accept_group_slot(&mut self, slot: usize) {
         self.published = Some((slot, 0));
         self.committed_gain = Some(slot as u32);
