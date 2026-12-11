@@ -752,6 +752,7 @@ fn compact_pupil_ingress_matches_full_calibration_and_retains_fallback() {
     }
     let calibration = PixelCalibrationPlan::new(flat, background).unwrap();
     let pupil = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        ordered_sum: false,
         image_size: (6, 5),
         pupil_size: (2, 2),
         pupil_origins: vec![[2, 2], [0, 0], [0, 1], [2, 1]],

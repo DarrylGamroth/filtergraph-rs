@@ -722,6 +722,7 @@ fn legacy(f: &Fixture, results: &mut Vec<Record>) -> Result<()> {
         results,
     )?;
     let mut p = Image::prepare(PIC {
+        ordered_sum: false,
         pupil_origins: c.pupil_origins.clone(),
         pupil_mask: Some(c.pupil_mask.clone()),
         image_size: (c.image_size.0, c.image_size.1),

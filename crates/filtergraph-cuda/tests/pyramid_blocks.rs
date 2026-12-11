@@ -37,6 +37,7 @@ fn sample(sequence: u64, offset: usize, last: bool) -> SampleMetadata {
 #[ignore = "requires a CUDA device"]
 fn image_replay_preserves_calibration_history_and_both_outputs() {
     let mut cpu = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        ordered_sum: false,
         image_size: SHAPE,
         pupil_size: (2, 2),
         pupil_origins: ORIGINS.to_vec(),
@@ -103,6 +104,7 @@ fn image_mean_preserves_order_across_prefetch_boundaries_and_rejected_frames() {
     let mut mask = vec![true; PUPIL];
     mask[PUPIL - 1] = false;
     let mut cpu = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        ordered_sum: false,
         image_size: (FULL, 1),
         pupil_size: (PUPIL, 1),
         pupil_origins: vec![[0, 0], [PUPIL, 0], [2 * PUPIL, 0], [3 * PUPIL, 0]],
@@ -188,6 +190,7 @@ fn image_mean_preserves_order_across_prefetch_boundaries_and_rejected_frames() {
 #[ignore = "requires a CUDA device"]
 fn ordered_mean_preserves_overflow_at_the_next_exposure() {
     let prepared = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        ordered_sum: true,
         image_size: (1024, 1),
         pupil_size: (256, 1),
         pupil_origins: vec![[0, 0], [256, 0], [512, 0], [768, 0]],
@@ -238,6 +241,7 @@ fn ordered_mean_preserves_overflow_at_the_next_exposure() {
 #[ignore = "requires a CUDA device"]
 fn replacement_image_inherits_gain_across_calibration_and_reset() {
     let mut cpu = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        ordered_sum: false,
         image_size: SHAPE,
         pupil_size: (2, 2),
         pupil_origins: ORIGINS.to_vec(),

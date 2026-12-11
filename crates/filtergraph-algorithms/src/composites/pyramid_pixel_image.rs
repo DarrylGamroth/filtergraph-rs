@@ -178,12 +178,18 @@ pub struct PyramidPixelImagePlan<T> {
     pupil_regions: RegionExtractionPlan<T>,
     normalization: PyramidPixelPlan<T>,
     selected_runs: PupilRuns,
+    ordered_sum: bool,
 }
 
 impl<T> PyramidPixelImagePlan<T>
 where
     T: Float + NumCast,
 {
+    fn with_ordered_sum(mut self, ordered_sum: bool) -> Self {
+        self.ordered_sum = ordered_sum;
+        self
+    }
+
     /// Composes compatible pupil-image geometry and normalization.
     pub fn new(
         pupil_regions: RegionExtractionPlan<T>,
@@ -203,6 +209,7 @@ where
         let selected_runs = PupilRuns::new(&pupil_regions, normalization.mask());
         Ok(Self {
             selected_runs,
+            ordered_sum: false,
             pupil_regions,
             normalization,
         })
@@ -265,7 +272,10 @@ where
             self.pupil_regions.row_stride(),
             self.pupil_regions.first_pixel(),
         )?;
-        Self::new(pupil_regions, self.normalization.clone()).map_err(Into::into)
+        Ok(
+            Self::new(pupil_regions, self.normalization.clone())?
+                .with_ordered_sum(self.ordered_sum),
+        )
     }
 
     /// Replace the shared pupil mask without changing the prepared output
@@ -283,7 +293,10 @@ where
                 actual,
             });
         }
-        Self::new(self.pupil_regions.clone(), normalization).map_err(Into::into)
+        Ok(
+            Self::new(self.pupil_regions.clone(), normalization)?
+                .with_ordered_sum(self.ordered_sum),
+        )
     }
 }
 
@@ -444,6 +457,7 @@ crate::filtergraph_algorithm! {
             pupil_size: (usize, usize) = GraphRebuild;
             pupil_origins: Vec<[usize; 2]> = GraphRebuild;
             pupil_mask: Option<Vec<bool>> = Construction;
+            ordered_sum: bool = Construction, default = false;
         }
         plan = PyramidPixelImagePlan<f32>;
         properties = none;
@@ -492,6 +506,7 @@ crate::filtergraph_algorithm! {
                 &origins,
                 super::pyramid_measurement_block::configured_pyramid_mask(configuration.pupil_mask, configuration.pupil_size),
             )?;
+            let plan = plan.with_ordered_sum(configuration.ordered_sum);
             let workspace = plan.workspace();
             Ok((plan, workspace))
         }
@@ -502,7 +517,11 @@ crate::filtergraph_algorithm! {
             };
             let output = PyramidPixelOutput::new(reconstruction_pixels, mean);
             #[cfg(feature = "blas")]
-            let result = plan.process_small_image(output, workspace, image);
+            let result = if plan.ordered_sum {
+                plan.process(output, workspace, image)
+            } else {
+                plan.process_small_image(output, workspace, image)
+            };
             #[cfg(not(feature = "blas"))]
             let result = plan.process(output, workspace, image);
             result.map_err(PyramidPixelImageProcessError::Algorithm)

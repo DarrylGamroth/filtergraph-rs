@@ -11,6 +11,7 @@ use filtergraph_cuda::PyramidPupilReconstruction;
 #[ignore = "requires a CUDA device and cuBLAS 13"]
 fn masked_nonsquare_pupils_match_cpu_declarations() {
     let mut normalizer = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        ordered_sum: false,
         image_size: (6, 8),
         pupil_size: (2, 3),
         pupil_origins: vec![[4, 4], [0, 0], [3, 0], [0, 5]],

@@ -56,6 +56,7 @@ fn portable_pyramid_declaration_matches_materialized_and_image_view_execution() 
     let normalization = PyramidPixelPlan::new(mask.clone()).unwrap();
     let direct = PyramidPixelImagePlan::new(pupil_regions.clone(), normalization.clone()).unwrap();
     let mut declared = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        ordered_sum: false,
         pupil_origins: origins.map(|(row, column)| [row, column]).to_vec(),
         pupil_mask: Some(mask),
         image_size: (4, 4),
@@ -177,6 +178,7 @@ fn declaration_adopts_irregular_runs_and_new_origins_without_resetting_gain() {
     new_mask[38..55].fill(true);
     new_mask[97..114].fill(true);
     let mut declared = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        ordered_sum: false,
         image_size,
         pupil_size,
         pupil_origins: origins.map(|(row, column)| [row, column]).to_vec(),
@@ -252,6 +254,7 @@ fn later_chunk_failure_writes_only_the_finite_prefix_and_keeps_the_gain() {
     let mut mask = vec![true; 80];
     mask[79] = false;
     let mut declared = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        ordered_sum: false,
         image_size: (8, 40),
         pupil_size: (2, 40),
         pupil_origins: vec![[0, 0], [2, 0], [4, 0], [6, 0]],
@@ -312,6 +315,7 @@ fn later_chunk_failure_writes_only_the_finite_prefix_and_keeps_the_gain() {
 #[test]
 fn selected_runs_use_the_small_pupil_gain_from_the_previous_frame() {
     let mut pupil = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        ordered_sum: false,
         image_size: (8, 4),
         pupil_size: (2, 4),
         pupil_origins: vec![[0, 0], [2, 0], [4, 0], [6, 0]],
@@ -333,4 +337,47 @@ fn selected_runs_use_the_small_pupil_gain_from_the_previous_frame() {
     PyramidPupilImageF32::process(&mut pupil, &image, &mut selected, &mut mean).unwrap();
     assert_eq!(selected, [1.0 / expected_mean; 32]);
     assert_eq!(mean, [1.0]);
+}
+
+#[test]
+fn ordered_small_image_keeps_the_next_exposure_overflow_after_rebinding() {
+    let mut pupil = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        image_size: (64, 16),
+        pupil_size: (16, 16),
+        pupil_origins: vec![[0, 0], [16, 0], [32, 0], [48, 0]],
+        pupil_mask: None,
+        ordered_sum: true,
+    })
+    .unwrap();
+    let origins = [0u32, 0, 16, 0, 32, 0, 48, 0];
+    assert_eq!(
+        pupil.replace_parameter(3, AlgorithmInput::from(&origins[..])),
+        Some(Ok(()))
+    );
+    assert_eq!(
+        pupil.replace_parameter(4, AlgorithmInput::from(&[true; 256][..])),
+        Some(Ok(()))
+    );
+    // A widened or reassociated sum would retain some of the small values.
+    let mut image = [2.0_f32.powi(-17); 1024];
+    image[0] = 512.;
+    let mut pixels = [0.; 1024];
+    let mut mean = [0.];
+    PyramidPupilImageF32::process(&mut pupil, &image, &mut pixels, &mut mean).unwrap();
+    assert_eq!(mean, [0.5]);
+    let committed = *pupil.workspace();
+    image.fill(0.);
+    image[0] = 2.0_f32.powi(127);
+    assert_eq!(
+        PyramidPupilImageF32::process(&mut pupil, &image, &mut pixels, &mut mean),
+        Err(DeclarationProcessError::Algorithm(
+            PyramidPixelImageProcessError::Algorithm(PyramidPixelImageError::Pyramid(
+                PyramidPixelError::NonFiniteOutput { index: 0 },
+            )),
+        )),
+    );
+    assert_eq!(pupil.workspace(), &committed);
+    image.fill(1.);
+    PyramidPupilImageF32::process(&mut pupil, &image, &mut pixels, &mut mean).unwrap();
+    assert_eq!(pixels, [2.; 1024]);
 }

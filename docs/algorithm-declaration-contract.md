@@ -122,6 +122,15 @@ the FP32 calibration contains all selected pixels from pupil 1, then pupils
 FP32 `reconstructor` port uses this order and retains the chosen storage.
 An invalid replacement leaves the previous calibration in effect.
 
+### Ordered pyramid pupil mean
+
+For `pyramid-pupil-image-f32`, set `ordered_sum = true` to accumulate the full
+pupil intensity in FP32, in declared pupil order and then row by row, including
+masked samples. This fixes the rounding of the mean used for the next exposure's
+gain. Rust CUDA already uses this order. The default `false` permits the native
+CPU backend to use its widened sum for eligible small images. Rust configuration
+literals must specify the boolean. Graphs that omit it retain their defaults.
+
 ### ML LLOWFS model configuration
 
 The `model` table declares `image_size = [rows, columns]`, followed by an
