@@ -95,19 +95,24 @@ fn image_replay_preserves_calibration_history_and_both_outputs() {
 #[test]
 #[ignore = "requires a CUDA device"]
 fn image_mean_preserves_order_across_prefetch_boundaries_and_rejected_frames() {
-    // Nine pixels per pupil exercise the scalar tail. The masked position
-    // still contributes to the full-pupil mean and can cause rejection.
+    // A full image spans multiple prefetch tiles and ends in a scalar tail.
+    // The masked positions still contribute to the mean and can cause rejection.
+    const PUPIL: usize = 1027;
+    const FULL: usize = 4 * PUPIL;
+    const SELECTED: usize = 4 * (PUPIL - 1);
+    let mut mask = vec![true; PUPIL];
+    mask[PUPIL - 1] = false;
     let mut cpu = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
-        image_size: (36, 1),
-        pupil_size: (9, 1),
-        pupil_origins: vec![[0, 0], [9, 0], [18, 0], [27, 0]],
-        pupil_mask: Some(vec![true, true, true, true, true, true, true, true, false]),
+        image_size: (FULL, 1),
+        pupil_size: (PUPIL, 1),
+        pupil_origins: vec![[0, 0], [PUPIL, 0], [2 * PUPIL, 0], [3 * PUPIL, 0]],
+        pupil_mask: Some(mask),
     })
     .unwrap();
     let mut gpu = CudaPyramidPupils::image(0, cpu.plan()).unwrap();
-    let (mut actual, mut actual_mean) = ([0.; 32], [0.]);
-    let (mut expected, mut expected_mean) = ([0.; 32], [0.]);
-    let image: [f32; 36] = core::array::from_fn(|i| match i % 4 {
+    let (mut actual, mut actual_mean) = ([0.; SELECTED], [0.]);
+    let (mut expected, mut expected_mean) = ([0.; SELECTED], [0.]);
+    let image: [f32; FULL] = core::array::from_fn(|i| match i % 4 {
         0 => 16_777_216.,
         1 => 1.,
         2 => -16_777_216.,
@@ -129,25 +134,25 @@ fn image_mean_preserves_order_across_prefetch_boundaries_and_rejected_frames() {
         gpu.mean_device_address().unwrap(),
     );
     let mut rejected = Vec::new();
-    for index in [0, 6, 7, 8, 15, 16, 31, 32, 35] {
-        let mut bad = [1.; 36];
+    for index in [0, 62, 63, 64, PUPIL - 1, 2047, 2048, 4095, 4096, FULL - 1] {
+        let mut bad = [1.; FULL];
         bad[index] = f32::NAN;
         rejected.push((
             bad,
             PyramidPixelError::NonFiniteInput {
-                pupil: index / 9,
-                pixel: index % 9,
+                pupil: index / PUPIL,
+                pixel: index % PUPIL,
             },
         ));
     }
-    for index in [0, 7, 8, 31, 32] {
-        let mut bad = [0.; 36];
+    for index in [0, 63, 64, 2047, 2048, 4095, 4096] {
+        let mut bad = [0.; FULL];
         bad[index..index + 2].fill(f32::MAX);
         bad[index + 2] = f32::NAN; // The earlier sum overflow must win.
         rejected.push((bad, PyramidPixelError::NonFiniteMean));
     }
     rejected.push((
-        [f32::MIN_POSITIVE / 64.; 36],
+        [f32::MIN_POSITIVE / 64.; FULL],
         PyramidPixelError::NonFiniteNormalizationGain,
     ));
     for (bad, expected_error) in rejected {
@@ -168,7 +173,7 @@ fn image_mean_preserves_order_across_prefetch_boundaries_and_rejected_frames() {
         );
     }
     // Rejected candidates must not replace the prior frame's gain.
-    let image = [2.; 36];
+    let image = [2.; FULL];
     PyramidPupilImageF32::process(&mut cpu, &image, &mut expected, &mut expected_mean).unwrap();
     gpu.process_host(&image, None).unwrap();
     gpu.download_pupils(&mut actual, &mut actual_mean).unwrap();

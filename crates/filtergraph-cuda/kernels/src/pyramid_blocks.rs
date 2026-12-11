@@ -1,6 +1,6 @@
 use cuda_device::atomic::{AtomicOrdering::Relaxed, DeviceAtomicF32, DeviceAtomicU32};
 use cuda_device::float::{add_rn_f32, div_rn_f32, fma_rn_f32, mul_rn_f32};
-use cuda_device::{DisjointSlice, kernel, launch_contract, thread};
+use cuda_device::{DisjointSlice, SharedArray, kernel, launch_contract, thread};
 
 const IMAGE: u32 = 0;
 const READOUT: u32 = 2;
@@ -102,6 +102,13 @@ pub fn complete_pyramid_block_f32(
         return;
     }
     let i = thread::index_1d().get();
+    // Only block zero computes the mean, and all of its lanes help stage
+    // complete images. The discard and commit logic stays in complete_mean.
+    let ordered_sum = if mode == IMAGE && thread::blockIdx_x() == 0 {
+        sum_image(&ordered_image[mean_start as usize..mean_end as usize], i)
+    } else {
+        f32::NAN
+    };
     if i == 0 && (mode != READOUT || last) {
         complete_mean(
             input,
@@ -114,6 +121,7 @@ pub fn complete_pyramid_block_f32(
             status,
             mean_scale,
             mode,
+            ordered_sum,
             ordinal == 0,
             last,
         );
@@ -150,6 +158,7 @@ fn complete_mean(
     status: &DeviceAtomicU32,
     mean_scale: f32,
     mode: u32,
+    ordered_sum: f32,
     first: bool,
     last: bool,
 ) {
@@ -162,10 +171,8 @@ fn complete_mean(
     // A complete image has a contiguous ordered buffer. An intermediate
     // infinity or NaN cannot become finite through later FP32 additions.
     // Only a nonfinite total needs the ordered checks to classify its error.
-    let ordered_sum = (mode == IMAGE)
-        .then(|| sum_image(&ordered_image[ready.start as usize..ready.end as usize]));
-    if let Some(value) = ordered_sum.filter(|total| total.is_finite()) {
-        sum = value;
+    if mode == IMAGE && ordered_sum.is_finite() {
+        sum = ordered_sum;
     } else {
         // Extend the declaration-order mean prefix. Readout plans make their
         // first mean pass at terminal completion.
@@ -219,22 +226,62 @@ fn complete_mean(
     }
 }
 
+// Preload each group into registers so shared-memory loads can overlap with
+// the single chain of round-to-nearest additions.
+macro_rules! add_samples {
+    ($sum:ident, $chunk:ident, $($sample:ident),+) => {{
+        let &[$($sample),+] = $chunk;
+        $($sum = add_rn_f32($sum, $sample);)+
+    }};
+}
+
 #[inline(always)]
-fn sum_image(values: &[f32]) -> f32 {
-    let (chunks, tail) = values.as_chunks::<8>();
-    let mut sum = 0.0;
-    for &[a, b, c, d, e, f, g, h] in chunks {
-        sum = add_rn_f32(sum, a);
-        sum = add_rn_f32(sum, b);
-        sum = add_rn_f32(sum, c);
-        sum = add_rn_f32(sum, d);
-        sum = add_rn_f32(sum, e);
-        sum = add_rn_f32(sum, f);
-        sum = add_rn_f32(sum, g);
-        sum = add_rn_f32(sum, h);
+fn sum_samples(values: &[f32], mut sum: f32) -> f32 {
+    let (chunks, tail) = values.as_chunks::<64>();
+    for chunk in chunks {
+        add_samples!(
+            sum, chunk, a00, a01, a02, a03, a04, a05, a06, a07, a08, a09, a10, a11, a12, a13, a14,
+            a15, a16, a17, a18, a19, a20, a21, a22, a23, a24, a25, a26, a27, a28, a29, a30, a31,
+            a32, a33, a34, a35, a36, a37, a38, a39, a40, a41, a42, a43, a44, a45, a46, a47, a48,
+            a49, a50, a51, a52, a53, a54, a55, a56, a57, a58, a59, a60, a61, a62, a63
+        );
     }
     for &value in tail {
         sum = add_rn_f32(sum, value);
+    }
+    sum
+}
+
+#[expect(
+    unsafe_code,
+    reason = "handoff between coalesced loads and the ordered sum uses block-local shared memory"
+)]
+#[inline(always)]
+fn sum_image(values: &[f32], lane: usize) -> f32 {
+    const LANES: usize = 256;
+    const CAPACITY: usize = 2048;
+    static mut SAMPLES: SharedArray<f32, CAPACITY> = SharedArray::UNINIT;
+    // All lanes in block zero enter together. Each writes only the slots
+    // congruent to its thread ID, then waits before lane zero reads.
+    let shared = unsafe { SharedArray::as_raw_mut_ptr(&raw mut SAMPLES) };
+    let mut sum = 0.0;
+    for tile in values.chunks(CAPACITY) {
+        let mut i = lane;
+        while i < tile.len() {
+            unsafe { shared.add(i).write(tile[i]) };
+            i += LANES;
+        }
+        thread::sync_threads();
+        if lane == 0 {
+            // The first barrier makes all tile elements visible to this lane.
+            // Carry the exact rounded prefix into the next tile.
+            sum = sum_samples(
+                unsafe { core::slice::from_raw_parts(shared, tile.len()) },
+                sum,
+            );
+        }
+        // Finish reading before any lane replaces a shared sample.
+        thread::sync_threads();
     }
     sum
 }
