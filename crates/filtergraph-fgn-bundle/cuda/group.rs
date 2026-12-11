@@ -444,6 +444,7 @@ pub unsafe extern "C" fn spa_fgn_prepare_group_v1(nodes: *const abi::GroupNode, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::context_tests::{ForeignContext, current_context};
 
     #[test]
     fn same_label_from_another_registry_is_not_our_descriptor() {
@@ -629,8 +630,13 @@ mod tests {
                     n_outputs: 1,
                 },
             ];
+            let _foreign_context = ForeignContext::new();
+            let caller_context = current_context();
+            assert!(!caller_context.is_null());
             assert_eq!(spa_fgn_prepare_group_v1(nodes.as_ptr(), 2), 0);
+            assert_eq!(current_context(), caller_context);
             assert_eq!(spa_fgn_prepare_group_v1(nodes.as_ptr(), 2), -abi::ENOTSUP);
+            assert_eq!(current_context(), caller_context);
             let mut format = std::ptr::null();
             assert_eq!(
                 (descriptor.get_port_format.unwrap())(instances[0], 0, &mut format),
@@ -652,6 +658,7 @@ mod tests {
                 ),
                 0
             );
+            assert_eq!(current_context(), caller_context);
             assert_eq!(middle.values.as_ref(), &[77.0; 4]);
             assert_eq!(middle.chunk.size, 8);
             assert_eq!((middle.header.seq, middle.header.pts), (42, 1234));
@@ -665,11 +672,13 @@ mod tests {
                 ),
                 0
             );
+            assert_eq!(current_context(), caller_context);
             assert_eq!(output.values.as_ref(), &[88.0, 2.0, -3.0, 88.0]);
             assert_eq!((output.chunk.offset, output.chunk.size), (4, 8));
             assert_eq!((output.header.seq, output.header.pts), (42, 1234));
             for instance in instances {
                 (descriptor.cleanup.unwrap())(instance);
+                assert_eq!(current_context(), caller_context);
             }
         }
     }

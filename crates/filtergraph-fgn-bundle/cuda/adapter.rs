@@ -320,7 +320,7 @@ mod tests {
             Err(Failure::Device)
         ));
         assert_eq!(prepared.plan().scientific.gain(), 1.0);
-        assert_eq!(*prepared.workspace().device.get(), 1.0);
+        assert_eq!(*prepared.workspace().device.as_ref().unwrap().get(), 1.0);
         prepared.reset();
         assert!(matches!(
             prepared.process(&[], &mut []),
