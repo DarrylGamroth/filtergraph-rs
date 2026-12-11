@@ -18,12 +18,15 @@ pub fn mirror_projection_f32(
     status: &[DeviceAtomicU32],
     check_input: u32,
     accumulate: u32,
+    gemv_bound: u32,
 ) {
     let index = thread::index_1d();
     let row = index.get();
     let status = &status[0];
-    if check_input != 0 {
-        if input.get(row).is_some_and(|value| !value.is_finite()) {
+    if check_input != 0 || gemv_bound != 0 {
+        if input.get(row).is_some_and(|value| {
+            !value.is_finite() || (gemv_bound != 0 && value.abs() > f32::from_bits(gemv_bound))
+        }) {
             status.fetch_min(1, Relaxed);
             return;
         }
@@ -33,32 +36,42 @@ pub fn mirror_projection_f32(
     let Some(output) = output.get_mut(index) else {
         return;
     };
-    let mut sum = 0.0;
-    // Each output's projection terms are in command/PDM order. Keep the
-    // intermediate result of each projection before the ordered addition.
-    for part in rows[row]..rows[row + 1] {
-        let [input_start, count, coefficient_start, stride, indexed] = projections[part as usize];
-        let value = if stride == 0 {
-            input[input_start as usize]
-        } else {
-            let mut partial = 0.0;
-            for i in 0..count {
-                let source = if indexed == CONTIGUOUS {
-                    input_start + i
-                } else {
-                    sources[(indexed + i) as usize]
-                };
-                let coeff = coefficients[(coefficient_start + i * stride) as usize];
-                partial = add_rn_f32(partial, mul_rn_f32(coeff, input[source as usize]));
-            }
-            partial
-        };
-        sum = if accumulate == 0 {
-            value
-        } else {
-            add_rn_f32(sum, value)
-        };
-    }
+    let products = &projections[rows[row] as usize..rows[row + 1] as usize];
+    let sum = if gemv_bound != 0 {
+        // A controlled row is an exact copy even when its neighbouring
+        // extrapolated rows use GEMV. Preserve its sign, including -0.
+        match products {
+            [[source, _, _, 0, _]] => input[*source as usize],
+            _ => *output,
+        }
+    } else {
+        let mut sum = 0.0;
+        // Each output's projection terms are in command/PDM order. Keep the
+        // intermediate result of each projection before the ordered addition.
+        for &[input_start, count, coefficient_start, stride, indexed] in products {
+            let value = if stride == 0 {
+                input[input_start as usize]
+            } else {
+                let mut partial = 0.0;
+                for i in 0..count {
+                    let source = if indexed == CONTIGUOUS {
+                        input_start + i
+                    } else {
+                        sources[(indexed + i) as usize]
+                    };
+                    let coeff = coefficients[(coefficient_start + i * stride) as usize];
+                    partial = add_rn_f32(partial, mul_rn_f32(coeff, input[source as usize]));
+                }
+                partial
+            };
+            sum = if accumulate == 0 {
+                value
+            } else {
+                add_rn_f32(sum, value)
+            };
+        }
+        sum
+    };
     if !sum.is_finite() {
         status.fetch_min(2, Relaxed);
         return;

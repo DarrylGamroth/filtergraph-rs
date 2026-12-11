@@ -18,6 +18,7 @@ use crate::{
 
 const KERNEL: &str = "mirror_projection_f32";
 const CONTIGUOUS: u32 = u32::MAX;
+const GEMV_MIN_COEFFICIENTS: usize = 4_096;
 
 // Each row retains its independent matrix products in calibration order.
 // A product's five fields are input start, column count, coefficient start,
@@ -77,24 +78,69 @@ impl ProjectionRows {
         self.values.resize(start + coefficients.len(), 0.0);
         for (i, row) in rows.enumerate() {
             let base = start + i;
-            self.parts[row].push([
-                columns.start as u32,
-                count as u32,
-                base as u32,
-                stride as u32,
-                indexed,
-            ]);
-            // Adjacent GPU lanes read consecutive coefficients of this product.
-            for (column, &coefficient) in
-                coefficients[i * count..(i + 1) * count].iter().enumerate()
-            {
+            let values = &coefficients[i * count..(i + 1) * count];
+            let mut nonzero = values.iter().enumerate().filter(|(_, x)| **x != 0.0);
+            let first = nonzero.next().map_or(0, |(column, _)| column);
+            if nonzero.next().is_none() {
+                // With finite input, skipped zero products cannot affect the
+                // sum. Keep the multiply and addition to +0 for the sign of zero.
+                let source = map.map_or(columns.start + first, |map| map[first]);
+                self.parts[row].push([
+                    source as u32,
+                    1,
+                    (base + first * stride) as u32,
+                    1,
+                    CONTIGUOUS,
+                ]);
+            } else {
+                self.parts[row].push([
+                    columns.start as u32,
+                    count as u32,
+                    base as u32,
+                    stride as u32,
+                    indexed,
+                ]);
+            }
+            // Adjacent GPU lanes read consecutive coefficients of dense rows.
+            for (column, &coefficient) in values.iter().enumerate() {
                 self.values[base + column * stride] = coefficient;
             }
         }
         Ok(())
     }
 
-    fn upload(self, stream: &Arc<Stream>) -> Result<DeviceProjectionRows, Error> {
+    fn group_gemv(&self, columns: usize) -> bool {
+        let rows = self.parts.len();
+        // The complete coefficient buffer is retained even for rows shortened
+        // to their sole nonzero product. Admit only one contiguous dense matrix;
+        // mapped inputs, copy rows and ordered sums of matrices keep the kernel.
+        self.values.len() >= GEMV_MIN_COEFFICIENTS
+            && rows.checked_mul(columns) == Some(self.values.len())
+            && self.indices.is_empty()
+            && self
+                .values
+                .iter()
+                .all(|value| value.abs() <= crate::group::GEMV_OPERAND_BOUND)
+            && self.parts.iter().flatten().any(|part| part[1] > 1)
+            && self.parts.iter().enumerate().all(|(row, parts)| {
+                let [part] = parts.as_slice() else {
+                    return false;
+                };
+                let [input, count, coefficient, stride, indexed] = *part;
+                indexed == CONTIGUOUS
+                    && ((input == 0
+                        && count as usize == columns
+                        && coefficient as usize == row
+                        && stride as usize == rows)
+                        || (count == 1
+                            && stride == 1
+                            && (input as usize) < columns
+                            && coefficient as usize == row + input as usize * rows))
+            })
+    }
+
+    fn upload(self, stream: &Arc<Stream>, columns: usize) -> Result<DeviceProjectionRows, Error> {
+        let group_gemv = self.group_gemv(columns);
         let mut rows = Vec::with_capacity(self.parts.len() + 1);
         let mut parts = Vec::new();
         rows.push(0);
@@ -111,6 +157,8 @@ impl ProjectionRows {
             values: parameter_buffer(stream, &self.values)?,
             indices: parameter_buffer(stream, &self.indices)?,
             accumulate: self.accumulate,
+            group_gemv,
+            expanded: None,
         })
     }
 }
@@ -121,9 +169,17 @@ struct DeviceProjectionRows {
     values: DeviceBuffer<f32>,
     indices: DeviceBuffer<u32>,
     accumulate: bool,
+    group_gemv: bool,
+    expanded: Option<DeviceBuffer<f32>>,
 }
 
 impl DeviceProjectionRows {
+    fn gemv_matrix(&self) -> Option<&DeviceBuffer<f32>> {
+        self.expanded
+            .as_ref()
+            .or(self.group_gemv.then_some(&self.values))
+    }
+
     fn arguments(
         &self,
         input: &DeviceBuffer<f32>,
@@ -147,7 +203,7 @@ impl DeviceProjectionRows {
                 correction_role,
                 slice(status),
             ],
-            scalars: vec![u32::from(check_input), u32::from(self.accumulate)],
+            scalars: vec![u32::from(check_input), u32::from(self.accumulate), 0],
         }
     }
 }
@@ -566,7 +622,7 @@ impl CudaMirrorProjection {
                     .zip(full)
                     .map(|(projection, full)| {
                         Ok::<_, Error>((
-                            projection.upload(stream)?,
+                            projection.upload(stream, columns)?,
                             DeviceBuffer::zeroed(stream, full)?,
                         ))
                     })
@@ -586,7 +642,7 @@ impl CudaMirrorProjection {
                 Ok(Buffers {
                     input,
                     intermediate,
-                    output: output.upload(stream)?,
+                    output: output.upload(stream, full.unwrap_or(columns))?,
                     roles,
                 })
             },
@@ -726,11 +782,169 @@ impl CudaMirrorProjection {
 }
 
 impl CudaMirrorProjection {
+    fn group_extrapolation(&self) -> Option<(&VdmToPdmPlan<f32>, usize)> {
+        let Plan::VdmToPdm(plan) = &self.plan else {
+            return None;
+        };
+        let VdmExtrapolationArtifacts::ControlledExtrapolation { coefficients, .. } =
+            plan.extrapolation_artifacts()
+        else {
+            return None;
+        };
+        let extent = plan.full_vdm_size().checked_mul(plan.active_vdm_size())?;
+        // Cap expansion relative to the stored dense rows. Very sparse maps
+        // keep their compact kernel even when the full extent would fit.
+        (coefficients.len() >= GEMV_MIN_COEFFICIENTS
+            && extent <= coefficients.len().saturating_mul(8)
+            && byte_extent::<f32>(extent).is_ok())
+        .then_some((plan, extent))
+    }
+
+    pub(crate) fn prepare_group_extrapolation(&mut self) -> Result<(), Error> {
+        let Some((plan, extent)) = self.group_extrapolation() else {
+            return Ok(());
+        };
+        let VdmExtrapolationArtifacts::ControlledExtrapolation {
+            controlled_rows,
+            input_columns,
+            extrapolated_rows,
+            coefficients,
+        } = plan.extrapolation_artifacts()
+        else {
+            unreachable!("checked controlled extrapolation");
+        };
+        if coefficients
+            .iter()
+            .any(|value| value.abs() > crate::group::GEMV_OPERAND_BOUND)
+        {
+            return Ok(());
+        }
+
+        let full = plan.full_vdm_size();
+        let mut expanded = vec![0.0; extent];
+        let column = |i| input_columns.map_or(i, |columns| columns[i]);
+        for (i, &row) in controlled_rows.iter().enumerate() {
+            expanded[column(i) * full + row] = 1.0;
+        }
+        for (&row, values) in extrapolated_rows
+            .iter()
+            .zip(coefficients.chunks_exact(controlled_rows.len()))
+        {
+            for (i, &value) in values.iter().enumerate() {
+                expanded[column(i) * full + row] = value;
+            }
+        }
+
+        let buffers = &mut self.replay.adopted_mut().prepared.buffers;
+        let (projection, _) = buffers
+            .intermediate
+            .as_mut()
+            .expect("prepared controlled extrapolation");
+        projection.expanded = Some(parameter_buffer(buffers.input.stream(), &expanded)?);
+        Ok(())
+    }
+
+    pub(crate) fn group_uses_gemv(&self) -> bool {
+        let buffers = &self.replay.adopted().prepared.buffers;
+        self.group_extrapolation().is_some()
+            || buffers.output.gemv_matrix().is_some()
+            || buffers
+                .intermediate
+                .as_ref()
+                .is_some_and(|(projection, _)| projection.gemv_matrix().is_some())
+    }
+
+    pub(crate) fn group_step_with_gemv(
+        &self,
+        phase: crate::group::Phase,
+    ) -> Result<crate::group::Step<'_>, Error> {
+        let replay = self.replay.adopted();
+        let buffers = &replay.prepared.buffers;
+        let mut step = self.group_step(phase)?;
+        if let Some((projection, output)) = &buffers.intermediate
+            && let Some(matrix) = projection.gemv_matrix()
+        {
+            step.gemv_before(0, matrix, slice(&buffers.input), slice(output), false);
+            step.kernels[0].2.scalars[2] = crate::group::GEMV_OPERAND_BOUND.to_bits();
+        }
+        if let Some(matrix) = buffers.output.gemv_matrix() {
+            let input = buffers
+                .intermediate
+                .as_ref()
+                .map_or(buffers.input.as_ref(), |(_, input)| input);
+            let index = usize::from(buffers.intermediate.is_some());
+            step.gemv_before(
+                index,
+                matrix,
+                slice(input),
+                slice(&replay.prepared.outputs[phase.slot]),
+                false,
+            );
+            step.kernels[index].2.scalars[2] = crate::group::GEMV_OPERAND_BOUND.to_bits();
+        }
+        Ok(step)
+    }
+
     pub(crate) fn group_step(
         &self,
         phase: crate::group::Phase,
     ) -> Result<crate::group::Step<'_>, Error> {
         let replay = self.replay.adopted();
         replay.group_step(phase, &replay.prepared.buffers.input)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grouped_gemv_retains_complete_matrix_with_shortened_rows() {
+        let (rows, columns) = (128, 256);
+        let mut values = vec![0.5; rows * columns];
+        values[..columns].fill(0.0);
+        values[columns..2 * columns].fill(0.0);
+        values[columns + 17] = -2.0;
+        let mut projection = ProjectionRows::new(rows, true);
+        projection
+            .matrix(0..rows, 0..columns, None, &values)
+            .unwrap();
+        assert_eq!(projection.parts[0][0][1], 1);
+        assert_eq!(projection.parts[1][0][1], 1);
+        assert!(projection.group_gemv(columns));
+        assert_eq!(projection.values[1 + 17 * rows], -2.0);
+        assert!(!projection.group_gemv(columns - 1));
+        projection.values[2] = 2.0 * crate::group::GEMV_OPERAND_BOUND;
+        assert!(!projection.group_gemv(columns));
+    }
+
+    #[test]
+    fn grouped_gemv_excludes_mapped_partitioned_copy_and_small_projections() {
+        let (rows, columns) = (128, 256);
+        let values = vec![0.5; rows * columns];
+        let mut mapped = ProjectionRows::new(rows, false);
+        let map: Vec<_> = (0..columns).rev().collect();
+        mapped
+            .matrix(0..rows, 0..columns, Some(&map), &values)
+            .unwrap();
+        assert!(!mapped.group_gemv(columns));
+        let mut partitioned = ProjectionRows::new(rows, true);
+        for start in [0, columns / 2] {
+            partitioned
+                .matrix(
+                    0..rows,
+                    start..start + columns / 2,
+                    None,
+                    &values[..rows * columns / 2],
+                )
+                .unwrap();
+        }
+        assert!(!partitioned.group_gemv(columns));
+        let mut copy = ProjectionRows::new(rows, false);
+        copy.copy(0..rows, 0..rows);
+        assert!(!copy.group_gemv(rows));
+        let mut small = ProjectionRows::new(2, false);
+        small.matrix(0..2, 0..2, None, &[0.5; 4]).unwrap();
+        assert!(!small.group_gemv(2));
     }
 }

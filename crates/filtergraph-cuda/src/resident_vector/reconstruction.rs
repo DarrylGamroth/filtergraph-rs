@@ -334,10 +334,17 @@ impl CudaDenseVectorReconstructor {
     pub(crate) fn group_step(
         &self,
         phase: crate::group::Phase,
+        blas_available: bool,
     ) -> Result<crate::group::Step<'_>, Error> {
         let replay = self.replay.adopted();
-        let mut step = replay.group_step(phase, &replay.prepared.buffers.input)?;
-        step.matrix = self.group_matrix();
+        let input = &replay.prepared.buffers.input;
+        let mut step = replay.group_step(phase, input)?;
+        if let Some(matrix) = self.group_matrix() {
+            if !blas_available {
+                return Err(Error::Invalid("missing group cuBLAS handle"));
+            }
+            step.gemv_before(0, matrix.buffer(), slice(input), step.outputs[0], true);
+        }
         Ok(step)
     }
 }

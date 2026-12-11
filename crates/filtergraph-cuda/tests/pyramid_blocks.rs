@@ -94,6 +94,83 @@ fn image_replay_preserves_calibration_history_and_both_outputs() {
 
 #[test]
 #[ignore = "requires a CUDA device"]
+fn image_mean_matches_jfg_parallel_rounding_and_rescans_sensitive_frames() {
+    let cpu = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        image_size: (1024, 1),
+        pupil_size: (256, 1),
+        pupil_origins: vec![[0, 0], [256, 0], [512, 0], [768, 0]],
+        pupil_mask: None,
+    })
+    .unwrap();
+    let mut gpu = CudaPyramidPupils::image(0, cpu.plan()).unwrap();
+    let (mut pixels, mut mean) = ([0.; 1024], [0.]);
+    let mut image = [1.; 1024];
+    image[0] = 16_777_216.;
+    // JFG's 256-lane Float32 reduction loses the three unit terms in
+    // lane zero, then adds the remaining 1020. A serial sum loses all 1023.
+    // These exact dyadic expectations detect accidental serial fallback
+    // and changes to the accepted CUDA reduction order without a tolerance.
+    let expected_mean = 16_778_236.0_f32 / 1024.;
+    gpu.process_host(&image, None).unwrap();
+    gpu.download_pupils(&mut pixels, &mut mean).unwrap();
+    assert_eq!(mean[0].to_bits(), expected_mean.to_bits());
+    assert_eq!(pixels, [0.; 1024]);
+    gpu.process_host(&image, None).unwrap();
+    gpu.download_pupils(&mut pixels, &mut mean).unwrap();
+    let expected_gain = 1.0 / expected_mean;
+    assert_eq!(pixels[0].to_bits(), (expected_gain * image[0]).to_bits());
+    assert!(
+        pixels[1..]
+            .iter()
+            .all(|&x| x.to_bits() == expected_gain.to_bits())
+    );
+
+    let published = (
+        gpu.pixels_device_address().unwrap(),
+        gpu.mean_device_address().unwrap(),
+    );
+    for (first, expected) in [
+        (f32::MAX, PyramidPixelError::NonFiniteMean),
+        (
+            f32::NAN,
+            PyramidPixelError::NonFiniteInput {
+                pupil: 0,
+                pixel: 255,
+            },
+        ),
+    ] {
+        let mut bad = [0.; 1024];
+        bad[255] = first;
+        bad[256] = f32::MAX;
+        bad[257] = f32::NAN;
+        match gpu.process_host(&bad, None) {
+            Err(Error::PyramidPixels(error)) => assert_eq!(error, expected),
+            other => panic!("unexpected rejected-frame result: {other:?}"),
+        }
+        assert_eq!(
+            (
+                gpu.pixels_device_address().unwrap(),
+                gpu.mean_device_address().unwrap(),
+            ),
+            published
+        );
+    }
+    // A tree overflow must not reject a frame whose ordered sum is finite.
+    // Near cancellation uses that same serial fallback and retains its zero.
+    gpu.reset();
+    image.fill(0.);
+    image[0] = f32::MAX;
+    image[1] = -f32::MAX;
+    image[256] = f32::MAX;
+    image[257] = -f32::MAX;
+    gpu.process_host(&image, None).unwrap();
+    gpu.download_pupils(&mut pixels, &mut mean).unwrap();
+    assert_eq!(mean[0].to_bits(), 0.0_f32.to_bits());
+    assert!(pixels.iter().all(|x| x.is_finite()));
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
 fn replacement_image_inherits_gain_across_calibration_and_reset() {
     let mut cpu = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
         image_size: SHAPE,

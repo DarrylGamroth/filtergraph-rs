@@ -138,3 +138,23 @@ fn finish(output: &mut f32, value: f32, status: &DeviceAtomicU32) {
         status.fetch_min(NONFINITE_OUTPUT, AtomicOrdering::Relaxed);
     }
 }
+
+/// Verify grouped GEMV stayed in the range for which both sum orders are finite.
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+pub fn validate_group_pupil_gemv_f32(
+    input: &[f32],
+    output: &[f32],
+    status: &[DeviceAtomicU32],
+    bound: f32,
+) {
+    let index = thread::index_1d().get();
+    if input
+        .get(index)
+        .is_some_and(|x| !x.is_finite() || x.abs() > bound)
+    {
+        status[0].fetch_min(NONFINITE_INPUT, AtomicOrdering::Relaxed);
+    } else if output.get(index).is_some_and(|x| !x.is_finite()) {
+        status[0].fetch_min(NONFINITE_OUTPUT, AtomicOrdering::Relaxed);
+    }
+}

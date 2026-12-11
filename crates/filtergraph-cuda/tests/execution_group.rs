@@ -2,14 +2,17 @@
 
 use filtergraph_algorithms::{
     BiquadCascadePlan, ClosedLoopCorrectionPlan, DenseVectorReconstructorF32,
-    DenseVectorReconstructorF32Configuration, ScalarOrVector, TipTiltCommandF32Configuration,
-    VdmFeedbackToControllerPlan, VdmToControllerProjection, VectorLinearCombinationPlan, schemas,
+    DenseVectorReconstructorF32Configuration, PyramidPupilReconstructorF32,
+    PyramidPupilReconstructorF32Configuration, ScalarOrVector, TipTiltCommandF32Configuration,
+    VdmExtrapolationStorage, VdmFeedbackToControllerPlan, VdmToControllerProjection, VdmToPdmPlan,
+    VdmToPdmProjection, VectorLinearCombinationPlan, schemas,
 };
 use filtergraph_cuda::{
     CudaBiquadCascade, CudaClosedLoopIntegrator, CudaCommandConditioning,
     CudaDenseVectorReconstructor, CudaExecutionGroup, CudaGraphBuilder,
     CudaGroupInput::{External, Feedback, Link},
-    CudaGroupNode, CudaGroupStage, CudaMirrorProjection, CudaVectorGraph, Error,
+    CudaGroupNode, CudaGroupStage, CudaMirrorProjection, CudaPyramidReconstructor, CudaVectorGraph,
+    Error,
 };
 
 fn controller() -> CudaClosedLoopIntegrator {
@@ -235,4 +238,132 @@ fn incompatible_links_are_declined_before_replay() {
             Err(Error::Invalid(_))
         ));
     }
+}
+
+#[test]
+#[ignore = "requires a CUDA device and cuBLAS"]
+fn grouped_controlled_extrapolation_preserves_copy_rows() {
+    const ACTIVE: usize = 128;
+    const FULL: usize = 192;
+    let mut active_to_full = vec![0.25; FULL * ACTIVE];
+    for (row, coefficients) in active_to_full
+        .chunks_exact_mut(ACTIVE)
+        .take(ACTIVE)
+        .enumerate()
+    {
+        coefficients.fill(0.);
+        coefficients[ACTIVE - 1 - row] = 1.;
+    }
+    let mut identity = vec![0.; FULL * FULL];
+    for row in 0..FULL {
+        identity[row * (FULL + 1)] = 1.;
+    }
+    let plan = VdmToPdmPlan::from_vdm_to_pdm_projections(
+        ACTIVE,
+        FULL,
+        active_to_full.into(),
+        [VdmToPdmProjection::new(FULL, identity.into()).unwrap()].into(),
+    )
+    .unwrap();
+    assert_eq!(
+        plan.extrapolation_storage(),
+        VdmExtrapolationStorage::ControlledExtrapolation
+    );
+
+    let mut group = CudaExecutionGroup::new(
+        0,
+        vec![
+            CudaGroupNode {
+                stage: copy(ACTIVE),
+                inputs: vec![External],
+                outputs: vec![false],
+            },
+            CudaGroupNode {
+                stage: CudaGroupStage::Projection(Box::new(
+                    CudaMirrorProjection::vdm_to_pdm(0, &plan).unwrap(),
+                )),
+                inputs: vec![Link { node: 0, port: 0 }],
+                outputs: vec![true],
+            },
+        ],
+    )
+    .unwrap();
+    let mut input = [1.0; ACTIVE];
+    input[ACTIVE - 1] = -0.0;
+    assert!(group.process_f32(&input).unwrap());
+    let output = group.output(1, 0).unwrap();
+    assert_eq!(output[0].to_bits(), (-0.0_f32).to_bits());
+    assert_eq!(&output[1..ACTIVE], &[1.0; ACTIVE - 1]);
+    assert_eq!(
+        &output[ACTIVE..],
+        &[(ACTIVE - 1) as f32 * 0.25; FULL - ACTIVE]
+    );
+}
+
+#[test]
+#[ignore = "requires a CUDA device and cuBLAS"]
+fn grouped_pupil_gemv_admits_finite_frames_and_retries_outside_its_bound() {
+    const N: usize = 256;
+    let matrix = (0..N * N)
+        .map(|i| {
+            let (row, col) = (i / N, i % N);
+            if row == col {
+                0.5
+            } else if col == (row + 1) % N {
+                -0.25
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let (plan, _, _) =
+        PyramidPupilReconstructorF32::prepare(PyramidPupilReconstructorF32Configuration {
+            reconstructed_count: N,
+            selected_pixel_count: N / 4,
+            initial_reconstructor: Some(matrix),
+            reconstructed_schema: schemas::CONTROLLER_RESIDUAL_ERROR_V1.into(),
+            coefficient_storage: "fp32".into(),
+        })
+        .unwrap()
+        .into_parts();
+    let mut group = CudaExecutionGroup::new(
+        0,
+        vec![
+            CudaGroupNode {
+                stage: copy(N),
+                inputs: vec![External],
+                outputs: vec![false],
+            },
+            CudaGroupNode {
+                stage: CudaGroupStage::Reconstructor(Box::new(
+                    CudaPyramidReconstructor::pupil(0, &plan).unwrap(),
+                )),
+                inputs: vec![Link { node: 0, port: 0 }],
+                outputs: vec![true],
+            },
+        ],
+    )
+    .unwrap();
+    for frame in 0..4 {
+        let input: Vec<_> = (0..N)
+            .map(|i| (i as f32 - 61. + frame as f32) / 16.)
+            .collect();
+        let output: Vec<_> = (0..N)
+            .map(|i| 0.5 * input[i] - 0.25 * input[(i + 1) % N])
+            .collect();
+        assert!(group.process_f32(&input).unwrap());
+        assert_eq!(group.output(1, 0).unwrap(), output);
+    }
+    let large = [2.0_f32.powi(90); N];
+    assert!(!group.process_f32(&large).unwrap());
+    let fallback = group
+        .standalone(1)
+        .unwrap()
+        .downcast_mut::<CudaPyramidReconstructor>()
+        .unwrap();
+    fallback.upload_input(&large).unwrap();
+    assert!(fallback.process().unwrap().is_complete());
+    let mut output = [0.0; N];
+    fallback.download_output(&mut output).unwrap();
+    assert_eq!(output, [large[0] / 4.; N]);
 }

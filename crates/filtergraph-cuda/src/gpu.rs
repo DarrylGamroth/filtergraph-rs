@@ -94,6 +94,10 @@ pub(crate) struct DeviceMatrix {
 }
 
 impl DeviceMatrix {
+    pub(crate) fn buffer(&self) -> &DeviceBuffer<f32> {
+        &self.values
+    }
+
     pub(crate) fn new(stream: &Arc<Stream>, matrix: &PreparedGemv<f32>) -> Result<Self, Error> {
         Self::from_row_major(stream, matrix.rows(), matrix.columns(), matrix.matrix())
     }
@@ -136,33 +140,6 @@ impl DeviceMatrix {
                 self.values.cu_deviceptr(),
                 input.cu_deviceptr(),
                 output.cu_deviceptr(),
-            )
-        }
-    }
-
-    pub(crate) fn multiply_group(
-        &self,
-        blas: &Blas,
-        [input, columns]: [u64; 2],
-        [output, rows]: [u64; 2],
-    ) -> Result<(), Error> {
-        if columns != self.columns as u64
-            || rows != self.rows as u64
-            || input == output
-            || self.values.stream().context().cu_ctx() != blas.stream().context().cu_ctx()
-        {
-            return Err(Error::Invalid("incompatible grouped GEMV operands"));
-        }
-        // SAFETY: Group capture binds only whole, fixed-sized FP32 ports
-        // retained in the checked CUDA context. The group owns the handle and
-        // serializes submissions through completion.
-        unsafe {
-            blas.gemv(
-                self.rows,
-                self.columns,
-                self.values.cu_deviceptr(),
-                input,
-                output,
             )
         }
     }
