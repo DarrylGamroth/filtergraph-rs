@@ -1,6 +1,6 @@
 use cuda_device::atomic::{AtomicOrdering::Relaxed, DeviceAtomicF32, DeviceAtomicU32};
 use cuda_device::float::{add_rn_f32, div_rn_f32, fma_rn_f32, mul_rn_f32};
-use cuda_device::{kernel, launch_contract, thread};
+use cuda_device::{DisjointSlice, kernel, launch_contract, thread};
 
 const IMAGE: u32 = 0;
 const READOUT: u32 = 2;
@@ -19,10 +19,12 @@ pub fn normalize_pyramid_block_f32(
     columns: &[DeviceAtomicU32],
     count: &[DeviceAtomicU32],
     status: &[DeviceAtomicU32],
+    mut ordered_image: DisjointSlice<f32>,
     full_count: u32,
     mode: u32,
 ) {
-    let i = thread::index_1d().get();
+    let index = thread::index_1d();
+    let i = index.get();
     let [first, end, _, _, first_selected, end_selected] = blocks[execution[0] as usize];
     if i == 0
         && let Some(count) = count.first()
@@ -34,6 +36,11 @@ pub fn normalize_pyramid_block_f32(
     }
     let [source, full, selected, packed] = coordinates[first as usize + i];
     let value = input[source as usize];
+    if let Some(sample) = ordered_image.get_mut(index) {
+        // Whole images list every pupil coordinate in declaration order.
+        // Each lane writes one distinct element, even for masked or invalid pixels.
+        *sample = value;
+    }
     // The CPU row/readout paths report the first error in this block's
     // scientific order. The image path first checks the ordered full sum.
     if !value.is_finite() {
@@ -82,6 +89,7 @@ pub fn complete_pyramid_block_f32(
     reconstructor: &[f32],
     reconstructed: &[DeviceAtomicF32],
     status: &[DeviceAtomicU32],
+    ordered_image: &[f32],
     mean_scale: f32,
     mode: u32,
 ) {
@@ -98,6 +106,7 @@ pub fn complete_pyramid_block_f32(
         complete_mean(
             input,
             full,
+            ordered_image,
             mean_start..mean_end,
             &partial_sum[0],
             &mean[0],
@@ -133,6 +142,7 @@ pub fn complete_pyramid_block_f32(
 fn complete_mean(
     input: &[f32],
     full: &[u32],
+    ordered_image: &[f32],
     ready: core::ops::Range<u32>,
     partial_sum: &DeviceAtomicF32,
     mean: &DeviceAtomicF32,
@@ -149,28 +159,41 @@ fn complete_mean(
     } else {
         partial_sum.load(Relaxed)
     };
-    // Extend the declaration-order mean prefix. Readout plans make their
-    // first mean pass at terminal completion.
-    for full_index in ready {
-        let value = input[full[full_index as usize] as usize];
-        if !value.is_finite() {
-            let rank = if mode == READOUT {
-                base + 4 + full_index
+    // A complete image has a contiguous ordered buffer. An intermediate
+    // infinity or NaN cannot become finite through later FP32 additions.
+    // Only a nonfinite total needs the ordered checks to classify its error.
+    let ordered_sum = (mode == IMAGE)
+        .then(|| sum_image(&ordered_image[ready.start as usize..ready.end as usize]));
+    if let Some(value) = ordered_sum.filter(|total| total.is_finite()) {
+        sum = value;
+    } else {
+        // Extend the declaration-order mean prefix. Readout plans make their
+        // first mean pass at terminal completion.
+        for full_index in ready {
+            let value = if mode == IMAGE {
+                ordered_image[full_index as usize]
             } else {
-                2 * full_index
+                input[full[full_index as usize] as usize]
             };
-            status.fetch_min(rank, Relaxed);
-            return;
-        }
-        sum = add_rn_f32(sum, value);
-        if !sum.is_finite() {
-            let rank = if mode == READOUT {
-                base + 4 + full.len() as u32
-            } else {
-                base + 1
-            };
-            status.fetch_min(rank, Relaxed);
-            return;
+            if !value.is_finite() {
+                let rank = if mode == READOUT {
+                    base + 4 + full_index
+                } else {
+                    2 * full_index
+                };
+                status.fetch_min(rank, Relaxed);
+                return;
+            }
+            sum = add_rn_f32(sum, value);
+            if !sum.is_finite() {
+                let rank = if mode == READOUT {
+                    base + 4 + full.len() as u32
+                } else {
+                    base + 1
+                };
+                status.fetch_min(rank, Relaxed);
+                return;
+            }
         }
     }
     if last {
@@ -194,4 +217,24 @@ fn complete_mean(
     } else {
         partial_sum.store(sum, Relaxed);
     }
+}
+
+#[inline(always)]
+fn sum_image(values: &[f32]) -> f32 {
+    let (chunks, tail) = values.as_chunks::<8>();
+    let mut sum = 0.0;
+    for &[a, b, c, d, e, f, g, h] in chunks {
+        sum = add_rn_f32(sum, a);
+        sum = add_rn_f32(sum, b);
+        sum = add_rn_f32(sum, c);
+        sum = add_rn_f32(sum, d);
+        sum = add_rn_f32(sum, e);
+        sum = add_rn_f32(sum, f);
+        sum = add_rn_f32(sum, g);
+        sum = add_rn_f32(sum, h);
+    }
+    for &value in tail {
+        sum = add_rn_f32(sum, value);
+    }
+    sum
 }

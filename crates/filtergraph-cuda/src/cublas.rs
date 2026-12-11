@@ -14,6 +14,7 @@ const CUBLAS_STATUS_SUCCESS: c_int = 0;
 const MAJOR_VERSION: c_int = 0;
 const CUBLAS_POINTER_MODE_HOST: c_int = 0;
 const CUBLAS_PEDANTIC_MATH: c_int = 2;
+const CUBLAS_OP_N: c_int = 0;
 const CUBLAS_OP_T: c_int = 1;
 
 type Handle = *mut c_void;
@@ -128,18 +129,46 @@ impl Blas {
         input: u64,
         output: u64,
     ) -> Result<(), Error> {
+        // SAFETY: The caller established context, sizes, lifetime and ordering.
+        unsafe { self.gemv_layout(CUBLAS_OP_T, columns, rows, matrix, input, output) }
+    }
+
+    /// Enqueue column-major FP32 matrix-vector multiplication.
+    ///
+    /// # Safety
+    /// As for `gemv`, with the matrix already in column-major order.
+    pub(crate) unsafe fn gemv_column_major(
+        &self,
+        rows: c_int,
+        columns: c_int,
+        matrix: u64,
+        input: u64,
+        output: u64,
+    ) -> Result<(), Error> {
+        // SAFETY: The caller established context, sizes, lifetime and ordering.
+        unsafe { self.gemv_layout(CUBLAS_OP_N, rows, columns, matrix, input, output) }
+    }
+
+    unsafe fn gemv_layout(
+        &self,
+        operation: c_int,
+        rows: c_int,
+        columns: c_int,
+        matrix: u64,
+        input: u64,
+        output: u64,
+    ) -> Result<(), Error> {
         self.stream.context().bind_to_thread()?;
-        // cuBLAS sees a column-major transpose of the row-major matrix. In host
-        // pointer mode it reads alpha and beta during submission or capture.
+        // In host pointer mode cuBLAS reads alpha and beta during submission or capture.
         unsafe {
             check((self.gemv)(
                 self.handle,
-                CUBLAS_OP_T,
-                columns,
+                operation,
                 rows,
+                columns,
                 &1.0,
                 matrix as *const f32,
-                columns,
+                rows,
                 input as *const f32,
                 1,
                 &0.0,

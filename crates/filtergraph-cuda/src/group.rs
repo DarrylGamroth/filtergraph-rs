@@ -12,9 +12,11 @@ use crate::{
     cublas::Blas,
     driver::{
         DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_stream,
-        memcpy_dtoh_async, memcpy_htod_async, memset_d8_async, parameter_buffer, pinned,
+        load_kernels, memcpy_dtoh_async, memcpy_htod_async, memset_d8_async, parameter_buffer,
+        pinned,
     },
-    gpu::{DeviceMatrix, GraphResources, lock_lifecycle},
+    gpu::{GraphResources, lock_lifecycle},
+    graph::operations::THREADS,
     resident_vector::Arguments,
 };
 
@@ -82,14 +84,71 @@ const PHASES: [Phase; 4] = [
 // CUDA Oxide slice representation. The only rebindings are equal-length
 // Float32 input slices and one UInt32 status word per operation.
 type Slice = [u64; 2];
+// For either sum order, a product is at most 2^80. A matrix whose
+// byte extent fits UInt32 has fewer than 2^30 columns. This leaves ample
+// room for intermediate sums, including rounding.
+pub(crate) const GEMV_OPERAND_BOUND: f32 = (1_u64 << 40) as f32;
+
+struct GroupGemv {
+    blas: Blas,
+    validate: Function,
+}
+
+impl GroupGemv {
+    fn new(stream: &Arc<Stream>) -> Result<Self, Error> {
+        let _lifecycle = lock_lifecycle();
+        let validate = load_kernels(stream)?.load_function("validate_group_pupil_gemv_f32")?;
+        Ok(Self {
+            blas: Blas::new(stream)?,
+            validate,
+        })
+    }
+
+    fn enqueue(&self, gemv: &Gemv<'_>) -> Result<(), Error> {
+        let [input, columns] = gemv.input;
+        let [output, rows] = gemv.output;
+        let matrix = gemv.matrix;
+        let columns = i32::try_from(columns).map_err(|_| Error::Invalid("GEMV column count"))?;
+        let rows = i32::try_from(rows).map_err(|_| Error::Invalid("GEMV row count"))?;
+        if rows == 0
+            || columns == 0
+            || matrix.len() != rows as usize * columns as usize
+            || matrix.stream().context().cu_ctx() != self.blas.stream().context().cu_ctx()
+            || input == output
+        {
+            return Err(Error::Invalid("incompatible grouped GEMV operands"));
+        }
+        // SAFETY: All ports are disjoint, fixed-length device allocations
+        // in this context. Preparation supplies the matrix in the layout selected here.
+        // The group retains all allocations and serializes replay until idle.
+        unsafe {
+            if gemv.row_major {
+                self.blas
+                    .gemv(rows, columns, matrix.cu_deviceptr(), input, output)
+            } else {
+                self.blas
+                    .gemv_column_major(rows, columns, matrix.cu_deviceptr(), input, output)
+            }
+        }
+    }
+}
+
+pub(crate) struct Gemv<'a> {
+    before: usize,
+    matrix: &'a DeviceBuffer<f32>,
+    input: Slice,
+    output: Slice,
+    row_major: bool,
+}
+
 pub(crate) struct Step<'a> {
     stream: &'a Stream,
     input: Slice,
-    pub(crate) feedback: Option<Slice>,
     pub(crate) second_input: Option<Slice>,
-    pub(crate) matrix: Option<&'a DeviceMatrix>,
+    pub(crate) feedback: Option<Slice>,
     pub(crate) outputs: Vec<Slice>,
     pub(crate) status: Option<Slice>,
+    gemvs: Vec<Gemv<'a>>,
     pub(crate) kernels: Vec<(&'a Function, u32, Arguments)>,
 }
 
@@ -98,13 +157,30 @@ impl<'a> Step<'a> {
         Self {
             stream,
             input,
-            feedback: None,
             second_input: None,
-            matrix: None,
+            feedback: None,
             outputs: vec![output],
             status: None,
+            gemvs: Vec::new(),
             kernels: Vec::new(),
         }
+    }
+
+    pub(crate) fn gemv_before(
+        &mut self,
+        before: usize,
+        matrix: &'a DeviceBuffer<f32>,
+        input: Slice,
+        output: Slice,
+        row_major: bool,
+    ) {
+        self.gemvs.push(Gemv {
+            before,
+            matrix,
+            input,
+            output,
+            row_major,
+        });
     }
 
     fn bind(&mut self, from: Slice, to: Slice) -> Result<(), Error> {
@@ -120,6 +196,12 @@ impl<'a> Step<'a> {
                 }
             }
         }
+        for gemv in &mut self.gemvs {
+            if gemv.input == from {
+                gemv.input = to;
+                used = true;
+            }
+        }
         if !used {
             return Err(Error::Invalid("unbound CUDA group operand"));
         }
@@ -128,17 +210,45 @@ impl<'a> Step<'a> {
 }
 
 impl CudaGroupStage {
-    fn step(&self, phase: Phase, execution: &DeviceBuffer<u32>) -> Result<Step<'_>, Error> {
+    fn step<'a>(
+        &'a self,
+        phase: Phase,
+        execution: &DeviceBuffer<u32>,
+        gemv: Option<&'a GroupGemv>,
+    ) -> Result<Step<'a>, Error> {
         match self {
             Self::Calibration(d) => d.group_step(true),
             Self::Copy(d) => d.group_step(false),
             Self::Pupils(d) => d.group_step(phase, execution),
-            Self::Reconstructor(d) => d.group_step(phase),
+            Self::Reconstructor(d) => {
+                let mut step = d.group_step(phase)?;
+                if let Some(gemv) = gemv
+                    && let Some(matrix) = d.group_matrix()
+                {
+                    let blocks = (step.input[1].max(step.outputs[0][1]) as u32).div_ceil(THREADS);
+                    step.gemv_before(0, matrix, step.input, step.outputs[0], false);
+                    step.kernels.clear();
+                    step.kernels.push((
+                        &gemv.validate,
+                        blocks,
+                        Arguments {
+                            slices: vec![
+                                step.input,
+                                step.outputs[0],
+                                step.status.expect("validated GEMV status"),
+                            ],
+                            scalars: vec![GEMV_OPERAND_BOUND.to_bits()],
+                        },
+                    ));
+                }
+                Ok(step)
+            }
             Self::Controller(d) => d.group_step(phase),
             Self::Biquad(d) => d.group_step(phase),
-            Self::Dense(d) => d.group_step(phase),
+            Self::Dense(d) => d.group_step(phase, gemv.is_some()),
             Self::Vector(d) => d.group_step(phase),
             Self::Shape(d) => d.group_step(phase),
+            Self::Projection(d) if gemv.is_some() => d.group_step_with_gemv(phase),
             Self::Projection(d) => d.group_step(phase),
             Self::Offset(d) => d.replay.command_step(phase),
             Self::Command(d) => d.replay.command_step(phase),
@@ -315,7 +425,7 @@ impl Boundary {
         nodes: &[CudaGroupNode],
         phase: Phase,
         mut steps: Vec<Step<'_>>,
-        blas: Option<&Blas>,
+        gemv: Option<&GroupGemv>,
     ) -> Result<Graph, Error> {
         let sources = self.wire(nodes, &mut steps, phase)?;
         capture(stream, || {
@@ -348,12 +458,19 @@ impl Boundary {
                 if let CudaGroupStage::Calibration(d) = &node.stage {
                     d.enqueue_calibration(stream)?;
                 }
-                if let Some(matrix) = step.matrix {
-                    let blas = blas.ok_or(Error::Invalid("missing group cuBLAS handle"))?;
-                    matrix.multiply_group(blas, step.input, step.outputs[0])?;
-                }
-                for (kernel, blocks, arguments) in step.kernels {
+                let mut products = step.gemvs.iter().peekable();
+                for (index, (kernel, blocks, arguments)) in step.kernels.into_iter().enumerate() {
+                    if products
+                        .peek()
+                        .is_some_and(|product| product.before == index)
+                    {
+                        gemv.ok_or(Error::Invalid("missing group cuBLAS handle"))?
+                            .enqueue(products.next().expect("validated matrix product"))?;
+                    }
                     arguments.launch(kernel, blocks, stream)?;
+                }
+                if products.next().is_some() {
+                    return Err(Error::Invalid("group matrix product lacks validation"));
                 }
             }
             // SAFETY: Every source is a validated FP32 port with a corresponding
@@ -376,7 +493,7 @@ impl Boundary {
 
 struct Prepared {
     graphs: Vec<Graph>,
-    _blas: Option<GraphResources<Blas>>,
+    _gemv: Option<GraphResources<GroupGemv>>,
     nodes: Vec<CudaGroupNode>,
     _execution: Vec<DeviceBuffer<u32>>,
     boundary: Boundary,
@@ -412,21 +529,34 @@ impl CudaExecutionGroup {
     /// Prepare a connected sequence from fresh operations on a single device.
     /// Only the first stage may read an external data input. Projected feedback
     /// edges are delayed by one accepted frame.
-    pub fn new(device: usize, nodes: Vec<CudaGroupNode>) -> Result<Self, Error> {
+    pub fn new(device: usize, mut nodes: Vec<CudaGroupNode>) -> Result<Self, Error> {
         if nodes.len() < 2 {
             return Err(Error::Invalid("a group requires at least two operations"));
         }
         let stream = kernel_stream(device)?;
-        // Construct the resource guard before taking the lifetime lock so a
-        // capture failure releases the lock before reclaiming the handle.
-        let blas = if nodes.iter().any(
-            |node| matches!(&node.stage, CudaGroupStage::Dense(d) if d.group_matrix().is_some()),
-        ) {
-            let _lifecycle = lock_lifecycle();
-            Some(GraphResources::new(stream.clone(), Blas::new(&stream)?))
+        // All work is captured on one stream, so the matrix products share
+        // one cuBLAS workspace and execute in submission order.
+        let gemv = if nodes.iter().any(|node| match &node.stage {
+            CudaGroupStage::Reconstructor(d) => d.group_matrix().is_some(),
+            CudaGroupStage::Dense(d) => d.group_matrix().is_some(),
+            CudaGroupStage::Projection(d) => d.group_uses_gemv(),
+            _ => false,
+        }) {
+            match GroupGemv::new(&stream) {
+                Ok(gemv) => Some(GraphResources::new(stream.clone(), gemv)),
+                Err(Error::MissingLibrary(_) | Error::IncompatibleRuntime) => None,
+                Err(error) => return Err(error),
+            }
         } else {
             None
         };
+        if gemv.is_some() {
+            for node in &mut nodes {
+                if let CudaGroupStage::Projection(projection) = &mut node.stage {
+                    projection.prepare_group_extrapolation()?;
+                }
+            }
+        }
         let lifecycle = lock_lifecycle();
         let mut execution = Vec::new();
         let mut graphs = Vec::new();
@@ -442,7 +572,7 @@ impl CudaExecutionGroup {
             let control = parameter_buffer(&stream, &[0, previous, phase.slot as u32])?;
             let steps = nodes
                 .iter()
-                .map(|node| node.stage.step(phase, &control))
+                .map(|node| node.stage.step(phase, &control, gemv.as_deref()))
                 .collect::<Result<Vec<_>, _>>()?;
             if boundary.is_none() {
                 boundary = Some(Boundary::new(&stream, &nodes, &steps[0])?);
@@ -453,7 +583,7 @@ impl CudaExecutionGroup {
                 &nodes,
                 phase,
                 steps,
-                blas.as_deref(),
+                gemv.as_deref(),
             )?;
             graphs.push(graph);
             execution.push(control);
@@ -463,7 +593,7 @@ impl CudaExecutionGroup {
             stream,
             prepared: Some(Prepared {
                 graphs,
-                _blas: blas,
+                _gemv: gemv,
                 nodes,
                 _execution: execution,
                 boundary: boundary.unwrap(),

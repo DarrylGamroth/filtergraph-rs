@@ -94,6 +94,143 @@ fn image_replay_preserves_calibration_history_and_both_outputs() {
 
 #[test]
 #[ignore = "requires a CUDA device"]
+fn image_mean_preserves_order_across_prefetch_boundaries_and_rejected_frames() {
+    // Nine pixels per pupil exercise the scalar tail. The masked position
+    // still contributes to the full-pupil mean and can cause rejection.
+    let mut cpu = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        image_size: (36, 1),
+        pupil_size: (9, 1),
+        pupil_origins: vec![[0, 0], [9, 0], [18, 0], [27, 0]],
+        pupil_mask: Some(vec![true, true, true, true, true, true, true, true, false]),
+    })
+    .unwrap();
+    let mut gpu = CudaPyramidPupils::image(0, cpu.plan()).unwrap();
+    let (mut actual, mut actual_mean) = ([0.; 32], [0.]);
+    let (mut expected, mut expected_mean) = ([0.; 32], [0.]);
+    let image: [f32; 36] = core::array::from_fn(|i| match i % 4 {
+        0 => 16_777_216.,
+        1 => 1.,
+        2 => -16_777_216.,
+        _ => 3.,
+    });
+    for _ in 0..2 {
+        PyramidPupilImageF32::process(&mut cpu, &image, &mut expected, &mut expected_mean).unwrap();
+        gpu.process_host(&image, None).unwrap();
+        gpu.download_pupils(&mut actual, &mut actual_mean).unwrap();
+        assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+        assert_eq!(
+            actual_mean.map(f32::to_bits),
+            expected_mean.map(f32::to_bits)
+        );
+    }
+
+    let published = (
+        gpu.pixels_device_address().unwrap(),
+        gpu.mean_device_address().unwrap(),
+    );
+    let mut rejected = Vec::new();
+    for index in [0, 6, 7, 8, 15, 16, 31, 32, 35] {
+        let mut bad = [1.; 36];
+        bad[index] = f32::NAN;
+        rejected.push((
+            bad,
+            PyramidPixelError::NonFiniteInput {
+                pupil: index / 9,
+                pixel: index % 9,
+            },
+        ));
+    }
+    for index in [0, 7, 8, 31, 32] {
+        let mut bad = [0.; 36];
+        bad[index..index + 2].fill(f32::MAX);
+        bad[index + 2] = f32::NAN; // The earlier sum overflow must win.
+        rejected.push((bad, PyramidPixelError::NonFiniteMean));
+    }
+    rejected.push((
+        [f32::MIN_POSITIVE / 64.; 36],
+        PyramidPixelError::NonFiniteNormalizationGain,
+    ));
+    for (bad, expected_error) in rejected {
+        assert!(
+            PyramidPupilImageF32::process(&mut cpu, &bad, &mut expected, &mut expected_mean)
+                .is_err()
+        );
+        match gpu.process_host(&bad, None) {
+            Err(Error::PyramidPixels(error)) => assert_eq!(error, expected_error),
+            other => panic!("unexpected rejected-frame result: {other:?}"),
+        }
+        assert_eq!(
+            (
+                gpu.pixels_device_address().unwrap(),
+                gpu.mean_device_address().unwrap(),
+            ),
+            published
+        );
+    }
+    // Rejected candidates must not replace the prior frame's gain.
+    let image = [2.; 36];
+    PyramidPupilImageF32::process(&mut cpu, &image, &mut expected, &mut expected_mean).unwrap();
+    gpu.process_host(&image, None).unwrap();
+    gpu.download_pupils(&mut actual, &mut actual_mean).unwrap();
+    assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+    assert_eq!(
+        actual_mean.map(f32::to_bits),
+        expected_mean.map(f32::to_bits)
+    );
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn ordered_mean_preserves_overflow_at_the_next_exposure() {
+    let prepared = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        image_size: (1024, 1),
+        pupil_size: (256, 1),
+        pupil_origins: vec![[0, 0], [256, 0], [512, 0], [768, 0]],
+        pupil_mask: None,
+    })
+    .unwrap();
+    let mut gpu = CudaPyramidPupils::image(0, prepared.plan()).unwrap();
+    let mut image = [2.0_f32.powi(-17); 1024];
+    image[0] = 512.;
+    gpu.process_host(&image, None).unwrap();
+    let (mut pixels, mut mean) = ([f32::NAN; 1024], [f32::NAN]);
+    gpu.download_pupils(&mut pixels, &mut mean).unwrap();
+    // Each small value rounds away after adding it to 512 in declaration order.
+    assert_eq!(mean, [0.5]);
+    assert_eq!(pixels, [0.; 1024]);
+    let published = (
+        gpu.pixels_device_address().unwrap(),
+        gpu.mean_device_address().unwrap(),
+    );
+
+    image.fill(0.);
+    image[0] = 2.0_f32.powi(127);
+    assert!(matches!(
+        gpu.process_host(&image, None),
+        Err(Error::PyramidPixels(PyramidPixelError::NonFiniteOutput {
+            index: 0
+        }))
+    ));
+    assert_eq!(
+        (
+            gpu.pixels_device_address().unwrap(),
+            gpu.mean_device_address().unwrap(),
+        ),
+        published
+    );
+    gpu.download_pupils(&mut pixels, &mut mean).unwrap();
+    assert_eq!(mean, [0.5]);
+    assert_eq!(pixels, [0.; 1024]);
+
+    image.fill(1.);
+    gpu.process_host(&image, None).unwrap();
+    gpu.download_pupils(&mut pixels, &mut mean).unwrap();
+    assert_eq!(mean, [1.]);
+    assert_eq!(pixels, [2.; 1024]);
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
 fn replacement_image_inherits_gain_across_calibration_and_reset() {
     let mut cpu = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
         image_size: SHAPE,

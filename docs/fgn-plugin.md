@@ -172,6 +172,16 @@ payload. The controller reads the previous constraint feedback on the GPU.
 The plugin also materializes the host feedback bridge for ordinary host
 semantics and sequential recovery.
 
+Complete-image pupil processing gathers detector coordinates in parallel and
+sums them in declaration order so normalization retains the original rounding
+and failure behavior. Eligible FP32 pupil reconstruction and mirror projection
+matrices use cuBLAS in the group. The cuBLAS and ordered kernels can round
+differently. A magnitude guard ensures finite partial sums in either order.
+Inputs outside the guard replay
+through the ordered operation, which decides whether the frame succeeds.
+Controlled extrapolation preserves directly copied coordinates, including
+signed zero. Small and ineligible matrices use the existing CUDA kernels.
+
 Each of two alternating device slots has a cold-start and a steady-state
 executable. Reset selects cold start with zero feedback in the next slot
 and retains the previous publication. A numerical error discards the

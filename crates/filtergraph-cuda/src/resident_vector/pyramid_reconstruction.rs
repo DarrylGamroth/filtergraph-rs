@@ -250,6 +250,23 @@ impl CudaPyramidReconstructor {
 }
 
 impl CudaPyramidReconstructor {
+    pub(crate) fn group_matrix(&self) -> Option<&DeviceBuffer<f32>> {
+        let Plan::Pupil(plan) = &self.plan else {
+            return None;
+        };
+        let Matrix::F32(matrix) = &self.replay.prepared.buffers.matrix else {
+            return None;
+        };
+        // Small products use the existing single kernel. Keep matrices with
+        // out-of-range coefficients on the ordinary, ordered implementation.
+        (matrix.len() >= 32_768
+            && plan
+                .matrix()?
+                .iter()
+                .all(|value| value.abs() <= crate::group::GEMV_OPERAND_BOUND))
+        .then_some(matrix)
+    }
+
     pub(crate) fn group_step(
         &self,
         phase: crate::group::Phase,

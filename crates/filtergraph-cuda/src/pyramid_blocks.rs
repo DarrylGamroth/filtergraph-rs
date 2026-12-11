@@ -198,7 +198,7 @@ impl Coordinates {
                 };
                 full.push(source as u32);
                 selected_by_full.push(column);
-                if selected || matches!(acquisition, Acquisition::Rows { .. }) {
+                if selected || !matches!(acquisition, Acquisition::Readout { .. }) {
                     groups[source / block_elements].push([source as u32, full_index, column, 0]);
                 }
             }
@@ -364,6 +364,7 @@ struct Buffers {
     reconstructor: DeviceBuffer<f32>,
     gain: DeviceBuffer<f32>,
     partial_sum: DeviceBuffer<f32>,
+    ordered_image: DeviceBuffer<f32>,
     execution: DeviceBuffer<u32>,
     status: DeviceBuffer<u32>,
 }
@@ -392,6 +393,7 @@ impl Buffers {
             slice(&output.columns),
             slice(&output.count),
             slice(&self.status),
+            slice(&self.ordered_image),
         ];
         let complete_slices = vec![
             slice(self.frame.buffer()),
@@ -406,6 +408,7 @@ impl Buffers {
             slice(&self.reconstructor),
             slice(&output.reconstructed),
             slice(&self.status),
+            slice(&self.ordered_image),
         ];
         [
             Arguments {
@@ -460,6 +463,14 @@ impl Prepared {
             reconstructor: parameter_buffer(&stream, &packed)?,
             gain: DeviceBuffer::zeroed(&stream, 2)?,
             partial_sum: DeviceBuffer::zeroed(&stream, 1)?,
+            ordered_image: DeviceBuffer::zeroed(
+                &stream,
+                if matches!(acquisition, Acquisition::Image) {
+                    coordinates.full.len()
+                } else {
+                    0
+                },
+            )?,
             execution: DeviceBuffer::zeroed(&stream, 3)?,
             status: DeviceBuffer::zeroed(&stream, 1)?,
         };
