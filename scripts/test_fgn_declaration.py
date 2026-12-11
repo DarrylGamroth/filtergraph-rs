@@ -191,8 +191,7 @@ def main() -> None:
         if artifact != metadata_library:
             expected.add("filtergraph_software_version")
         if arguments.cuda and artifact == cuda_library:
-            expected.update(("spa_fgn_prepare_group_v1", "spa_fgn_prepare_group_v2",
-                             "spa_fgn_prepare_rejecting_group_v2"))
+            expected.add("spa_fgn_prepare_group")
         if exported != expected:
             raise RuntimeError(
                 f"unexpected exports from {artifact.name}: {sorted(exported)}"

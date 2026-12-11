@@ -993,7 +993,7 @@ fn parallel_pupil_group_suppresses_low_flux_publication_and_recovers() {
     assert_eq!(group.output(0, 1).unwrap(), [8.]);
     assert_eq!(group.output(1, 0).unwrap(), [2.5; N]);
 
-    // Member callbacks need the ordinary path to report the rejecting node.
+    // Explicit sequential retry must still reproduce the rejecting node.
     group.reset();
     assert!(group.process_f32(&[2.; N]).unwrap());
     assert!(group.process_f32(&[4.; N]).unwrap());

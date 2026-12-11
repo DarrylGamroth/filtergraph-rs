@@ -842,9 +842,8 @@ impl CudaExecutionGroup {
         self.process(false, cast_slice(input), false)
     }
 
-    /// Whole-graph publication may withdraw a low-flux frame in place. A
-    /// member callback must instead replay to attribute the error to the
-    /// correct declaration, including when its first member is calibration.
+    /// Withdraw a low-flux frame in place. Grouped callbacks must attribute
+    /// the rejection to the pupil even when private calibration runs first.
     #[doc(hidden)]
     pub fn process_publication(&mut self, input: AlgorithmInput<'_>) -> Result<bool, Error> {
         match input {
@@ -928,6 +927,13 @@ impl CudaExecutionGroup {
         self.phase = 2 + (1 - slot);
         self.withdrawn = false;
         Ok(true)
+    }
+
+    /// A private calibration prefix can defer reporting a withdrawn sample
+    /// to the immediately following pupil callback without replaying it.
+    #[doc(hidden)]
+    pub fn pupil_rejected(&self) -> bool {
+        self.withdrawn && !self.fallback && !self.faulted
     }
 
     /// Whether this group can no longer execute after a terminal device fault.

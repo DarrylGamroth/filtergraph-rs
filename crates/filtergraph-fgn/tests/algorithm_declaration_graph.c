@@ -1398,7 +1398,7 @@ int main(int argc, char *argv[])
 	if (argc == 3 && strcmp(argv[2], "--cuda") == 0) {
 		/* Use the same native fixtures and assertions for both plugins. */
 		test_pupil_flux_rejection(argv[1], false);
-#ifdef SPA_FGN_PREPARE_GROUP_V1_NAME
+#ifdef SPA_FGN_PREPARE_GROUP_NAME
 		test_pupil_flux_rejection(argv[1], true);
 #endif
 #ifdef SPA_FGN_MEASUREMENT_SOURCE_SUPPORTED
@@ -1416,7 +1416,7 @@ int main(int argc, char *argv[])
 		test_tip_tilt_command(argv[1]);
 		test_mirror_command_units(argv[1]);
 		test_pdm_system_flat(argv[1], false);
-#ifdef SPA_FGN_PREPARE_GROUP_V1_NAME
+#ifdef SPA_FGN_PREPARE_GROUP_NAME
 		test_pdm_system_flat(argv[1], true);
 #endif
 		test_pdm_engineering_offset(argv[1]);

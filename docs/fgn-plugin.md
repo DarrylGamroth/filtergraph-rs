@@ -134,7 +134,7 @@ Other instances may submit transfers separately.
 
 ### Connected CUDA replay
 
-On a PipeWireAO host with the experimental `spa_fgn_prepare_group_v1`
+On a PipeWireAO host with the experimental `spa_fgn_prepare_group`
 extension, add this option **inside** the existing `filter.graph` object.
 Keep the nodes, links, startup parameters and feedback connections unchanged.
 
@@ -163,23 +163,21 @@ and acquisition-triggered resets require ordinary execution. Sample rejection
 requires explicit host and plugin support for grouping, described below.
 A mixed CPU/CUDA chain can group a compatible CUDA segment.
 
-The first member callback stages the input, launches one CUDA Graph and
-synchronizes the stream once. Later callbacks publish cached host outputs
-with the usual FGN chunk and metadata checks. A host that offers the
-optional `spa_fgn_prepare_group_v2` hook can publish an eligible whole graph
-in one callback. Eligible outputs preserve metadata from the current input
-and carry fixed-width device results. The host validates the payload and
-metadata layouts before replay and commits the output sizes together.
-Incompatible layouts can use the member callbacks for that frame. A host
-with only the version 1 hook can group descriptors without sample rejection.
+The host passes writable execution storage to request whole-graph
+publication. This path stages one input and publishes all fixed-width
+device results in one callback. The host validates layouts before replay,
+preserves the current input metadata and commits output sizes together.
 
-For a graph containing a sample-rejecting descriptor the host can offer
-the complete group through `spa_fgn_prepare_rejecting_group_v2`. An execution
-pointer requests whole-graph publication. A null pointer offers grouped
-member callbacks, for example when a fixed correction role is visible.
-The host must never offer a partial group containing such a descriptor.
-Hosts lacking the optional hook run the pupil node through ordinary callbacks,
-even if its minimum intensity is unset. The flag is a descriptor capability.
+A null execution pointer requests grouped member callbacks, for example
+when a fixed correction role is visible. The first member stages the
+input, launches one CUDA Graph and synchronizes the stream once. Later
+callbacks publish cached outputs with the usual chunk and metadata checks.
+The host can also use these callbacks for a frame with incompatible layouts.
+
+A sample-rejecting descriptor can only join a complete graph in either mode.
+On rejection the host withdraws all outputs and skips feedback. This rule
+also applies to a pupil node with no minimum configured because the flag
+describes the descriptor's capabilities.
 
 GPU consumers read producer buffers directly. With a CUDA 12.3 or later
 driver, capture permits independent stages to execute concurrently. Each
@@ -218,7 +216,11 @@ executable. Reset selects cold start with zero feedback in the next slot
 and retains the previous publication. When the first failing node reports
 insufficient pupil flux and follows only optional detector calibration,
 whole-graph publication discards the candidate without advancing the
-device slot or host feedback. The next exposure reuses the captured graph.
+device slot or host feedback. Grouped member callbacks also retain capture
+when the pupil is first or follows private calibration. They report rejection
+at the pupil callback. If calibration itself is visible, member callbacks
+replay sequentially to publish the earlier result. After in-place withdrawal
+the next exposure reuses the captured graph.
 Other numerical errors discard the candidate and trigger a retry of the
 same frame through the ordinary CUDA callbacks.
 Whole-group publication returns a retry result before writing any payload.
