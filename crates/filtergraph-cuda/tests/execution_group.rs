@@ -356,6 +356,9 @@ fn grouped_pupil_gemv_admits_finite_frames_and_retries_outside_its_bound() {
         })
         .unwrap()
         .into_parts();
+    let filter_plan = BiquadCascadePlan::new(vec![1., 0.25, 0., -0.25, 0.], N, 1, 1).unwrap();
+    let mut filter_reference = CudaBiquadCascade::new(0, &filter_plan).unwrap();
+    let mut expected_filtered = [0.; N];
     let mut group = CudaExecutionGroup::new(
         0,
         vec![
@@ -371,6 +374,13 @@ fn grouped_pupil_gemv_admits_finite_frames_and_retries_outside_its_bound() {
                 inputs: vec![Link { node: 0, port: 0 }],
                 outputs: vec![true],
             },
+            CudaGroupNode {
+                stage: CudaGroupStage::Biquad(Box::new(
+                    CudaBiquadCascade::new(0, &filter_plan).unwrap(),
+                )),
+                inputs: vec![Link { node: 1, port: 0 }],
+                outputs: vec![true],
+            },
         ],
     )
     .unwrap();
@@ -381,10 +391,17 @@ fn grouped_pupil_gemv_admits_finite_frames_and_retries_outside_its_bound() {
         let output: Vec<_> = (0..N)
             .map(|i| 0.5 * input[i] - 0.25 * input[(i + 1) % N])
             .collect();
+        filter_reference.upload_input(&output).unwrap();
+        filter_reference.process().unwrap();
+        filter_reference
+            .download_output(&mut expected_filtered)
+            .unwrap();
         assert!(group.process_f32(&input).unwrap());
         assert_eq!(group.output(1, 0).unwrap(), output);
+        assert_eq!(group.output(2, 0).unwrap(), expected_filtered);
     }
-    let large = [2.0_f32.powi(90); N];
+    let mut large = [0.; N];
+    large[0] = 2.0_f32.powi(90);
     assert!(!group.process_f32(&large).unwrap());
     let fallback = group
         .standalone(1)
@@ -395,5 +412,26 @@ fn grouped_pupil_gemv_admits_finite_frames_and_retries_outside_its_bound() {
     assert!(fallback.process().unwrap().is_complete());
     let mut output = [0.0; N];
     fallback.download_output(&mut output).unwrap();
-    assert_eq!(output, [large[0] / 4.; N]);
+    let mut expected = [0.; N];
+    expected[0] = large[0] * 0.5;
+    expected[N - 1] = -large[0] * 0.25;
+    assert_eq!(output, expected);
+
+    // Downstream state from the rejected speculation must not advance.
+    // Most coordinates have zero input here, so their retained section
+    // history determines the ordinary result without rounding ambiguity.
+    filter_reference.upload_input(&expected).unwrap();
+    filter_reference.process().unwrap();
+    filter_reference
+        .download_output(&mut expected_filtered)
+        .unwrap();
+    let filter = group
+        .standalone(2)
+        .unwrap()
+        .downcast_mut::<CudaBiquadCascade>()
+        .unwrap();
+    filter.upload_input(&output).unwrap();
+    filter.process().unwrap();
+    filter.download_output(&mut output).unwrap();
+    assert_eq!(output, expected_filtered);
 }
