@@ -172,9 +172,9 @@ fn observers_see_the_old_plan_during_workspace_transition() {
     let revision = runtime.revision();
     assert_eq!(revision & 1, 0);
 
-    let (entered, transitioning) = std::sync::mpsc::channel();
-    let (resume, released) = std::sync::mpsc::channel();
     thread::scope(|scope| {
+        let (entered, transitioning) = std::sync::mpsc::channel();
+        let (resume, released) = std::sync::mpsc::channel();
         let runtime = &runtime;
         let transition = scope.spawn(move || {
             runtime.try_adopt_with(|candidate| {
