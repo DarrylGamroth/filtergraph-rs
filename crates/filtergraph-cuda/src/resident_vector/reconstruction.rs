@@ -323,3 +323,21 @@ impl CudaDenseVectorReconstructor {
     /// Retain the adopted matrix and last publication. Reconstruction is stateless.
     pub fn reset(&mut self) {}
 }
+
+impl CudaDenseVectorReconstructor {
+    pub(crate) fn group_matrix(&self) -> Option<&DeviceMatrix> {
+        match &self.replay.adopted().prepared.buffers.matrix {
+            Matrix::F32 { values, .. } => Some(values),
+            _ => None,
+        }
+    }
+    pub(crate) fn group_step(
+        &self,
+        phase: crate::group::Phase,
+    ) -> Result<crate::group::Step<'_>, Error> {
+        let replay = self.replay.adopted();
+        let mut step = replay.group_step(phase, &replay.prepared.buffers.input)?;
+        step.matrix = self.group_matrix();
+        Ok(step)
+    }
+}

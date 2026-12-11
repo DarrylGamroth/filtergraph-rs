@@ -171,3 +171,12 @@ impl CudaVectorGraph {
     /// Retain the adopted parameters and publication. Replay overwrites each candidate.
     pub fn reset(&mut self) {}
 }
+
+impl CudaVectorGraph {
+    pub(crate) fn group_step(
+        &self,
+        phase: crate::group::Phase,
+    ) -> Result<crate::group::Step<'_>, Error> {
+        self.replay.vector_step(phase, self.right)
+    }
+}

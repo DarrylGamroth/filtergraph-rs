@@ -896,6 +896,19 @@ impl ResidentVector<VectorBuffers> {
         Ok(step)
     }
 
+    pub(crate) fn vector_step(
+        &self,
+        phase: crate::group::Phase,
+        right: bool,
+    ) -> Result<crate::group::Step<'_>, Error> {
+        let buffers = &self.prepared.buffers;
+        let mut step = self.group_step(phase, &buffers.operands[0])?;
+        if right {
+            step.second_input = Some(slice(&buffers.operands[1]));
+        }
+        Ok(step)
+    }
+
     pub(crate) fn accept_command(&mut self, slot: usize) {
         self.accept_group_slot(slot);
     }

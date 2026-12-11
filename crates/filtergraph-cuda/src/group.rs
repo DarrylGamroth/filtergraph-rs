@@ -6,13 +6,15 @@ use std::{any::Any, sync::Arc};
 use cuda_core::bytemuck::cast_slice;
 
 use crate::{
-    CudaClosedLoopIntegrator, CudaCommandConditioning, CudaHostGraph, CudaMirrorProjection,
-    CudaPdmOffsetGraph, CudaPyramidPupils, CudaPyramidReconstructor, Error,
+    CudaBiquadCascade, CudaClosedLoopIntegrator, CudaCommandConditioning,
+    CudaDenseVectorReconstructor, CudaHostGraph, CudaMirrorProjection, CudaPdmOffsetGraph,
+    CudaPyramidPupils, CudaPyramidReconstructor, CudaVdmShapeOffset, CudaVectorGraph, Error,
+    cublas::Blas,
     driver::{
         DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_stream,
         memcpy_dtoh_async, memcpy_htod_async, memset_d8_async, parameter_buffer, pinned,
     },
-    gpu::lock_lifecycle,
+    gpu::{DeviceMatrix, GraphResources, lock_lifecycle},
     resident_vector::Arguments,
 };
 
@@ -35,6 +37,10 @@ pub enum CudaGroupStage {
     Pupils(Box<CudaPyramidPupils>),
     Reconstructor(Box<CudaPyramidReconstructor>),
     Controller(Box<CudaClosedLoopIntegrator>),
+    Biquad(Box<CudaBiquadCascade>),
+    Dense(Box<CudaDenseVectorReconstructor>),
+    Vector(Box<CudaVectorGraph>),
+    Shape(Box<CudaVdmShapeOffset>),
     Projection(Box<CudaMirrorProjection>),
     Offset(Box<CudaPdmOffsetGraph>),
     Command(Box<CudaCommandConditioning>),
@@ -76,6 +82,8 @@ pub(crate) struct Step<'a> {
     stream: &'a Stream,
     input: Slice,
     pub(crate) feedback: Option<Slice>,
+    pub(crate) second_input: Option<Slice>,
+    pub(crate) matrix: Option<&'a DeviceMatrix>,
     pub(crate) outputs: Vec<Slice>,
     pub(crate) status: Option<Slice>,
     pub(crate) kernels: Vec<(&'a Function, u32, Arguments)>,
@@ -87,6 +95,8 @@ impl<'a> Step<'a> {
             stream,
             input,
             feedback: None,
+            second_input: None,
+            matrix: None,
             outputs: vec![output],
             status: None,
             kernels: Vec::new(),
@@ -121,6 +131,10 @@ impl CudaGroupStage {
             Self::Pupils(d) => d.group_step(phase, execution),
             Self::Reconstructor(d) => d.group_step(phase),
             Self::Controller(d) => d.group_step(phase),
+            Self::Biquad(d) => d.group_step(phase),
+            Self::Dense(d) => d.group_step(phase),
+            Self::Vector(d) => d.group_step(phase),
+            Self::Shape(d) => d.group_step(phase),
             Self::Projection(d) => d.group_step(phase),
             Self::Offset(d) => d.replay.command_step(phase),
             Self::Command(d) => d.replay.command_step(phase),
@@ -134,6 +148,10 @@ impl CudaGroupStage {
             Self::Pupils(d) => d.as_mut(),
             Self::Reconstructor(d) => d.as_mut(),
             Self::Controller(d) => d.as_mut(),
+            Self::Biquad(d) => d.as_mut(),
+            Self::Dense(d) => d.as_mut(),
+            Self::Vector(d) => d.as_mut(),
+            Self::Shape(d) => d.as_mut(),
             Self::Projection(d) => d.as_mut(),
             Self::Offset(d) => d.as_mut(),
             Self::Command(d) => d.as_mut(),
@@ -184,7 +202,9 @@ impl Boundary {
             let step = &mut current[0];
             let is_copy = matches!(node.stage, CudaGroupStage::Copy(_));
             if step.stream.context().cu_ctx() != self.status.stream().context().cu_ctx()
-                || node.inputs.len() != 1 + usize::from(step.feedback.is_some())
+                || node.inputs.len()
+                    != 1 + usize::from(step.feedback.is_some())
+                        + usize::from(step.second_input.is_some())
                 || node.outputs.is_empty()
             {
                 return Err(Error::Invalid("incompatible CUDA group operation"));
@@ -206,6 +226,7 @@ impl Boundary {
                         step.outputs[0] = source;
                     } else {
                         step.bind(step.input, source)?;
+                        step.input = source;
                     }
                 }
                 _ => return Err(Error::Invalid("expected a single group input")),
@@ -218,22 +239,35 @@ impl Boundary {
                 else {
                     return Err(Error::Invalid("expected delayed controller feedback"));
                 };
-                let Some(CudaGroupStage::Projection(d)) = nodes.get(producer).map(|n| &n.stage)
-                else {
-                    return Err(Error::Invalid("expected projected feedback"));
+                let producer = nodes
+                    .get(producer)
+                    .ok_or(Error::Invalid("invalid feedback producer"))?;
+                let previous_phase = Phase {
+                    slot: 1 - phase.slot,
+                    initial: false,
                 };
-                let previous = d
-                    .group_step(Phase {
-                        slot: 1 - phase.slot,
-                        initial: false,
-                    })?
-                    .outputs[0];
+                let previous = match &producer.stage {
+                    CudaGroupStage::Projection(d) => d.group_step(previous_phase)?,
+                    CudaGroupStage::Vector(d) => d.group_step(previous_phase)?,
+                    _ => return Err(Error::Invalid("expected double-buffered feedback")),
+                }
+                .outputs[0];
                 if previous[1] != feedback[1] {
                     return Err(Error::Invalid("controller feedback extent mismatch"));
                 }
                 if !phase.initial {
                     step.bind(feedback, previous)?;
                 }
+            }
+            if let Some(second_input) = step.second_input {
+                let CudaGroupInput::Link { node, port } = node.inputs[1] else {
+                    return Err(Error::Invalid("expected a second group link"));
+                };
+                let &source = prior
+                    .get(node)
+                    .and_then(|s| s.outputs.get(port))
+                    .ok_or(Error::Invalid("invalid second group link"))?;
+                step.bind(second_input, source)?;
             }
             if let Some(status) = step.status {
                 let word = self.status.cu_deviceptr() + (index * size_of::<u32>()) as u64;
@@ -276,6 +310,7 @@ impl Boundary {
         nodes: &[CudaGroupNode],
         phase: Phase,
         mut steps: Vec<Step<'_>>,
+        blas: Option<&Blas>,
     ) -> Result<Graph, Error> {
         let sources = self.wire(nodes, &mut steps, phase)?;
         capture(stream, || {
@@ -308,6 +343,10 @@ impl Boundary {
                 if let CudaGroupStage::Calibration(d) = &node.stage {
                     d.enqueue_calibration(stream)?;
                 }
+                if let Some(matrix) = step.matrix {
+                    let blas = blas.ok_or(Error::Invalid("missing group cuBLAS handle"))?;
+                    matrix.multiply_group(blas, step.input, step.outputs[0])?;
+                }
                 for (kernel, blocks, arguments) in step.kernels {
                     arguments.launch(kernel, blocks, stream)?;
                 }
@@ -332,6 +371,7 @@ impl Boundary {
 
 struct Prepared {
     graphs: Vec<Graph>,
+    _blas: Option<GraphResources<Blas>>,
     nodes: Vec<CudaGroupNode>,
     _execution: Vec<DeviceBuffer<u32>>,
     boundary: Boundary,
@@ -372,6 +412,16 @@ impl CudaExecutionGroup {
             return Err(Error::Invalid("a group requires at least two operations"));
         }
         let stream = kernel_stream(device)?;
+        // Construct the resource guard before taking the lifetime lock so a
+        // capture failure releases the lock before reclaiming the handle.
+        let blas = if nodes.iter().any(
+            |node| matches!(&node.stage, CudaGroupStage::Dense(d) if d.group_matrix().is_some()),
+        ) {
+            let _lifecycle = lock_lifecycle();
+            Some(GraphResources::new(stream.clone(), Blas::new(&stream)?))
+        } else {
+            None
+        };
         let lifecycle = lock_lifecycle();
         let mut execution = Vec::new();
         let mut graphs = Vec::new();
@@ -393,10 +443,13 @@ impl CudaExecutionGroup {
                 boundary = Some(Boundary::new(&stream, &nodes, &steps[0])?);
                 stream.synchronize()?;
             }
-            let graph = boundary
-                .as_mut()
-                .unwrap()
-                .capture(&stream, &nodes, phase, steps)?;
+            let graph = boundary.as_mut().unwrap().capture(
+                &stream,
+                &nodes,
+                phase,
+                steps,
+                blas.as_deref(),
+            )?;
             graphs.push(graph);
             execution.push(control);
         }
@@ -405,6 +458,7 @@ impl CudaExecutionGroup {
             stream,
             prepared: Some(Prepared {
                 graphs,
+                _blas: blas,
                 nodes,
                 _execution: execution,
                 boundary: boundary.unwrap(),
@@ -462,6 +516,7 @@ impl CudaExecutionGroup {
             match &mut node.stage {
                 CudaGroupStage::Pupils(d) => d.accept_group_slot(slot),
                 CudaGroupStage::Controller(d) => d.accept_group_slot(slot),
+                CudaGroupStage::Biquad(d) => d.accept_group_slot(slot),
                 CudaGroupStage::Command(d) => d.replay.accept_command(slot),
                 _ => {}
             }
@@ -501,6 +556,7 @@ impl CudaExecutionGroup {
             match &mut node.stage {
                 CudaGroupStage::Pupils(d) => d.reset(),
                 CudaGroupStage::Controller(d) => d.reset(),
+                CudaGroupStage::Biquad(d) => d.reset(),
                 CudaGroupStage::Command(d) => d.reset(),
                 _ => {}
             }

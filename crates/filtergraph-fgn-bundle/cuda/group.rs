@@ -17,7 +17,18 @@ type Shared = Arc<AtomicCell<Option<Box<Device<CudaExecutionGroup>>>>>;
 pub(super) struct Member {
     shared: Shared,
     index: usize,
-    outputs: Vec<bool>,
+    outputs: Vec<Output>,
+}
+
+pub(super) enum Constant {
+    F32(Box<[f32]>),
+    U8(Box<[u8]>),
+}
+
+enum Output {
+    Internal,
+    Device,
+    Constant(Constant),
 }
 
 // Taking the graph transfers exclusive ownership to one callback. The host
@@ -28,7 +39,9 @@ struct Borrowed<'a> {
     graph: Option<Box<Device<CudaExecutionGroup>>>,
 }
 impl<'a> Borrowed<'a> {
-    fn take(shared: &'a AtomicCell<Option<Box<Device<CudaExecutionGroup>>>>) -> Result<Self, Failure> {
+    fn take(
+        shared: &'a AtomicCell<Option<Box<Device<CudaExecutionGroup>>>>,
+    ) -> Result<Self, Failure> {
         let graph = shared.take().ok_or(Failure::Invalid)?;
         Ok(Self {
             shared,
@@ -82,7 +95,12 @@ impl Member {
                     // host's last committed delay, including after a reset.
                     let feedback = AlgorithmInput::F32(inputs.take()?);
                     inputs.finish()?;
-                    return execute::<D>(group, self.index, AlgorithmInputs::new(&[input, feedback]), outputs);
+                    return execute::<D>(
+                        group,
+                        self.index,
+                        AlgorithmInputs::new(&[input, feedback]),
+                        outputs,
+                    );
                 }
                 inputs.finish()?;
                 return execute::<D>(group, self.index, AlgorithmInputs::new(&[input]), outputs);
@@ -91,23 +109,28 @@ impl Member {
         if group.standalone(self.index).is_some() {
             return execute::<D>(group, self.index, inputs, outputs);
         }
-        for (index, port) in D::PORTS
+        for (index, (port, source)) in D::PORTS
             .iter()
             .filter(|port| port.direction() == PortDirection::Output)
+            .zip(&self.outputs)
             .enumerate()
         {
-            match port.element_type() {
-                ElementType::F32 => {
+            match (port.element_type(), source) {
+                (ElementType::F32, Output::Device) => {
                     let output = outputs.take::<f32>()?;
-                    if self.outputs[index] {
-                        let cached = group.output(self.index, index).ok_or(Failure::Invalid)?;
-                        if cached.len() != output.len() {
-                            return Err(Failure::Invalid);
-                        }
-                        output.copy_from_slice(cached);
-                    }
+                    let cached = group.output(self.index, index).ok_or(Failure::Invalid)?;
+                    copy(cached, output)?;
                 }
-                ElementType::U8 if !self.outputs[index] => {
+                (ElementType::F32, Output::Constant(Constant::F32(values))) => {
+                    copy(values, outputs.take()?)?;
+                }
+                (ElementType::U8, Output::Constant(Constant::U8(values))) => {
+                    copy(values, outputs.take()?)?;
+                }
+                (ElementType::F32, Output::Internal) => {
+                    let _ = outputs.take::<f32>()?;
+                }
+                (ElementType::U8, Output::Internal) => {
                     let _ = outputs.take::<u8>()?;
                 }
                 _ => return Err(Failure::Invalid),
@@ -132,8 +155,34 @@ impl Member {
     }
 }
 
+fn execute<D: Execution>(
+    group: &mut CudaExecutionGroup,
+    index: usize,
+    inputs: AlgorithmInputs<'_, '_>,
+    outputs: AlgorithmOutputs<'_, '_>,
+) -> Result<AlgorithmProcessResult, Failure> {
+    let device = group
+        .standalone(index)
+        .and_then(|device| device.downcast_mut::<D::Device>())
+        .ok_or(Failure::Invalid)?;
+    let result = context::preserve(|| D::execute(device, inputs, outputs));
+    if matches!(result, Err(Failure::Device)) {
+        group.fault();
+    }
+    result
+}
+
+fn copy<T: Copy>(source: &[T], output: &mut [T]) -> Result<(), Failure> {
+    if source.len() != output.len() {
+        return Err(Failure::Invalid);
+    }
+    output.copy_from_slice(source);
+    Ok(())
+}
+
 struct Captured {
     stage: CudaGroupStage,
+    constant: Option<Constant>,
     workspace: *mut c_void,
     install: unsafe fn(*mut c_void, Member),
 }
@@ -189,10 +238,11 @@ where
                 return Err(());
             }
             let stage = wrap(Box::new(
-                context::preserve(|| D::capture(&plan.scientific, plan.initial.clone()).map_err(Failure::from)).map_err(|_| ())?,
+                D::capture(&plan.scientific, plan.initial.clone()).map_err(|_| ())?,
             ));
             Ok(Captured {
                 stage,
+                constant: D::group_constant(&plan.scientific),
                 workspace: (workspace as *mut Workspace<D>).cast(),
                 install: install::<D>,
             })
@@ -227,6 +277,11 @@ unsafe fn capture_named(node: &abi::GroupNode) -> Result<Captured, ()> {
         PyramidPupilReconstructorF32 => Reconstructor,
         ClosedLoopCorrectionF32 => Controller,
         ClosedLoopIntegratorF32 => Controller,
+        BiquadCascadeF32 => Biquad,
+        DenseVectorReconstructorF32 => Dense,
+        VectorOffsetF32 => Vector,
+        VectorLinearCombinationF32 => Vector,
+        VdmShapeOffsetF32 => Shape,
         ControllerToVdmF32 => Projection,
         VdmToPdmF32 => Projection,
         PdmFeedbackToVdmF32 => Projection,
@@ -238,11 +293,16 @@ unsafe fn capture_named(node: &abi::GroupNode) -> Result<Captured, ()> {
     )
 }
 
-unsafe fn prepare(nodes: &[abi::GroupNode]) -> Result<(), ()> {
-    const { assert!(AtomicCell::<Option<Box<CudaExecutionGroup>>>::is_lock_free()) };
-    let mut captured = Vec::with_capacity(nodes.len());
+struct PreparedMember {
+    workspace: *mut c_void,
+    install: unsafe fn(*mut c_void, Member),
+    outputs: Vec<Output>,
+}
+
+unsafe fn prepare(nodes: &[abi::GroupNode]) -> Result<(Shared, Vec<PreparedMember>), ()> {
+    const { assert!(AtomicCell::<Option<Box<Device<CudaExecutionGroup>>>>::is_lock_free()) };
+    let mut members = Vec::with_capacity(nodes.len());
     let mut description = Vec::with_capacity(nodes.len());
-    let mut visibility = Vec::with_capacity(nodes.len());
     for (index, node) in nodes.iter().enumerate() {
         if node.inputs.is_null()
             || node.outputs.is_null()
@@ -298,40 +358,45 @@ unsafe fn prepare(nodes: &[abi::GroupNode]) -> Result<(), ()> {
         {
             return Err(());
         }
-        let outputs: Vec<_> = outputs.iter().map(|flags| *flags != 0).collect();
         // SAFETY: every node follows the hook's live, typed instance contract.
-        let capture = unsafe { capture_named(node) }?;
-        captured.push((capture.workspace, capture.install));
-        visibility.push(outputs.clone());
+        let mut capture = unsafe { capture_named(node) }?;
+        let outputs: Vec<_> = outputs
+            .iter()
+            .enumerate()
+            .map(|(port, flags)| {
+                if *flags == 0 {
+                    Output::Internal
+                } else if port == 1
+                    && let Some(values) = capture.constant.take()
+                {
+                    Output::Constant(values)
+                } else {
+                    Output::Device
+                }
+            })
+            .collect();
+        let device_outputs = outputs
+            .iter()
+            .map(|output| matches!(output, Output::Device))
+            .collect();
+        members.push(PreparedMember {
+            workspace: capture.workspace,
+            install: capture.install,
+            outputs,
+        });
         description.push(CudaGroupNode {
             stage: capture.stage,
             inputs: links,
-            outputs,
+            outputs: device_outputs,
         });
     }
-    let group = Device::capture(|| CudaExecutionGroup::new(super::DEVICE, description))
-        .map_err(|_| ())?;
+    let group =
+        Device::capture(|| CudaExecutionGroup::new(super::DEVICE, description)).map_err(|_| ())?;
     let shared = Arc::new(AtomicCell::new(Some(group)));
-    // All admission and allocation succeeds before changing any live workspace.
-    for (index, ((workspace, install), outputs)) in captured.into_iter().zip(visibility).enumerate()
-    {
-        // SAFETY: the captured workspace pointers stay exclusive until this
-        // cold hook returns, and each was checked distinct before capture.
-        unsafe {
-            install(
-                workspace,
-                Member {
-                    shared: shared.clone(),
-                    index,
-                    outputs,
-                },
-            );
-        }
-    }
-    Ok(())
+    Ok((shared, members))
 }
 
-/// Optional FGN local group extension, called only by a quiescent control host.
+/// Optional FGN local group extension, called by a quiescent control host.
 ///
 /// # Safety
 /// All arrays and descriptors must remain live throughout the call.
@@ -348,12 +413,30 @@ pub unsafe extern "C" fn spa_fgn_prepare_group_v1(nodes: *const abi::GroupNode, 
     let result = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: the caller provides the readable array and quiescent instances.
         let nodes = unsafe { std::slice::from_raw_parts(nodes, n as usize) };
-        // SAFETY: all instances obey the same documented host contract.
-        context::preserve(|| unsafe { prepare(nodes) }.map_err(|_| Failure::Invalid))
+        let (shared, members) = context::preserve(|| {
+            // SAFETY: all instances obey the same documented host contract.
+            unsafe { prepare(nodes) }.map_err(|_| Failure::Invalid)
+        })?;
+        // Resources and the original context are ready before installing any members.
+        for (index, member) in members.into_iter().enumerate() {
+            // SAFETY: each typed workspace remains exclusive and live until this
+            // cold hook returns. The descriptors and captures checked its type.
+            unsafe {
+                (member.install)(
+                    member.workspace,
+                    Member {
+                        shared: shared.clone(),
+                        index,
+                        outputs: member.outputs,
+                    },
+                );
+            }
+        }
+        Ok::<(), Failure>(())
     }));
     match result {
         Ok(Ok(())) => 0,
-        Ok(Err(())) => -abi::ENOTSUP,
+        Ok(Err(_)) => -abi::ENOTSUP,
         Err(_) => -abi::EFAULT,
     }
 }

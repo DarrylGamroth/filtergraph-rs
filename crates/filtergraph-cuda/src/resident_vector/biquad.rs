@@ -165,3 +165,18 @@ impl CudaBiquadCascade {
         self.replay.download_output(output, error.into())
     }
 }
+
+impl CudaBiquadCascade {
+    pub(crate) fn group_step(
+        &self,
+        phase: crate::group::Phase,
+    ) -> Result<crate::group::Step<'_>, Error> {
+        self.replay
+            .group_step(phase, &self.replay.prepared.buffers.input)
+    }
+
+    pub(crate) fn accept_group_slot(&mut self, slot: usize) {
+        self.replay.accept_group_slot(slot);
+        self.plan.publish();
+    }
+}

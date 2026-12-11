@@ -155,7 +155,8 @@ impl Execution for PyramidPupilImageF32 {
 
 // These plans all process one FP32 input and publish one or two typed host arrays.
 macro_rules! unary {
-    ($declaration:ty, $gpu:ty, $prepare:ident, $upload:ident, $download:ident $(, $second:ident)?) => {
+    ($declaration:ty, $gpu:ty, $prepare:ident, $upload:ident, $download:ident
+        $(, $second:ident => $kind:ident($calibration:ident))?) => {
         impl Execution for $declaration {
             type Device = $gpu;
 
@@ -186,6 +187,12 @@ macro_rules! unary {
             fn clear(device: &mut Self::Device) {
                 device.reset();
             }
+
+            $(
+                fn group_constant(plan: &Self::Plan) -> Option<group::Constant> {
+                    Some(group::Constant::$kind(plan.$calibration().into()))
+                }
+            )?
         }
     }
 }
@@ -244,7 +251,7 @@ unary!(
     vdm_to_pdm,
     upload_input,
     download_output,
-    download_correction_role
+    download_correction_role => U8(correction_roles)
 );
 unary!(
     VdmShapeOffsetF32,
@@ -252,7 +259,7 @@ unary!(
     new,
     upload_requested,
     download_output,
-    download_current_offset
+    download_current_offset => F32(shape_offset)
 );
 unary!(
     PdmSystemFlatF32,
@@ -267,7 +274,7 @@ unary!(
     engineering_offset,
     upload_requested,
     download_output,
-    download_current_offset
+    download_current_offset => F32(engineering_offset)
 );
 unary!(
     VectorOffsetF32,
@@ -275,7 +282,7 @@ unary!(
     offset,
     upload_left,
     download_output,
-    download_current_offset
+    download_current_offset => F32(offset)
 );
 
 impl Execution for VectorLinearCombinationF32 {

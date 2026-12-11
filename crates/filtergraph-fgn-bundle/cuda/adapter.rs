@@ -36,6 +36,11 @@ pub(super) trait Execution:
         Ok(())
     }
 
+    /// A second output that reports a fixed parameter or calibration fact.
+    fn group_constant(_plan: &Self::Plan) -> Option<super::group::Constant> {
+        None
+    }
+
     // Reset host-side replay state. Device work belongs in execute.
     fn clear(_device: &mut Self::Device) {}
 }
@@ -209,9 +214,8 @@ impl<D: Execution> Cuda<D> {
             state.failed = true;
             return Err(Invalid);
         };
-        let result = context::preserve(|| {
-            D::inherit(next.get_mut(), current.get()).map_err(Failure::from)
-        });
+        let result =
+            context::preserve(|| D::inherit(next.get_mut(), current.get()).map_err(Failure::from));
         if result.is_ok() {
             std::mem::swap(&mut next, current);
         } else {
