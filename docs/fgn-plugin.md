@@ -176,7 +176,8 @@ GPU consumers read producer buffers directly. With a CUDA 12.3 or later
 driver, capture permits independent stages to execute concurrently. Each
 stage waits for all same-frame producers, and each concurrent matrix stage
 has a private cuBLAS workspace. Readback waits for all stage branches.
-A linear chain or an older driver uses serial capture. An FP32 copy used for
+Older drivers use serial capture. Linear chains share one cuBLAS workspace
+even when pupil processing overlaps reconstruction. An FP32 copy used for
 observation can share the source download. Its host port retains separate
 storage. A group with at least four distinct host-visible values packs the
 status and outputs for one download. Smaller groups copy the status and
@@ -192,7 +193,10 @@ another consumer of the calibration output keeps full-image calibration.
 
 Complete-image pupil processing gathers detector coordinates in parallel and
 sums them in declaration order so normalization retains the original rounding
-and failure behavior. Eligible FP32 pupil reconstruction and mirror projection
+and failure behavior. With branch capture, readers of normalized pixels can
+start while the ordered sum computes the next gain. These pixels depend on
+the previous gain. Mean readers wait for the sum, and every publication waits
+for the mean and all status checks. Eligible FP32 pupil reconstruction and mirror projection
 matrices use cuBLAS in the group. The cuBLAS and ordered kernels can round
 differently. A magnitude guard ensures finite partial sums in either order.
 Inputs outside the guard replay

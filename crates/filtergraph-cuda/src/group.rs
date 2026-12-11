@@ -152,10 +152,12 @@ struct GroupGemvs {
 
 impl GroupGemvs {
     fn new(stream: &Arc<Stream>, nodes: &mut [CudaGroupNode]) -> Result<Self, Error> {
+        let branched = dependencies::has_branches(nodes);
         let mut groups = Self {
             handles: Vec::new(),
             by_node: vec![None; nodes.len()],
-            parallel: dependencies::available(nodes),
+            parallel: (branched || dependencies::has_pixel_reader(nodes))
+                && dependencies::available(),
         };
         for (index, node) in nodes.iter_mut().enumerate() {
             let uses_gemv = match &node.stage {
@@ -167,7 +169,7 @@ impl GroupGemvs {
             if !uses_gemv {
                 continue;
             }
-            if groups.parallel || groups.handles.is_empty() {
+            if (branched && groups.parallel) || groups.handles.is_empty() {
                 match GroupGemv::new(stream) {
                     Ok(gemv) => groups
                         .handles
@@ -601,6 +603,14 @@ impl Boundary {
                             .enqueue(products.next().expect("validated matrix product"))?;
                     }
                     arguments.launch(kernel, blocks, stream)?;
+                    // Whole-image normalization reads only the previous gain.
+                    // Its second kernel never modifies the normalized pixels.
+                    if index == 0
+                        && matches!(node.stage, CudaGroupStage::Pupils(_))
+                        && let Some(dependencies) = &mut dependencies
+                    {
+                        dependencies.after_pupil_pixels()?;
+                    }
                 }
                 if products.next().is_some() {
                     return Err(Error::Invalid("group matrix product lacks validation"));

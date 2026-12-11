@@ -846,3 +846,76 @@ fn compact_pupil_ingress_matches_full_calibration_and_retains_fallback() {
     assert_eq!(pixels.as_slice(), &last[0]);
     assert_eq!(mean.as_slice(), &last[1]);
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn overlapping_pupil_mean_rejection_preserves_the_previous_gain_and_filter_state() {
+    use filtergraph_algorithms::{
+        PyramidPixelError, PyramidPupilImageF32, PyramidPupilImageF32Configuration,
+    };
+    use filtergraph_cuda::CudaPyramidPupils;
+
+    const N: usize = 1024;
+    let pupil = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        image_size: (64, 16),
+        pupil_size: (16, 16),
+        pupil_origins: vec![[0, 0], [16, 0], [32, 0], [48, 0]],
+        pupil_mask: None,
+        ordered_sum: true,
+    })
+    .unwrap();
+    let filter = BiquadCascadePlan::new(vec![1., 0.25, 0., 0., 0.], N, 1, 1).unwrap();
+    let mut group = CudaExecutionGroup::new(
+        0,
+        vec![
+            CudaGroupNode {
+                stage: CudaGroupStage::Pupils(Box::new(
+                    CudaPyramidPupils::image(0, pupil.plan()).unwrap(),
+                )),
+                inputs: vec![External],
+                outputs: vec![false, true],
+            },
+            CudaGroupNode {
+                stage: CudaGroupStage::Biquad(Box::new(
+                    CudaBiquadCascade::new(0, &filter).unwrap(),
+                )),
+                inputs: vec![Link { node: 0, port: 0 }],
+                outputs: vec![true],
+            },
+        ],
+    )
+    .unwrap();
+    let mut image = [2.0_f32.powi(-17); N];
+    image[0] = 512.;
+    assert!(group.process_f32(&image).unwrap());
+    assert_eq!(group.output(1, 0).unwrap(), [0.; N]);
+    assert_eq!(group.output(0, 1).unwrap(), [0.5]);
+    // Each pixel times two is finite. Only the ordered sum rejects.
+    image.fill(2.0_f32.powi(120));
+    assert!(!group.process_f32(&image).unwrap());
+    assert_eq!(group.output(1, 0), None);
+    let pupils = group
+        .standalone(0)
+        .unwrap()
+        .downcast_mut::<CudaPyramidPupils>()
+        .unwrap();
+    assert!(matches!(
+        pupils.process_host(&image, None),
+        Err(Error::PyramidPixels(PyramidPixelError::NonFiniteMean))
+    ));
+    image.fill(1.);
+    pupils.process_host(&image, None).unwrap();
+    let mut pixels = [0.; N];
+    pupils.download_pupils(&mut pixels, &mut [0.]).unwrap();
+    assert_eq!(pixels, [2.; N]);
+    let stage = group
+        .standalone(1)
+        .unwrap()
+        .downcast_mut::<CudaBiquadCascade>()
+        .unwrap();
+    stage.upload_input(&pixels).unwrap();
+    stage.process().unwrap();
+    let mut filtered = [0.; N];
+    stage.download_output(&mut filtered).unwrap();
+    assert_eq!(filtered, pixels);
+}
