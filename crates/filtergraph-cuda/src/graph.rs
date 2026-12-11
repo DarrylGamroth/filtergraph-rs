@@ -133,19 +133,74 @@ impl CudaGraphBuilder {
     /// Other CUDA users sharing the primary context must coordinate device-wide
     /// synchronization with graph capture.
     pub fn build(self) -> Result<CudaGraph, Error> {
+        self.capture_graph(None)
+    }
+
+    /// Capture an upload, all connected detector operations and a download
+    /// together. The graph must have exactly one input and the selected
+    /// output must be an operation result from this builder. As with
+    /// [`Self::build`], coordinate capture with other CUDA users.
+    pub fn build_host<I: Copy, O: Copy>(
+        self,
+        input: CudaPort<I>,
+        output: CudaPort<O>,
+    ) -> Result<CudaHostGraph<I, O>, Error> {
+        input.check_owner(&self.owner)?;
+        output.check_owner(&self.owner)?;
+        // Each operation owns one result buffer. All other buffers are inputs.
+        if self.buffers.len() != self.operations.len() + 1
+            || input.producer.is_some()
+            || output.producer.is_none()
+        {
+            return Err(Error::Invalid(
+                "expected one detector input and a produced output",
+            ));
+        }
+        let io = HostTransfers {
+            input: input.address,
+            input_bytes: byte_extent::<I>(input.len)?,
+            output: output.address,
+            output_bytes: byte_extent::<O>(output.len)?,
+        };
+        Ok(CudaHostGraph {
+            graph: self.capture_graph(Some(io))?,
+            input,
+            output,
+        })
+    }
+
+    fn capture_graph(self, io: Option<HostTransfers>) -> Result<CudaGraph, Error> {
         let lifecycle = lock_lifecycle();
         if self.operations.is_empty() {
             return Err(Error::Invalid("detector graph has no operations"));
         }
         let stream = &self.stream;
-        let max_bytes = self.buffers.iter().map(DeviceBuffer::len).max().unwrap();
-        let staging = pinned(stream.context(), max_bytes)?;
+        let max_bytes = match &io {
+            Some(io) => io.input_bytes.max(io.output_bytes),
+            None => self.buffers.iter().map(DeviceBuffer::len).max().unwrap(),
+        };
+        let mut staging = pinned::<u8>(stream.context(), max_bytes)?;
         stream.synchronize()?;
         let graph = capture(stream, || {
-            // Each operation's inputs precede its output on the same capture stream.
-            self.operations
-                .iter()
-                .try_for_each(|op| unsafe { op.enqueue(stream) })
+            // One stream orders both transfers around every operation. The
+            // download can reuse staging once the upload has consumed it.
+            if let Some(io) = &io {
+                // SAFETY: The checked input span and graph-owned pinned buffer
+                // remain allocated through replay and share no concurrent user.
+                unsafe { memcpy_htod_async(io.input, staging.as_ptr(), io.input_bytes, stream)? };
+            }
+            for op in &self.operations {
+                // SAFETY: The builder retains all connected buffers in producer order.
+                unsafe { op.enqueue(stream)? };
+            }
+            if let Some(io) = &io {
+                // SAFETY: Both persistent allocations cover the checked output
+                // byte count. The host reads staging only after synchronization.
+                unsafe {
+                    memcpy_dtoh_async(staging.as_mut_ptr(), io.output, io.output_bytes, stream)?
+                };
+            }
+            Ok(())
         })?;
         drop(lifecycle);
         let mut detector = CudaGraph {
@@ -167,11 +222,53 @@ impl CudaGraphBuilder {
     }
 }
 
+struct HostTransfers {
+    input: u64,
+    input_bytes: usize,
+    output: u64,
+    output_bytes: usize,
+}
+
+/// A single-input detector chain with both host transfers in the CUDA Graph.
+/// The caller may use different host slices on each replay.
+pub struct CudaHostGraph<I, O> {
+    graph: CudaGraph,
+    input: CudaPort<I>,
+    output: CudaPort<O>,
+}
+
+impl<I: Copy, O: Copy> CudaHostGraph<I, O> {
+    /// Stage a complete input and publish the result only after successful
+    /// completion. Intermediate results stay on the device.
+    pub fn process(&mut self, input: &[I], output: &mut [O]) -> Result<(), Error> {
+        self.graph.run(|p| {
+            if input.len() != self.input.len || output.len() != self.output.len {
+                return Err(Error::Invalid("detector graph host extent mismatch"));
+            }
+            let staging = &mut p.staging.as_mut_slice()[..size_of_val(input)];
+            (self.input.staging_elements)(staging)?.copy_from_slice(input);
+            p.replay()?;
+            let staging = &mut p.staging.as_mut_slice()[..size_of_val(output)];
+            output.copy_from_slice((self.output.staging_elements)(staging)?);
+            Ok(())
+        })
+    }
+}
+
 struct Prepared {
     // Destroy the graph before its module, device allocations and launch parameters.
     graph: NativeGraph,
     builder: CudaGraphBuilder,
     staging: PinnedHostBuffer<u8>,
+}
+
+impl Prepared {
+    fn replay(&mut self) -> Result<(), Error> {
+        // SAFETY: Prepared retains all captured buffers, including pinned
+        // staging, and the caller has exclusive access until completion.
+        unsafe { self.graph.launch() }?;
+        Ok(self.builder.stream.synchronize()?)
+    }
 }
 
 /// A prepared detector graph with one frame in flight and device-resident intermediates.
@@ -217,11 +314,7 @@ impl CudaGraph {
 
     /// Execute all the connected operations once and wait for GPU completion.
     pub fn process(&mut self) -> Result<(), Error> {
-        self.run(|p| {
-            // SAFETY: The retained builder owns every operation and connected port.
-            unsafe { p.graph.launch() }?;
-            Ok(p.builder.stream.synchronize()?)
-        })
+        self.run(Prepared::replay)
     }
 
     /// Read a complete input or result. The caller's slice is updated only after completion.
@@ -260,5 +353,32 @@ impl CudaGraph {
                 .ok_or(Error::Invalid("input port has no parameters"))?;
             replace(&mut p.builder.operations[node], values)
         })
+    }
+}
+
+impl<I> CudaHostGraph<I, f32> {
+    pub(crate) fn group_step(&self, calibration: bool) -> Result<crate::group::Step<'_>, Error> {
+        let builder = &self.graph.prepared.builder;
+        if self.graph.faulted {
+            return Err(Error::Faulted);
+        }
+        match (calibration, builder.operations.as_slice()) {
+            (true, [Operation::Calibrate { .. }]) | (false, [Operation::Copy { .. }]) => {}
+            _ => return Err(Error::Invalid("expected one calibration or array copy")),
+        }
+        Ok(crate::group::Step::new(
+            &builder.stream,
+            [self.input.address, self.input.len as u64],
+            [self.output.address, self.output.len as u64],
+        ))
+    }
+}
+
+impl CudaHostGraph<u16, f32> {
+    pub(crate) fn enqueue_calibration(&self, stream: &Arc<Stream>) -> Result<(), Error> {
+        let builder = &self.graph.prepared.builder;
+        // SAFETY: Group admission checks for a single calibration in the same
+        // context. The group owns the builder until the capture stream is idle.
+        unsafe { builder.operations[0].enqueue(stream) }
     }
 }

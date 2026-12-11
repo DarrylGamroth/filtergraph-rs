@@ -1,10 +1,11 @@
 //! Opt-in CUDA FGN library. The host selects this file per node, and still
 //! owns links, parameter transactions, metadata and feedback scheduling.
-//! Every callback waits for its own device work and all host outputs.
+//! Connected replay completes device work in the first grouped callback.
 mod adapter;
 mod context;
 #[cfg(test)]
 mod context_tests;
+mod group;
 #[cfg(test)]
 mod tests;
 #[path = "../src/version.rs"]
@@ -52,7 +53,7 @@ macro_rules! detector {
     ($declaration:ty, $element:ty, $output:ty, $input:ident, $plan:ident, $builder:ident, $raw:ident,
         $length:expr, $operation:expr) => {
         impl Execution for $declaration {
-            type Device = (CudaGraph, CudaPort<$element>, CudaPort<$output>);
+            type Device = CudaHostGraph<$element, $output>;
 
             fn capture(
                 $plan: &Self::Plan,
@@ -61,11 +62,11 @@ macro_rules! detector {
                 let mut $builder = CudaGraphBuilder::new(DEVICE)?;
                 let $raw = $builder.$input($length)?;
                 let result = $operation?;
-                Ok(($builder.build()?, $raw, result))
+                $builder.build_host($raw, result)
             }
 
             fn execute(
-                (graph, raw, result): &mut Self::Device,
+                graph: &mut Self::Device,
                 mut inputs: AlgorithmInputs<'_, '_>,
                 mut outputs: AlgorithmOutputs<'_, '_>,
             ) -> Result<AlgorithmProcessResult, Failure> {
@@ -73,9 +74,7 @@ macro_rules! detector {
                 let output = outputs.take()?;
                 inputs.finish()?;
                 outputs.finish()?;
-                graph.upload(raw, input)?;
-                graph.process()?;
-                graph.download(result, output)?;
+                graph.process(input, output)?;
                 Ok(AlgorithmProcessResult::complete())
             }
         }
@@ -156,7 +155,8 @@ impl Execution for PyramidPupilImageF32 {
 
 // These plans all process one FP32 input and publish one or two typed host arrays.
 macro_rules! unary {
-    ($declaration:ty, $gpu:ty, $prepare:ident, $upload:ident, $download:ident $(, $second:ident)?) => {
+    ($declaration:ty, $gpu:ty, $prepare:ident, $upload:ident, $download:ident
+        $(, $second:ident => $kind:ident($calibration:ident))?) => {
         impl Execution for $declaration {
             type Device = $gpu;
 
@@ -187,6 +187,12 @@ macro_rules! unary {
             fn clear(device: &mut Self::Device) {
                 device.reset();
             }
+
+            $(
+                fn group_constant(plan: &Self::Plan) -> Option<group::Constant> {
+                    Some(group::Constant::$kind(plan.$calibration().into()))
+                }
+            )?
         }
     }
 }
@@ -245,7 +251,7 @@ unary!(
     vdm_to_pdm,
     upload_input,
     download_output,
-    download_correction_role
+    download_correction_role => U8(correction_roles)
 );
 unary!(
     VdmShapeOffsetF32,
@@ -253,7 +259,7 @@ unary!(
     new,
     upload_requested,
     download_output,
-    download_current_offset
+    download_current_offset => F32(shape_offset)
 );
 unary!(
     PdmSystemFlatF32,
@@ -268,7 +274,7 @@ unary!(
     engineering_offset,
     upload_requested,
     download_output,
-    download_current_offset
+    download_current_offset => F32(engineering_offset)
 );
 unary!(
     VectorOffsetF32,
@@ -276,7 +282,7 @@ unary!(
     offset,
     upload_left,
     download_output,
-    download_current_offset
+    download_current_offset => F32(offset)
 );
 
 impl Execution for VectorLinearCombinationF32 {

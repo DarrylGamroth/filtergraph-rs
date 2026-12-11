@@ -1266,7 +1266,7 @@ static void test_pwfs_readout_reconstructor(const char *plugin)
 	spa_fgn_graph_free(graph);
 }
 
-static void test_pdm_system_flat(const char *plugin)
+static void test_pdm_system_flat(const char *plugin, bool grouped)
 {
 	struct spa_fgn_graph *graph = NULL;
 	char config[2048];
@@ -1278,7 +1278,7 @@ static void test_pdm_system_flat(const char *plugin)
 	};
 	for (size_t i = 0; i < SPA_N_ELEMENTS(demanded_schemas); i++) {
 		res = snprintf(config, sizeof(config),
-			"{ nodes = [ { type = ndarray name = flat plugin = \"%s\""
+			"{ %s nodes = [ { type = ndarray name = flat plugin = \"%s\""
 			" label = pdm-system-flat-f32 config = { actuator_count = 2"
 			" requested_schema = \"pipewireao/requested-pdm-command-opd-m-f32/1\" } }"
 			" { type = ndarray name = limit plugin = \"%s\" label = pdm-command-f32"
@@ -1286,7 +1286,8 @@ static void test_pdm_system_flat(const char *plugin)
 			" slew_limit = null initial_current = null demanded_schema = \"%s\" } } ]"
 			" links = [ { output = \"flat:requested-with-system-flat\" input = \"limit:requested\" } ]"
 			" inputs = [ \"flat:requested\" \"flat:system-flat\" ]"
-			" outputs = [ \"limit:demanded\" ] }", plugin, plugin, demanded_schemas[i]);
+			" outputs = [ \"limit:demanded\" ] }",
+			grouped ? "execution-groups = true" : "", plugin, plugin, demanded_schemas[i]);
 		assert(res > 0 && (size_t)res < sizeof(config));
 		res = spa_fgn_graph_new(config, &graph);
 		if (i == 0) {
@@ -1318,14 +1319,21 @@ static void test_pdm_system_flat(const char *plugin)
 		inputs[1] = NULL;
 		outputs[0] = &output_buffer.buffer;
 		requested_buffer.header.seq = 91;
+		if (grouped)
+			assert(spa_fgn_graph_update_parameter(graph, 1, &system_flat_buffer.buffer) == 0);
 		assert(spa_fgn_graph_activate(graph) == 0);
-		assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == 0);
-		assert(output_values[0] == 1.0f && output_values[1] == 2.0f);
-		assert(spa_fgn_graph_update_parameter(graph, 1, &system_flat_buffer.buffer) == 0);
+		if (!grouped) {
+			assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == 0);
+			assert(output_values[0] == 1.0f && output_values[1] == 2.0f);
+			assert(spa_fgn_graph_update_parameter(graph, 1, &system_flat_buffer.buffer) == 0);
+		}
 		assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) ==
 			SPA_FGN_PROCESS_RESULT_PROPS_CHANGED);
 		assert(output_values[0] == 1.5f && output_values[1] == 1.0f);
 		assert(output_buffer.header.seq == 91);
+		/* This distinguishes accepted capture from silent per-node replay. */
+		if (grouped)
+			assert(spa_fgn_graph_update_parameter(graph, 1, &system_flat_buffer.buffer) == -EBUSY);
 
 		struct spa_meta requested_metas[] = {
 			requested_buffer.meta,
@@ -1382,13 +1390,18 @@ int main(int argc, char *argv[])
 	char config[4096];
 	int res;
 
+	const bool preserve_acquisition = argc > 2 &&
+			strcmp(argv[argc - 1], "--preserve-acquisition-metadata") == 0;
+	if (preserve_acquisition)
+		argc--;
+
 	if (argc == 3 && strcmp(argv[2], "--cuda") == 0) {
 		/* Use the same native fixtures and assertions for both plugins. */
 #ifdef SPA_FGN_MEASUREMENT_SOURCE_SUPPORTED
 		test_sensor_priming(argv[1], true);
 		test_sensor_priming(argv[1], false);
 		test_scc_rejection_withdraws_priming(argv[1]);
-		test_independent_controller_retention(argv[1]);
+		test_independent_controller_retention(argv[1], preserve_acquisition);
 #endif
 		test_controller_priming(argv[1]);
 		test_acquisition_chopped_declaration(argv[1]);
@@ -1398,7 +1411,10 @@ int main(int argc, char *argv[])
 		test_leaky_rejection_and_reset(argv[1]);
 		test_tip_tilt_command(argv[1]);
 		test_mirror_command_units(argv[1]);
-		test_pdm_system_flat(argv[1]);
+		test_pdm_system_flat(argv[1], false);
+#ifdef SPA_FGN_PREPARE_GROUP_V1_NAME
+		test_pdm_system_flat(argv[1], true);
+#endif
 		test_pdm_engineering_offset(argv[1]);
 		return 0;
 	}
@@ -1413,7 +1429,7 @@ int main(int argc, char *argv[])
 	test_pixel_calibration_readout(argv[1]);
 	test_shwfs_readout_reconstructor(argv[1]);
 	test_pwfs_readout_reconstructor(argv[1]);
-	test_pdm_system_flat(argv[1]);
+	test_pdm_system_flat(argv[1], false);
 	test_ndarray_copy(argv[1]);
 	test_scientific_contract_declarations(argv[1]);
 	test_acquisition_chopped_declaration(argv[1]);
@@ -1455,7 +1471,7 @@ int main(int argc, char *argv[])
 	test_sensor_priming(argv[1], true);
 	test_sensor_priming(argv[1], false);
 	test_scc_rejection_withdraws_priming(argv[1]);
-	test_independent_controller_retention(argv[1]);
+	test_independent_controller_retention(argv[1], preserve_acquisition);
 #endif
 	test_modal_lqg(argv[1]);
 	test_pyramid_pupil_flux(argv[1]);

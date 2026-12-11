@@ -136,3 +136,12 @@ impl CudaVdmShapeOffset {
     /// status, retaining the request, adopted calibration and last publication.
     pub fn reset(&mut self) {}
 }
+
+impl CudaVdmShapeOffset {
+    pub(crate) fn group_step(
+        &self,
+        phase: crate::group::Phase,
+    ) -> Result<crate::group::Step<'_>, Error> {
+        self.vector.vector_step(phase, false)
+    }
+}

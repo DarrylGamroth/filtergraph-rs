@@ -70,6 +70,7 @@ fn main() {
         }
     }
     println!("cargo:rerun-if-changed=fgn-exports.map");
+    println!("cargo:rerun-if-changed=fgn-cuda-exports.map");
 
     if !matches!(
         env::var("CARGO_CFG_TARGET_OS").as_deref(),
@@ -82,10 +83,11 @@ fn main() {
         env::var_os("CARGO_MANIFEST_DIR").expect("Cargo supplies CARGO_MANIFEST_DIR"),
     )
     .join("fgn-exports.map");
+    let cuda_exports = manifest.join("fgn-cuda-exports.map");
     println!("cargo:rustc-link-arg-examples=-Wl,--exclude-libs,ALL");
     println!(
         "cargo:rustc-link-arg-examples=-Wl,--version-script={}",
-        exports.display()
+        cuda_exports.display()
     );
     println!("cargo:rustc-cdylib-link-arg=-Wl,--exclude-libs,ALL");
     println!(

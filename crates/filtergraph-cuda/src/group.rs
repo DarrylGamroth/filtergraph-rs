@@ -1,0 +1,581 @@
+//! Capture connected, fixed-shape, complete-frame operations on one stream.
+//! Capture is cold work. A phase selects the same candidate slot in every
+//! double-buffered operation, leaving the previous publication untouched.
+use std::{any::Any, sync::Arc};
+
+use cuda_core::bytemuck::cast_slice;
+
+use crate::{
+    CudaBiquadCascade, CudaClosedLoopIntegrator, CudaCommandConditioning,
+    CudaDenseVectorReconstructor, CudaHostGraph, CudaMirrorProjection, CudaPdmOffsetGraph,
+    CudaPyramidPupils, CudaPyramidReconstructor, CudaVdmShapeOffset, CudaVectorGraph, Error,
+    cublas::Blas,
+    driver::{
+        DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_stream,
+        memcpy_dtoh_async, memcpy_htod_async, memset_d8_async, parameter_buffer, pinned,
+    },
+    gpu::{DeviceMatrix, GraphResources, lock_lifecycle},
+    resident_vector::Arguments,
+};
+
+/// Data sources in group order. Parameter ports are already bound at preparation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CudaGroupInput {
+    /// The group's single external input, on its first operation.
+    External,
+    /// An earlier operation's FP32 output in this frame.
+    Link { node: usize, port: usize },
+    /// A projected correction from the previous successful frame, initially zero.
+    Feedback { node: usize, port: usize },
+}
+
+/// Prepared operations supported by connected replay. The group starts with
+/// construction history and owns these devices exclusively through completion.
+pub enum CudaGroupStage {
+    Calibration(Box<CudaHostGraph<u16, f32>>),
+    Copy(Box<CudaHostGraph<f32, f32>>),
+    Pupils(Box<CudaPyramidPupils>),
+    Reconstructor(Box<CudaPyramidReconstructor>),
+    Controller(Box<CudaClosedLoopIntegrator>),
+    Biquad(Box<CudaBiquadCascade>),
+    Dense(Box<CudaDenseVectorReconstructor>),
+    Vector(Box<CudaVectorGraph>),
+    Shape(Box<CudaVdmShapeOffset>),
+    Projection(Box<CudaMirrorProjection>),
+    Offset(Box<CudaPdmOffsetGraph>),
+    Command(Box<CudaCommandConditioning>),
+}
+
+/// An operation, its data sources and the ports that need host publication.
+/// Internal FP32 links can fan out to multiple readers without a copy.
+pub struct CudaGroupNode {
+    pub stage: CudaGroupStage,
+    pub inputs: Vec<CudaGroupInput>,
+    pub outputs: Vec<bool>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Phase {
+    pub(crate) slot: usize,
+    pub(crate) initial: bool,
+}
+
+const PHASES: [Phase; 4] = [
+    Phase {
+        slot: 0,
+        initial: true,
+    },
+    Phase {
+        slot: 1,
+        initial: true,
+    },
+    Phase {
+        slot: 0,
+        initial: false,
+    },
+    Phase {
+        slot: 1,
+        initial: false,
+    },
+];
+
+// CUDA Oxide slice representation. The only rebindings are equal-length
+// Float32 input slices and one UInt32 status word per operation.
+type Slice = [u64; 2];
+pub(crate) struct Step<'a> {
+    stream: &'a Stream,
+    input: Slice,
+    pub(crate) feedback: Option<Slice>,
+    pub(crate) second_input: Option<Slice>,
+    pub(crate) matrix: Option<&'a DeviceMatrix>,
+    pub(crate) outputs: Vec<Slice>,
+    pub(crate) status: Option<Slice>,
+    pub(crate) kernels: Vec<(&'a Function, u32, Arguments)>,
+}
+
+impl<'a> Step<'a> {
+    pub(crate) fn new(stream: &'a Stream, input: Slice, output: Slice) -> Self {
+        Self {
+            stream,
+            input,
+            feedback: None,
+            second_input: None,
+            matrix: None,
+            outputs: vec![output],
+            status: None,
+            kernels: Vec::new(),
+        }
+    }
+
+    fn bind(&mut self, from: Slice, to: Slice) -> Result<(), Error> {
+        if from[1] != to[1] || from[1] == 0 {
+            return Err(Error::Invalid("group port extent mismatch"));
+        }
+        let mut used = false;
+        for (_, _, args) in &mut self.kernels {
+            for operand in &mut args.slices {
+                if *operand == from {
+                    *operand = to;
+                    used = true;
+                }
+            }
+        }
+        if !used {
+            return Err(Error::Invalid("unbound CUDA group operand"));
+        }
+        Ok(())
+    }
+}
+
+impl CudaGroupStage {
+    fn step(&self, phase: Phase, execution: &DeviceBuffer<u32>) -> Result<Step<'_>, Error> {
+        match self {
+            Self::Calibration(d) => d.group_step(true),
+            Self::Copy(d) => d.group_step(false),
+            Self::Pupils(d) => d.group_step(phase, execution),
+            Self::Reconstructor(d) => d.group_step(phase),
+            Self::Controller(d) => d.group_step(phase),
+            Self::Biquad(d) => d.group_step(phase),
+            Self::Dense(d) => d.group_step(phase),
+            Self::Vector(d) => d.group_step(phase),
+            Self::Shape(d) => d.group_step(phase),
+            Self::Projection(d) => d.group_step(phase),
+            Self::Offset(d) => d.replay.command_step(phase),
+            Self::Command(d) => d.replay.command_step(phase),
+        }
+    }
+
+    fn device(&mut self) -> &mut (dyn Any + Send) {
+        match self {
+            Self::Calibration(d) => d.as_mut(),
+            Self::Copy(d) => d.as_mut(),
+            Self::Pupils(d) => d.as_mut(),
+            Self::Reconstructor(d) => d.as_mut(),
+            Self::Controller(d) => d.as_mut(),
+            Self::Biquad(d) => d.as_mut(),
+            Self::Dense(d) => d.as_mut(),
+            Self::Vector(d) => d.as_mut(),
+            Self::Shape(d) => d.as_mut(),
+            Self::Projection(d) => d.as_mut(),
+            Self::Offset(d) => d.as_mut(),
+            Self::Command(d) => d.as_mut(),
+        }
+    }
+}
+
+struct Boundary {
+    raw: bool,
+    input: PinnedHostBuffer<u8>,
+    status: DeviceBuffer<u32>,
+    results: PinnedHostBuffer<u32>,
+    downloads: Vec<PinnedHostBuffer<f32>>,
+    ports: Vec<Vec<Option<usize>>>,
+}
+
+impl Boundary {
+    fn new(stream: &Arc<Stream>, nodes: &[CudaGroupNode], first: &Step<'_>) -> Result<Self, Error> {
+        let raw = matches!(nodes[0].stage, CudaGroupStage::Calibration(_));
+        let bytes = first.input[1] as usize
+            * if raw {
+                size_of::<u16>()
+            } else {
+                size_of::<f32>()
+            };
+        Ok(Self {
+            raw,
+            input: pinned(stream.context(), bytes)?,
+            status: DeviceBuffer::zeroed(stream, nodes.len())?,
+            results: pinned(stream.context(), nodes.len())?,
+            downloads: Vec::new(),
+            ports: nodes
+                .iter()
+                .map(|node| vec![None; node.outputs.len()])
+                .collect(),
+        })
+    }
+
+    fn wire(
+        &mut self,
+        nodes: &[CudaGroupNode],
+        steps: &mut [Step<'_>],
+        phase: Phase,
+    ) -> Result<Vec<Slice>, Error> {
+        let mut sources = Vec::new();
+        for (index, node) in nodes.iter().enumerate() {
+            let (prior, current) = steps.split_at_mut(index);
+            let step = &mut current[0];
+            let is_copy = matches!(node.stage, CudaGroupStage::Copy(_));
+            if step.stream.context().cu_ctx() != self.status.stream().context().cu_ctx()
+                || (index != 0 && matches!(node.stage, CudaGroupStage::Calibration(_)))
+                || node.inputs.len()
+                    != 1 + usize::from(step.feedback.is_some())
+                        + usize::from(step.second_input.is_some())
+                || node.outputs.is_empty()
+            {
+                return Err(Error::Invalid("incompatible CUDA group operation"));
+            }
+            match node.inputs[0] {
+                CudaGroupInput::External if index == 0 => {
+                    if is_copy {
+                        step.outputs[0] = step.input;
+                    }
+                }
+                CudaGroupInput::Link { node, port } => {
+                    let &source = prior
+                        .get(node)
+                        .and_then(|s| s.outputs.get(port))
+                        .ok_or(Error::Invalid("invalid forward data link"))?;
+                    // A copy exports the same immutable value. Host outputs still
+                    // receive separate storage, including when the source is tapped.
+                    if is_copy && source[1] == step.input[1] {
+                        step.outputs[0] = source;
+                    } else {
+                        step.bind(step.input, source)?;
+                        step.input = source;
+                    }
+                }
+                _ => return Err(Error::Invalid("expected a single group input")),
+            }
+            if let Some(feedback) = step.feedback {
+                let CudaGroupInput::Feedback {
+                    node: producer,
+                    port: 0,
+                } = node.inputs[1]
+                else {
+                    return Err(Error::Invalid("expected delayed controller feedback"));
+                };
+                let producer = nodes
+                    .get(producer)
+                    .ok_or(Error::Invalid("invalid feedback producer"))?;
+                let previous_phase = Phase {
+                    slot: 1 - phase.slot,
+                    initial: false,
+                };
+                let previous = match &producer.stage {
+                    CudaGroupStage::Projection(d) => d.group_step(previous_phase)?,
+                    CudaGroupStage::Vector(d) => d.group_step(previous_phase)?,
+                    _ => return Err(Error::Invalid("expected double-buffered feedback")),
+                }
+                .outputs[0];
+                if previous[1] != feedback[1] {
+                    return Err(Error::Invalid("controller feedback extent mismatch"));
+                }
+                if !phase.initial {
+                    step.bind(feedback, previous)?;
+                }
+            }
+            if let Some(second_input) = step.second_input {
+                let CudaGroupInput::Link { node, port } = node.inputs[1] else {
+                    return Err(Error::Invalid("expected a second group link"));
+                };
+                let &source = prior
+                    .get(node)
+                    .and_then(|s| s.outputs.get(port))
+                    .ok_or(Error::Invalid("invalid second group link"))?;
+                step.bind(second_input, source)?;
+            }
+            if let Some(status) = step.status {
+                let word = self.status.cu_deviceptr() + (index * size_of::<u32>()) as u64;
+                step.bind(status, [word, 1])?;
+            }
+            for (port, &visible) in node.outputs.iter().enumerate() {
+                if !visible {
+                    continue;
+                }
+                let &source = step
+                    .outputs
+                    .get(port)
+                    .ok_or(Error::Invalid("unsupported group output"))?;
+                let slot = sources
+                    .iter()
+                    .position(|&s| s == source)
+                    .unwrap_or_else(|| {
+                        sources.push(source);
+                        sources.len() - 1
+                    });
+                if phase.initial && phase.slot == 0 {
+                    if self.downloads.len() == slot {
+                        self.downloads
+                            .push(pinned(self.status.stream().context(), source[1] as usize)?);
+                    }
+                    self.ports[index][port] = Some(slot);
+                } else if self.ports[index][port] != Some(slot)
+                    || self.downloads[slot].len() != source[1] as usize
+                {
+                    return Err(Error::Invalid("group output changed across captures"));
+                }
+            }
+        }
+        Ok(sources)
+    }
+
+    fn capture(
+        &mut self,
+        stream: &Arc<Stream>,
+        nodes: &[CudaGroupNode],
+        phase: Phase,
+        mut steps: Vec<Step<'_>>,
+        blas: Option<&Blas>,
+    ) -> Result<Graph, Error> {
+        let sources = self.wire(nodes, &mut steps, phase)?;
+        capture(stream, || {
+            // SAFETY: The validated root determines both spans. Each status
+            // operand points at one word of this retained allocation.
+            unsafe {
+                memcpy_htod_async(
+                    steps[0].input[0],
+                    self.input.as_ptr(),
+                    self.input.len(),
+                    stream,
+                )?;
+                memset_d8_async(
+                    self.status.cu_deviceptr(),
+                    0xff,
+                    self.results.len() * size_of::<u32>(),
+                    stream,
+                )?;
+            }
+            for (node, step) in nodes.iter().zip(steps) {
+                if phase.initial
+                    && let Some([address, count]) = step.feedback
+                {
+                    // SAFETY: This is the controller's private input, disjoint
+                    // from all published slots, and still bound for cold start.
+                    unsafe {
+                        memset_d8_async(address, 0, count as usize * size_of::<f32>(), stream)?
+                    };
+                }
+                if let CudaGroupStage::Calibration(d) = &node.stage {
+                    d.enqueue_calibration(stream)?;
+                }
+                if let Some(matrix) = step.matrix {
+                    let blas = blas.ok_or(Error::Invalid("missing group cuBLAS handle"))?;
+                    matrix.multiply_group(blas, step.input, step.outputs[0])?;
+                }
+                for (kernel, blocks, arguments) in step.kernels {
+                    arguments.launch(kernel, blocks, stream)?;
+                }
+            }
+            // SAFETY: Every source is a validated FP32 port with a corresponding
+            // pinned buffer. The group retains both sides until synchronization.
+            unsafe {
+                memcpy_dtoh_async(
+                    self.results.as_mut_ptr(),
+                    self.status.cu_deviceptr(),
+                    self.results.len(),
+                    stream,
+                )?;
+                for (source, dst) in sources.iter().zip(&mut self.downloads) {
+                    memcpy_dtoh_async(dst.as_mut_ptr(), source[0], dst.len(), stream)?;
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
+struct Prepared {
+    graphs: Vec<Graph>,
+    _blas: Option<GraphResources<Blas>>,
+    nodes: Vec<CudaGroupNode>,
+    _execution: Vec<DeviceBuffer<u32>>,
+    boundary: Boundary,
+}
+
+/// A single-stream CUDA Graph for connected complete-frame operations.
+///
+/// Capture prepares cold and alternating history slots. Each replay submits
+/// one executable and waits once before allowing host publication.
+pub struct CudaExecutionGroup {
+    stream: Arc<Stream>,
+    prepared: Option<Prepared>,
+    phase: usize,
+    faulted: bool,
+    fallback: bool,
+}
+
+impl Drop for CudaExecutionGroup {
+    fn drop(&mut self) {
+        // Members have independent resource guards for their original streams.
+        // Do not drop them while holding the lifecycle lock they also acquire.
+        let result = {
+            let _lock = lock_lifecycle();
+            self.stream.synchronize()
+        };
+        if result.is_err() {
+            std::mem::forget(self.prepared.take());
+        }
+    }
+}
+
+impl CudaExecutionGroup {
+    /// Prepare a connected sequence from fresh operations on a single device.
+    /// Only the first stage may read an external data input. Projected feedback
+    /// edges are delayed by one accepted frame.
+    pub fn new(device: usize, nodes: Vec<CudaGroupNode>) -> Result<Self, Error> {
+        if nodes.len() < 2 {
+            return Err(Error::Invalid("a group requires at least two operations"));
+        }
+        let stream = kernel_stream(device)?;
+        // Construct the resource guard before taking the lifetime lock so a
+        // capture failure releases the lock before reclaiming the handle.
+        let blas = if nodes.iter().any(
+            |node| matches!(&node.stage, CudaGroupStage::Dense(d) if d.group_matrix().is_some()),
+        ) {
+            let _lifecycle = lock_lifecycle();
+            Some(GraphResources::new(stream.clone(), Blas::new(&stream)?))
+        } else {
+            None
+        };
+        let lifecycle = lock_lifecycle();
+        let mut execution = Vec::new();
+        let mut graphs = Vec::new();
+        let mut boundary = None;
+        for phase in PHASES {
+            // The whole-image normalizer consumes a constant ordinal and
+            // previous/candidate gain slots for each executable.
+            let previous = if phase.initial {
+                2
+            } else {
+                1 - phase.slot as u32
+            };
+            let control = parameter_buffer(&stream, &[0, previous, phase.slot as u32])?;
+            let steps = nodes
+                .iter()
+                .map(|node| node.stage.step(phase, &control))
+                .collect::<Result<Vec<_>, _>>()?;
+            if boundary.is_none() {
+                boundary = Some(Boundary::new(&stream, &nodes, &steps[0])?);
+                stream.synchronize()?;
+            }
+            let graph = boundary.as_mut().unwrap().capture(
+                &stream,
+                &nodes,
+                phase,
+                steps,
+                blas.as_deref(),
+            )?;
+            graphs.push(graph);
+            execution.push(control);
+        }
+        drop(lifecycle);
+        let group = Self {
+            stream,
+            prepared: Some(Prepared {
+                graphs,
+                _blas: blas,
+                nodes,
+                _execution: execution,
+                boundary: boundary.unwrap(),
+            }),
+            phase: 0,
+            faulted: false,
+            fallback: false,
+        };
+        for graph in &group.prepared.as_ref().unwrap().graphs {
+            graph.upload()?;
+        }
+        group.stream.synchronize()?;
+        Ok(group)
+    }
+
+    /// Run one raw detector frame. False requests a sequential retry with
+    /// the retained devices, starting at the first operation of this frame.
+    pub fn process_u16(&mut self, input: &[u16]) -> Result<bool, Error> {
+        self.process(true, cast_slice(input))
+    }
+
+    /// Run an FP32 frame with the same completion and retry contract as raw input.
+    pub fn process_f32(&mut self, input: &[f32]) -> Result<bool, Error> {
+        self.process(false, cast_slice(input))
+    }
+
+    fn process(&mut self, raw: bool, input: &[u8]) -> Result<bool, Error> {
+        if self.faulted {
+            return Err(Error::Faulted);
+        }
+        if self.fallback {
+            return Ok(false);
+        }
+        let p = self.prepared.as_mut().unwrap();
+        let io = &mut p.boundary;
+        if raw != io.raw || input.len() != io.input.len() {
+            return Err(Error::Invalid("group input type or extent mismatch"));
+        }
+        io.input.copy_from_slice(input);
+        // SAFETY: The group exclusively owns all kernels, DMA and state
+        // allocations, and synchronizes before inspecting or reusing storage.
+        let launch = unsafe { p.graphs[self.phase].launch() };
+        if let Err(error) = launch.and_then(|()| self.stream.synchronize()) {
+            self.faulted = true;
+            return Err(error.into());
+        }
+        if io.results.iter().any(|&status| status != u32::MAX) {
+            // A failed candidate cannot replace history. Sequential replay
+            // reproduces the exact first error and any earlier publications.
+            self.fallback = true;
+            return Ok(false);
+        }
+        let slot = PHASES[self.phase].slot;
+        for node in &mut p.nodes {
+            match &mut node.stage {
+                CudaGroupStage::Pupils(d) => d.accept_group_slot(slot),
+                CudaGroupStage::Controller(d) => d.accept_group_slot(slot),
+                CudaGroupStage::Biquad(d) => d.accept_group_slot(slot),
+                CudaGroupStage::Command(d) => d.replay.accept_command(slot),
+                _ => {}
+            }
+        }
+        self.phase = 2 + (1 - slot);
+        Ok(true)
+    }
+
+    /// Whether this group can no longer execute after a terminal device fault.
+    pub fn is_faulted(&self) -> bool {
+        self.faulted
+    }
+
+    /// Stop all group members after a terminal fault observed by the caller.
+    pub fn fault(&mut self) {
+        self.faulted = true;
+    }
+
+    /// Return a requested FP32 boundary value only after successful publication.
+    pub fn output(&self, node: usize, port: usize) -> Option<&[f32]> {
+        if self.faulted || self.fallback || PHASES[self.phase].initial {
+            return None;
+        }
+        let io = &self.prepared.as_ref()?.boundary;
+        let slot = (*io.ports.get(node)?.get(port)?)?;
+        Some(&io.downloads[slot])
+    }
+
+    /// Restore the initial feedback, normalization, controller and slew state.
+    /// Once sequential replay is selected, reset each standalone device instead.
+    pub fn reset(&mut self) {
+        if self.fallback || self.faulted {
+            return;
+        }
+        // Replay cold history in the same candidate slot selected for the
+        // next frame, leaving the previous publication untouched on failure.
+        self.phase = PHASES[self.phase].slot;
+        for node in &mut self.prepared.as_mut().unwrap().nodes {
+            match &mut node.stage {
+                CudaGroupStage::Pupils(d) => d.reset(),
+                CudaGroupStage::Controller(d) => d.reset(),
+                CudaGroupStage::Biquad(d) => d.reset(),
+                CudaGroupStage::Command(d) => d.reset(),
+                _ => {}
+            }
+        }
+    }
+
+    /// After a numerical rejection, access the original owner with the last
+    /// accepted history. Grouped launch stays disabled for its remaining lifetime.
+    pub fn standalone(&mut self, node: usize) -> Option<&mut (dyn Any + Send)> {
+        if !self.fallback || self.faulted {
+            return None;
+        }
+        Some(self.prepared.as_mut()?.nodes.get_mut(node)?.stage.device())
+    }
+}

@@ -376,3 +376,63 @@ fn raw_pupil_flux_is_exact_across_overlaps_and_replays() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn host_replay_captures_transfers_around_the_connected_detector_chain() {
+    let calibration = PixelCalibrationU16F32::prepare(PixelCalibrationU16F32Configuration {
+        image_size: (2, 3),
+        initial_flat: Some(vec![1.0, f32::MAX, 1.0, 1.0, f32::MAX, 1.0]),
+        initial_background: None,
+    })
+    .unwrap();
+    let selection =
+        PixelSelectionPlan::<f32>::new((2, 3), vec![false, true, true, false, true, false])
+            .unwrap();
+    let mut builder = CudaGraphBuilder::new(0).unwrap();
+    let raw = builder.input_u16(6).unwrap();
+    let calibrated = builder
+        .pixel_calibration_u16_f32(&raw, calibration.plan())
+        .unwrap();
+    let selected = builder
+        .pixel_selection_f32(&calibrated, &selection)
+        .unwrap();
+    let valid = builder.pixel_validity_f32(&selected).unwrap();
+    let mut graph = builder.build_host(raw, valid).unwrap();
+    let mut untouched = [true, false, false];
+    assert!(graph.process(&[0; 5], &mut untouched).is_err());
+    assert!(graph.process(&[0; 6], &mut untouched[..2]).is_err());
+    assert_eq!(untouched, [true, false, false]);
+    for i in 0..24 {
+        let a = i % 3;
+        let b = (i + 1) % 3;
+        let frame = [2, a, 17, 100, b, 1];
+        let mut output = [false; 3];
+        graph.process(&frame, &mut output).unwrap();
+        assert_eq!(output, [a < 2, true, b < 2]);
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn host_capture_rejects_unbound_or_foreign_ports() {
+    let mut first = CudaGraphBuilder::new(0).unwrap();
+    let input = first.input_f32(2).unwrap();
+    let result = first.pixel_validity_f32(&input).unwrap();
+    let mut second = CudaGraphBuilder::new(0).unwrap();
+    let other = second.input_f32(2).unwrap();
+    let foreign = second.pixel_validity_f32(&other).unwrap();
+    assert!(first.build_host(input, foreign).is_err());
+    assert!(second.build_host(other, result).is_err());
+
+    let mut builder = CudaGraphBuilder::new(0).unwrap();
+    let input = builder.input_f32(2).unwrap();
+    let extra = builder.input_f32(2).unwrap();
+    let output = builder.pixel_validity_f32(&extra).unwrap();
+    assert!(builder.build_host(input, output).is_err());
+
+    let mut builder = CudaGraphBuilder::new(0).unwrap();
+    let input = builder.input_f32(2).unwrap();
+    let result = builder.ndarray_copy_f32(&input).unwrap();
+    assert!(builder.build_host(result, input).is_err());
+}

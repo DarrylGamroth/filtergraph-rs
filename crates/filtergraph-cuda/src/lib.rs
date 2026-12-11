@@ -10,6 +10,7 @@ mod driver;
 mod frame_assembler;
 mod gpu;
 mod graph;
+mod group;
 #[forbid(unsafe_code)]
 mod modal_correction;
 #[forbid(unsafe_code)]
@@ -26,7 +27,8 @@ mod vector;
 
 pub use command_conditioning::CudaCommandConditioning;
 pub use frame_assembler::{CudaCalibratedFrameAssembler, CudaDetectorFrameAssembler};
-pub use graph::{CudaBlockCalibration, CudaGraph, CudaGraphBuilder, CudaPort};
+pub use graph::{CudaBlockCalibration, CudaGraph, CudaGraphBuilder, CudaHostGraph, CudaPort};
+pub use group::{CudaExecutionGroup, CudaGroupInput, CudaGroupNode, CudaGroupStage};
 pub use modal_correction::CudaModalCorrection;
 pub use pdm_offset::CudaPdmOffsetGraph;
 pub use pyramid_blocks::CudaPyramidPupils;

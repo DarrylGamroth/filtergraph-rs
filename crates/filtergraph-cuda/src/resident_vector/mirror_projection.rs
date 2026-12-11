@@ -724,3 +724,13 @@ impl CudaMirrorProjection {
     /// Stateless reset retains calibration and the last publication.
     pub fn reset(&mut self) {}
 }
+
+impl CudaMirrorProjection {
+    pub(crate) fn group_step(
+        &self,
+        phase: crate::group::Phase,
+    ) -> Result<crate::group::Step<'_>, Error> {
+        let replay = self.replay.adopted();
+        replay.group_step(phase, &replay.prepared.buffers.input)
+    }
+}

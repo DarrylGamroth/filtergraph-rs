@@ -16,7 +16,7 @@ use crate::{
 /// Callers bind the declaration's units, schema and metadata. Use the selected
 /// device's primary CUDA context and coordinate other CUDA work with graph capture.
 pub struct CudaCommandConditioning {
-    replay: ResidentVector,
+    pub(crate) replay: ResidentVector,
 }
 
 impl CudaCommandConditioning {

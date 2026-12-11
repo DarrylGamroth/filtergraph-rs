@@ -114,6 +114,10 @@ def main() -> None:
         "--cuda", action="store_true",
         help="also build and run the CUDA node fixtures on a CUDA host",
     )
+    parser.add_argument(
+        "--preserve-acquisition-metadata", action="store_true",
+        help="exercise preservation of optional detector acquisition records",
+    )
     arguments = parser.parse_args()
 
     verify_production_selection(repository)
@@ -130,14 +134,21 @@ def main() -> None:
     release_flag = [] if arguments.debug else ["--release"]
     default_features = ["--no-default-features"] if arguments.no_default_features else []
     metadata_features = default_features if arguments.no_default_features else ["--features", "blas"]
+    acquisition_features = []
+    acquisition_args = []
+    if arguments.preserve_acquisition_metadata:
+        acquisition_features = ["--features", "filtergraph-fgn/preserve-acquisition-metadata"]
+        acquisition_args = ["--preserve-acquisition-metadata"]
     bundle_command = [
-        "cargo", "build", *release_flag, *default_features, "--locked", "-p", "filtergraph-fgn-bundle"
+        "cargo", "build", *release_flag, *default_features, *acquisition_features,
+        "--locked", "-p", "filtergraph-fgn-bundle",
     ]
     run(bundle_command, repository, env=build_environment)
     if arguments.cuda:
         run(
             ["cargo", "build", *release_flag, "--locked", "-p", "filtergraph-fgn-bundle",
-             "--no-default-features", "--features", "cuda", "--example", "filtergraph_fgn_cuda"],
+             "--no-default-features", "--features", "cuda", *acquisition_features,
+             "--example", "filtergraph_fgn_cuda"],
             repository, env=build_environment,
         )
     run(
@@ -179,6 +190,8 @@ def main() -> None:
         expected = {"spa_filter_graph_ndarray_plugin_get_interface"}
         if artifact != metadata_library:
             expected.add("filtergraph_software_version")
+        if arguments.cuda and artifact == cuda_library:
+            expected.add("spa_fgn_prepare_group_v1")
         if exported != expected:
             raise RuntimeError(
                 f"unexpected exports from {artifact.name}: {sorted(exported)}"
@@ -269,9 +282,9 @@ def main() -> None:
             ],
             repository,
         )
-        run([str(executable), str(library)], repository)
+        run([str(executable), str(library), *acquisition_args], repository)
         if arguments.cuda:
-            run([str(executable), str(cuda_library), "--cuda"], repository)
+            run([str(executable), str(cuda_library), "--cuda", *acquisition_args], repository)
 
         metadata_executable = Path(directory) / "metadata-graph"
         run(

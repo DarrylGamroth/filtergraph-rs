@@ -1640,6 +1640,36 @@ where
     D::Workspace: Send,
     D::ScalarProperties: FgnDeclarationProperties<D::Plan, D::Parameters>,
 {
+    /// Borrow an initialized declaration's plan and workspace before activation.
+    ///
+    /// Returns `ENOTSUP` for instances with controller priming or acquisition
+    /// reset, whose state transitions cannot be shared by an execution group.
+    ///
+    /// # Safety
+    /// `data` must be a live adapter instance created for exactly `D`. The host
+    /// must have adopted every startup parameter/property transaction and must
+    /// be quiescent, before the first process or reset callback. No callback or
+    /// other borrow of this instance may overlap `borrow`, and references or
+    /// pointers obtained by it must not outlive that quiescent interval.
+    #[doc(hidden)]
+    pub unsafe fn with_quiescent_state<R>(
+        data: *mut c_void,
+        borrow: impl FnOnce(&D::Plan, &mut D::Workspace) -> R,
+    ) -> Result<R, i32>
+    where
+        Self: PluginInstance,
+    {
+        // SAFETY: the caller supplies the exact live adapter type and excludes
+        // callbacks and aliases throughout the quiescent borrowing interval.
+        let instance = unsafe { crate::instance::<Self>(data) }.ok_or(abi::EINVAL)?;
+        if instance.priming.is_some() || instance.acquisition_reset.is_some() {
+            return Err(abi::ENOTSUP);
+        }
+        // SAFETY: the same exclusive, quiescent interval owns the workspace.
+        let workspace = unsafe { &mut *instance.workspace.get() };
+        Ok(borrow(instance.plans.active_plan(), workspace))
+    }
+
     fn measurement(&self, outputs: InputBuffers<'_>) -> Option<SampleAcquisitionIdentity> {
         let (output, elements, format) = match D::NAME {
             "pyramid-pupil-image-f32" => {
@@ -2339,7 +2369,38 @@ impl AlgorithmDescriptor {
         D::Workspace: Send,
         D::ScalarProperties: FgnDeclarationProperties<D::Plan, D::Parameters>,
     {
-        Self::new_with_metadata::<D>(&[])
+        if !cfg!(feature = "preserve-acquisition-metadata") {
+            return Self::new_with_metadata::<D>(&[]);
+        }
+        // Let the host preserve the detector's optional acquisition records
+        // through data ports named as an output metadata source.
+        let acquisition = [
+            abi::META_ACQUISITION_IDENTITY,
+            abi::META_EXPOSURE_TIMING,
+            abi::META_REFERENCE_TIMESTAMP,
+        ]
+        .map(|type_| abi::SpaMetaRequirement {
+            type_,
+            size: crate::metadata::record_size(type_).unwrap(),
+            flags: 0,
+            reserved: 0,
+        });
+        let metas: Vec<&[_]> = D::PORTS
+            .iter()
+            .map(|input| {
+                if input.direction() == PortDirection::Input
+                    && input.role() == PortRole::Data
+                    && D::PORTS
+                        .iter()
+                        .any(|output| output.metadata_source() == Some(input.name()))
+                {
+                    acquisition.as_slice()
+                } else {
+                    &[]
+                }
+            })
+            .collect();
+        Self::new_with_metadata::<D>(&metas)
     }
 
     /// Derive a descriptor with caller-selected additional layouts in port order.
@@ -2617,6 +2678,16 @@ impl AlgorithmRegistry {
             .map_or(ptr::null(), |descriptor| ptr::from_ref(descriptor.as_abi()))
     }
 
+    /// Return the label only for a descriptor owned by this registry.
+    /// Optional library symbols can resolve through dependencies, so a label
+    /// alone cannot establish the type of a foreign plugin's instance.
+    pub fn descriptor_name(&self, descriptor: *const abi::Descriptor) -> Option<&CStr> {
+        self.descriptors
+            .iter()
+            .find(|d| ptr::eq(d.as_abi(), descriptor))
+            .map(AlgorithmDescriptor::name)
+    }
+
     /// Return the stable plugin-family name.
     pub fn name(&self) -> &CStr {
         &self.plugin_name
@@ -2695,6 +2766,76 @@ macro_rules! export_algorithm_declarations {
 mod tests {
     use super::{Bool8, NdarrayFormat, abi, bool8_input, checked_partition_range};
     use core::ptr;
+
+    #[cfg(feature = "preserve-acquisition-metadata")]
+    #[test]
+    fn metadata_source_negotiates_acquisition_records() {
+        use super::{AlgorithmDeclaration, AlgorithmDescriptor};
+        use filtergraph_algorithms::PixelCalibrationU16F32;
+
+        let descriptor = AlgorithmDescriptor::new::<PixelCalibrationU16F32>().unwrap();
+        for (port, records) in PixelCalibrationU16F32::PORTS
+            .iter()
+            .zip(descriptor._metas.iter())
+        {
+            match port.name() {
+                "raw" | "calibrated" => {
+                    let types: Vec<_> = records.iter().map(|record| record.type_).collect();
+                    assert_eq!(
+                        types,
+                        [
+                            abi::META_ACQUISITION_IDENTITY,
+                            abi::META_EXPOSURE_TIMING,
+                            abi::META_REFERENCE_TIMESTAMP,
+                        ]
+                    );
+                    assert!(records.iter().all(|record| record.flags == 0));
+                }
+                _ => assert!(records.is_empty()),
+            }
+        }
+    }
+
+    #[test]
+    fn quiescent_bridge_borrows_the_initialized_declaration() {
+        use super::{AlgorithmDescriptor, AlgorithmInstance};
+        use filtergraph_algorithms::NdarrayCopyF32;
+        let descriptor = AlgorithmDescriptor::new::<NdarrayCopyF32>().unwrap();
+        let descriptor = descriptor.as_abi();
+        let executor = abi::Executor {
+            struct_size: size_of::<abi::Executor>() as u32,
+            version: abi::EXECUTOR_VERSION,
+            flags: 0,
+            n_lanes: 1,
+            data: ptr::null_mut(),
+            run_dense_f32: None,
+            run_lanes: None,
+            cache_line_size: 0,
+            reserved: 0,
+        };
+        let mut instance = ptr::null_mut();
+        // SAFETY: all descriptor/configuration/executor storage stays live,
+        // and this test has no concurrent or prior process/reset callbacks.
+        unsafe {
+            assert_eq!(
+                (descriptor.instantiate.unwrap())(
+                    descriptor,
+                    c"{\"extent\":2,\"schema\":\"test.values/1\"}".as_ptr(),
+                    &executor,
+                    &mut instance,
+                ),
+                0
+            );
+            assert_eq!(
+                AlgorithmInstance::<NdarrayCopyF32>::with_quiescent_state(
+                    instance,
+                    |plan, _workspace| plan.extent(),
+                ),
+                Ok(2)
+            );
+            (descriptor.cleanup.unwrap())(instance);
+        }
+    }
 
     #[test]
     fn lane_partition_covers_extreme_extents_without_wrapping() {

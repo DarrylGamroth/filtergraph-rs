@@ -17,6 +17,32 @@ pub const EXECUTOR_VERSION: u32 = 1;
 pub const LOCAL_NAME_MAX: usize = 255;
 pub const MAX_PARAMETER_TRANSACTION_ASSIGNMENTS: usize = 4096;
 
+/// Optional, versioned local execution-group admission extension.
+#[repr(C)]
+pub struct GroupInput {
+    pub node: u32,
+    pub port: u32,
+    pub flags: u32,
+}
+
+/// One initialized, quiescent FGN adapter in host callback order.
+#[repr(C)]
+pub struct GroupNode {
+    pub descriptor: *const Descriptor,
+    pub instance: *mut c_void,
+    pub inputs: *const GroupInput,
+    pub n_inputs: u32,
+    pub outputs: *const u32,
+    pub n_outputs: u32,
+}
+
+pub const GROUP_INPUT_EXTERNAL: u32 = u32::MAX;
+pub const GROUP_INPUT_FEEDBACK: u32 = 1;
+pub const GROUP_INPUT_PARAMETER: u32 = 2;
+pub const GROUP_OUTPUT_EXTERNAL: u32 = 1;
+pub const GROUP_OUTPUT_DELAY: u32 = 2;
+pub const ENOTSUP: i32 = 95;
+
 pub const DIRECTION_INPUT: u32 = 0;
 pub const DIRECTION_OUTPUT: u32 = 1;
 pub const PORT_OPTIONAL: u32 = 1 << 0;

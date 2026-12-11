@@ -70,6 +70,14 @@ commit, failure, and numerical behavior continue to follow the existing
 [declaration contract](algorithm-declaration-contract.md) and
 [property contract](scalar-property-contract.md).
 
+To carry acquisition identity, exposure timing and reference timestamps through
+a chain, build the plugin with `--features filtergraph-fgn/preserve-acquisition-metadata`.
+The adapter adds optional layouts to data inputs that supply output metadata.
+The host must support those native layouts, and downstream ports must negotiate
+storage for preserved records. The detector supplies their values.
+Pass `--preserve-acquisition-metadata` to `scripts/test_fgn_declaration.py` to
+test the opt-in CPU plugin. Add `--cuda` to run the same native CUDA checks.
+
 ## CUDA nodes in a PipeWire filter chain
 
 The experimental CUDA plugin uses the same FGN ABI, `type = ndarray`,
@@ -113,14 +121,76 @@ the host. The CPU library and its default build dependencies are unchanged.
 | Command | `pdm-system-flat-f32`, `pdm-engineering-offset-f32`, `pdm-command-f32`, `tip-tilt-command-f32` |
 
 **Completion and memory.** Use ordinary host-accessible ndarray buffers,
-including mapped MemFd. The plugin uploads each node's inputs, replays its
-prepared CUDA graph, waits for completion and downloads the outputs before
-returning success. The host can then read or reuse its buffers without an
-additional GPU fence. Neighboring CUDA nodes still exchange host data.
-Device allocations, calibration and recurrent state persist across frames.
-The plugin does not import DMA-BUFs or use GPUDirect RDMA.
+including mapped MemFd. The plugin completes all device work needed for host
+publication before returning success. The host can then read or reuse its
+buffers without an additional GPU fence. Device allocations, calibration
+and recurrent state persist across frames. The plugin does not import
+DMA-BUFs or use GPUDirect RDMA.
 
-**Updates and faults.** The control thread validates replacements using the
+By default each instance replays its own CUDA Graph. Each data link passes
+through host memory. Detector and array operations capture the upload,
+device work and download together with `CudaGraphBuilder::build_host`.
+Other instances may submit transfers separately.
+
+### Connected CUDA replay
+
+On a PipeWireAO host with the experimental `spa_fgn_prepare_group_v1`
+extension, add this option **inside** the existing `filter.graph` object.
+Keep the nodes, links, startup parameters and feedback connections unchanged.
+
+```text
+execution-groups = true
+```
+
+Leave the option out on released hosts that lack this extension. The
+ordinary ABI 8 entry point still works. The CPU plugin exports no group
+hook. A host supporting the option runs ordinary callbacks for old plugins
+and for any candidate the CUDA plugin declines.
+
+At first activation the host adopts startup changes and offers consecutive,
+connected nodes from the same library in processing order. The CUDA plugin
+accepts a fixed-shape, complete-frame chain with one external data input
+on the first node. Other data inputs must be earlier FP32 outputs or a
+one-frame controller feedback link from a projection or a vector combination
+in the same group. Supported operations are calibration from UInt16, pyramid
+pupil imaging and reconstruction, dense vector reconstruction, biquad cascades,
+vector offsets and linear combinations, closed-loop correction and integration,
+mirror projection in either direction, VDM shape offsets, system flat,
+engineering offsets, PDM and tip/tilt command conditioning, and FP32 array copy.
+The plugin can publish fixed correction roles and current offsets from the
+adopted science plans. Input-dependent scheduling, priming, measurement sources,
+acquisition-triggered resets and sample rejection require ordinary execution.
+A mixed CPU/CUDA chain can group a compatible CUDA segment.
+
+The first callback stages the input, launches one CUDA Graph and synchronizes
+the stream once. Later callbacks publish cached host outputs and keep the
+usual FGN chunk and metadata checks. GPU consumers read producer buffers
+directly. An FP32 copy used for observation can share the source download,
+while the receiving host port has its own storage. The graph downloads a
+status word per member in one transfer plus each distinct host-visible
+payload. The controller reads the previous constraint feedback on the GPU.
+The plugin also materializes the host feedback bridge for ordinary host
+semantics and sequential recovery.
+
+Each of two alternating device slots has a cold-start and a steady-state
+executable. Reset selects cold start with zero feedback in the next slot
+and retains the previous publication. A numerical error discards the
+candidate and retries the same frame through the ordinary CUDA callbacks.
+The host sees the first failing node and keeps earlier successful
+publications. Each subsequent frame uses ordinary callbacks until the
+graph is reconstructed. Reset still clears the ordinary histories. A CUDA
+driver or context failure stops the entire group until reconstruction. A
+host using private feedback must reset the complete chain and its bridges
+after a process error before allowing another frame.
+
+Grouped startup temporarily holds both standalone and grouped resources.
+Accepted groups are fixed until graph reconstruction. Runtime changes to
+their properties and parameters return `-EBUSY`. Keep grouping disabled for
+graphs that require live tuning.
+
+### Runtime updates and timing
+
+**Ungrouped updates and faults.** The control thread validates replacements using the
 same scientific plans as CPU, prepares new device storage, and reclaims the
 retired graph before preparing another replacement. Budget for both active
 and replacement storage. At adoption, pyramid normalization and integrators
@@ -270,6 +340,8 @@ Run the full CUDA adapter suite with
 cargo test --release --locked -p filtergraph-fgn-bundle \
     --no-default-features --features cuda --example filtergraph_fgn_cuda \
     -- --include-ignored
+cargo test --release --locked -p filtergraph-cuda --features cuda \
+    --test execution_group -- --include-ignored --test-threads=1
 ```
 
 The tests exercise the public host's ABI, graph preparation, and numerical

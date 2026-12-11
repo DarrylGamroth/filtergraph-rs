@@ -153,12 +153,17 @@ pub(crate) struct VectorBuffers {
 // Every implementation pairs its argument order with one of the embedded kernel entries.
 // Slice packets precede the 32-bit scalar arguments. FP32 scalars retain their exact bits.
 pub(crate) struct Arguments {
-    slices: Vec<[u64; 2]>,
-    scalars: Vec<u32>,
+    pub(crate) slices: Vec<[u64; 2]>,
+    pub(crate) scalars: Vec<u32>,
 }
 
 impl Arguments {
-    fn launch(&self, kernel: &Function, blocks: u32, stream: &Stream) -> Result<(), Error> {
+    pub(crate) fn launch(
+        &self,
+        kernel: &Function,
+        blocks: u32,
+        stream: &Stream,
+    ) -> Result<(), Error> {
         let mut args: Vec<_> = self
             .slices
             .iter()
@@ -309,12 +314,13 @@ struct Prepared<B> {
     // Destroy graph executables before buffers referenced by their nodes.
     graphs: Vec<[Graph; 2]>,
     initial_graphs: Option<[Graph; 2]>,
-    _function: Function,
-    _companion: Option<Companion<Function>>,
+    function: Function,
+    blocks: u32,
+    companion: Option<Companion<Function>>,
     stream: Arc<Stream>,
     buffers: B,
     outputs: [DeviceBuffer<f32>; 2],
-    _status: DeviceBuffer<u32>,
+    status: DeviceBuffer<u32>,
     host_status: PinnedHostBuffer<u32>,
     staging: PinnedHostBuffer<f32>,
 }
@@ -601,12 +607,13 @@ impl<B> ResidentVector<B> {
                 Prepared {
                     graphs,
                     initial_graphs,
-                    _function: function,
-                    _companion: companion,
+                    function,
+                    blocks,
+                    companion,
                     stream,
                     buffers,
                     outputs,
-                    _status: status,
+                    status,
                     host_status,
                     staging,
                 },
@@ -824,5 +831,85 @@ impl<B> ResidentVector<B> {
         let staging: &[u8] = cuda_core::bytemuck::cast_slice(&self.prepared.staging);
         cuda_core::bytemuck::cast_slice_mut(output).copy_from_slice(&staging[..bytes]);
         Ok(())
+    }
+}
+
+// Only the single-mode, one-status-word bindings below are admitted. They have
+// no host decisions or extra stream work between the companion and main launch.
+impl<B: Bindings> ResidentVector<B> {
+    fn group_step(
+        &self,
+        phase: crate::group::Phase,
+        input: &DeviceBuffer<f32>,
+    ) -> Result<crate::group::Step<'_>, Error> {
+        self.ensure_healthy()?;
+        let p = &*self.prepared;
+        let b = &p.buffers;
+        if B::STATUS_WORDS != 1 || !B::CHECK_STATUS || b.capture_modes() != [None] {
+            return Err(Error::Invalid("unsupported vector replay mode"));
+        }
+        let slot = phase.slot;
+        let output = &p.outputs[slot];
+        let previous = b.initial_current().map(|initial| {
+            if phase.initial {
+                initial
+            } else {
+                &p.outputs[1 - slot]
+            }
+        });
+        let mut step = crate::group::Step::new(&p.stream, slice(input), slice(output));
+        step.status = Some(slice(&p.status));
+        if let Some(companion) = &p.companion {
+            let Companion::Before(function) = companion else {
+                return Err(Error::Invalid("unsupported vector postpass"));
+            };
+            step.kernels.push((
+                function,
+                b.companion_blocks(),
+                b.companion_arguments(slot, previous, output, &p.status),
+            ));
+        }
+        step.kernels.push((
+            &p.function,
+            p.blocks,
+            b.arguments(slot, previous, output, &p.status),
+        ));
+        Ok(step)
+    }
+
+    fn accept_group_slot(&mut self, slot: usize) {
+        self.published = Some(slot);
+        self.use_initial_current = false;
+    }
+}
+
+impl ResidentVector<VectorBuffers> {
+    pub(crate) fn command_step(
+        &self,
+        phase: crate::group::Phase,
+    ) -> Result<crate::group::Step<'_>, Error> {
+        let buffers = &self.prepared.buffers;
+        let mut step = self.group_step(phase, &buffers.operands[0])?;
+        if let Some(command) = &buffers.command {
+            step.outputs.push(slice(&command.feedback[phase.slot]));
+        }
+        Ok(step)
+    }
+
+    pub(crate) fn vector_step(
+        &self,
+        phase: crate::group::Phase,
+        right: bool,
+    ) -> Result<crate::group::Step<'_>, Error> {
+        let buffers = &self.prepared.buffers;
+        let mut step = self.group_step(phase, &buffers.operands[0])?;
+        if right {
+            step.second_input = Some(slice(&buffers.operands[1]));
+        }
+        Ok(step)
+    }
+
+    pub(crate) fn accept_command(&mut self, slot: usize) {
+        self.accept_group_slot(slot);
     }
 }

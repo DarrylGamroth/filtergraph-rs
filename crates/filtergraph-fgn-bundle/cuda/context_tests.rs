@@ -2,10 +2,10 @@ use super::*;
 use cuda_bindings as cuda;
 use std::ptr::null_mut;
 
-struct ForeignContext(cuda::CUcontext);
+pub(super) struct ForeignContext(cuda::CUcontext);
 
 impl ForeignContext {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut device = 0;
         let mut context = null_mut();
         // SAFETY: The output pointers are valid and a null parameter list
@@ -25,7 +25,7 @@ impl Drop for ForeignContext {
     }
 }
 
-fn current_context() -> cuda::CUcontext {
+pub(super) fn current_context() -> cuda::CUcontext {
     let mut current = null_mut();
     // SAFETY: The driver writes the current handle to valid local storage.
     assert_eq!(unsafe { cuda::cuCtxGetCurrent(&mut current) }, 0);
