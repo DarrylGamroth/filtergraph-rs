@@ -202,12 +202,10 @@ impl DevicePyramidPupilReconstruction {
                 .as_mut_slice()
                 .copy_from_slice(&addresses);
             self.launch()?;
-            match self.prepared.host_status.as_slice()[0] {
-                0 => Ok(()),
-                1 => Err(Error::InvalidPupil),
-                2 => Err(Error::NonFiniteReconstruction),
-                _ => Err(Error::Invalid("unexpected CUDA pyramid completion status")),
-            }
+            self.prepared
+                .pipeline
+                .pyramid
+                .check_status(self.prepared.host_status[0])
         })();
         if matches!(result, Err(Error::Driver(_))) {
             self.faulted = true;
@@ -305,6 +303,60 @@ mod tests {
         let output = outputs[0].cu_deviceptr();
         unsafe { chain.process(input, output, output + 16, output + 20) }.unwrap();
         assert_eq!(read_output(&outputs[0]), [0.0, 0.0, 0.0, 0.0, 0.125, 0.0]);
+    }
+
+    #[test]
+    #[ignore = "requires a CUDA device and cuBLAS 13"]
+    fn parallel_flux_rejection_preserves_device_publication() {
+        use filtergraph_algorithms::{
+            PyramidPixelError, PyramidPupilImageF32, PyramidPupilImageF32Configuration,
+        };
+
+        let pupil = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+            image_size: (2, 2),
+            pupil_size: (1, 1),
+            pupil_origins: vec![[0, 0], [0, 1], [1, 0], [1, 1]],
+            pupil_mask: None,
+            ordered_sum: false,
+            parallel_sum: true,
+            minimum_mean_pupil_intensity: Some(0.5),
+        })
+        .unwrap();
+        let matrix = PreparedGemv::new(1, 4, [1., 0., 0., 0.].into()).unwrap();
+        let mut chain = DevicePyramidPupilReconstruction::new(0, pupil.plan(), &matrix).unwrap();
+        let ctx = chain.prepared.pipeline.gpu.stream.context();
+        let staging = ctx.new_stream().unwrap();
+        let input = DeviceBuffer::<f32>::zeroed(&staging, 4).unwrap();
+        let output = DeviceBuffer::<f32>::zeroed(&staging, 6).unwrap();
+        let mut staging_output = pinned(staging.context(), 6).unwrap();
+        let mut process = |image: [f32; 4]| {
+            write_parameter(&input, &image).unwrap();
+            let address = output.cu_deviceptr();
+            // The input and each of the three destination ranges are live and
+            // disjoint, and the input upload has completed on the staging stream.
+            let result =
+                unsafe { chain.process(input.cu_deviceptr(), address, address + 16, address + 20) };
+            // Pinned storage remains live until the output copy completes.
+            unsafe { memcpy_dtoh_async(staging_output.as_mut_ptr(), address, 6, &staging) }
+                .unwrap();
+            staging.synchronize().unwrap();
+            (
+                result,
+                <[f32; 6]>::try_from(staging_output.as_slice()).unwrap(),
+            )
+        };
+        let (result, published) = process([2.; 4]);
+        result.unwrap();
+        assert_eq!(published, [0., 0., 0., 0., 2., 0.]);
+        let (result, after_rejection) = process([0.5; 4]);
+        assert!(matches!(
+            result,
+            Err(Error::PyramidPixels(PyramidPixelError::InsufficientFlux))
+        ));
+        assert_eq!(after_rejection, published);
+        let (result, recovered) = process([4.; 4]);
+        result.unwrap();
+        assert_eq!(recovered, [2., 2., 2., 2., 4., 2.]);
     }
 
     #[test]

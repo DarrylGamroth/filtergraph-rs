@@ -8,6 +8,7 @@ mod readback;
 use std::{any::Any, sync::Arc};
 
 use cuda_core::{DriverError, bytemuck::cast_slice};
+use filtergraph_algorithms::{AlgorithmInput, PyramidPixelError};
 
 use crate::{
     CudaBiquadCascade, CudaClosedLoopIntegrator, CudaCommandConditioning,
@@ -720,6 +721,7 @@ pub struct CudaExecutionGroup {
     phase: usize,
     faulted: bool,
     fallback: bool,
+    withdrawn: bool,
     standalone_exposed: bool,
     reset_members: Vec<bool>,
     n_reset_members: usize,
@@ -816,6 +818,7 @@ impl CudaExecutionGroup {
             phase: 0,
             faulted: false,
             fallback: false,
+            withdrawn: false,
             standalone_exposed: false,
             reset_members,
             n_reset_members: 0,
@@ -831,15 +834,27 @@ impl CudaExecutionGroup {
     /// Run one raw detector frame. False requests a sequential retry with
     /// the retained devices, starting at the first operation of this frame.
     pub fn process_u16(&mut self, input: &[u16]) -> Result<bool, Error> {
-        self.process(true, cast_slice(input))
+        self.process(true, cast_slice(input), false)
     }
 
     /// Run an FP32 frame with the same completion and retry contract as raw input.
     pub fn process_f32(&mut self, input: &[f32]) -> Result<bool, Error> {
-        self.process(false, cast_slice(input))
+        self.process(false, cast_slice(input), false)
     }
 
-    fn process(&mut self, raw: bool, input: &[u8]) -> Result<bool, Error> {
+    /// Whole-graph publication may withdraw a low-flux frame in place. A
+    /// member callback must instead replay to attribute the error to the
+    /// correct declaration, including when its first member is calibration.
+    #[doc(hidden)]
+    pub fn process_publication(&mut self, input: AlgorithmInput<'_>) -> Result<bool, Error> {
+        match input {
+            AlgorithmInput::U16(values) => self.process(true, cast_slice(values), true),
+            AlgorithmInput::F32(values) => self.process(false, cast_slice(values), true),
+            _ => Err(Error::Invalid("unsupported group publication input")),
+        }
+    }
+
+    fn process(&mut self, raw: bool, input: &[u8], publication: bool) -> Result<bool, Error> {
         if self.faulted {
             return Err(Error::Faulted);
         }
@@ -880,14 +895,28 @@ impl CudaExecutionGroup {
             p.relocate_publications(slot);
             self.reentry = false;
         }
-        if p.boundary
+        if let Some((index, &rank)) = p
+            .boundary
             .readback
             .as_ref()
             .expect("prepared readback")
             .status()
             .iter()
-            .any(|&status| status != u32::MAX)
+            .enumerate()
+            .find(|&(_, &status)| status != u32::MAX)
         {
+            // Calibration has no history. With no other prefix, discarding
+            // the candidate slot is equivalent to stopping at the pupil.
+            // Keep the same phase so the next replay reads the accepted slot.
+            if publication
+                && let CudaGroupStage::Pupils(pupil) = &p.nodes[index].stage
+                && pupil.is_flux_rejection(rank)
+                && (index == 0
+                    || (index == 1 && matches!(p.nodes[0].stage, CudaGroupStage::Calibration(_))))
+            {
+                self.withdrawn = true;
+                return Err(PyramidPixelError::InsufficientFlux.into());
+            }
             // A failed candidate cannot replace history. Sequential replay
             // reproduces the exact first error and any earlier publications.
             self.fallback = true;
@@ -897,6 +926,7 @@ impl CudaExecutionGroup {
             node.stage.accept_group_slot(slot);
         }
         self.phase = 2 + (1 - slot);
+        self.withdrawn = false;
         Ok(true)
     }
 
@@ -919,7 +949,7 @@ impl CudaExecutionGroup {
 
     /// Return a requested FP32 boundary value only after successful publication.
     pub fn output(&self, node: usize, port: usize) -> Option<&[f32]> {
-        if self.faulted || self.fallback || PHASES[self.phase].initial {
+        if self.faulted || self.fallback || self.withdrawn || PHASES[self.phase].initial {
             return None;
         }
         let io = &self.prepared.as_ref()?.boundary;

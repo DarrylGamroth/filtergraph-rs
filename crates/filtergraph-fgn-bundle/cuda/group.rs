@@ -559,9 +559,13 @@ unsafe extern "C" fn publish(
             // lends the corresponding aligned initialized payload.
             unsafe {
                 if publication.raw {
-                    replay(input, bytes, |values| group.process_u16(values))
+                    replay(input, bytes, |values| {
+                        group.process_publication(AlgorithmInput::U16(values))
+                    })
                 } else {
-                    replay(input, bytes, |values| group.process_f32(values))
+                    replay(input, bytes, |values| {
+                        group.process_publication(AlgorithmInput::F32(values))
+                    })
                 }
             }
         });
@@ -590,6 +594,7 @@ unsafe extern "C" fn publish(
     }));
     match result {
         Ok(Ok(status)) => status,
+        Ok(Err(Failure::Rejected)) => abi::SAMPLE_REJECTED,
         // The member adapter maps process failures to EINVAL.
         Ok(Err(_)) => -abi::EINVAL,
         Err(_) => -abi::EFAULT,
@@ -643,6 +648,26 @@ pub unsafe extern "C" fn spa_fgn_prepare_group_v2(
         Ok(_) => -abi::ENOTSUP,
         Err(_) => -abi::EFAULT,
     }
+}
+
+/// Opt in to whole-graph withdrawal on a recoverable sample rejection.
+///
+/// # Safety
+/// A null execution pointer requests the v1 member contract. Otherwise the
+/// v2 admission contract applies. The host must withdraw every output and
+/// skip the feedback commit on `SPA_FGN_SAMPLE_REJECTED`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn spa_fgn_prepare_rejecting_group_v2(
+    nodes: *const abi::GroupNode,
+    n: u32,
+    execution: *mut abi::GroupExecution,
+) -> i32 {
+    if execution.is_null() {
+        // SAFETY: The member offer supplies the same live v1 arguments.
+        return unsafe { spa_fgn_prepare_group_v1(nodes, n) };
+    }
+    // SAFETY: The publication offer supplies the same live v2 arguments.
+    unsafe { spa_fgn_prepare_group_v2(nodes, n, execution) }
 }
 
 /// Optional FGN local group extension, called by a quiescent control host.

@@ -735,6 +735,12 @@ fn packed_readback_keeps_short_and_partial_warps_disjoint() {
 #[test]
 #[ignore = "requires a CUDA device"]
 fn compact_pupil_ingress_matches_full_calibration_and_retains_fallback() {
+    for parallel_sum in [false, true] {
+        check_compact_pupil_ingress(parallel_sum);
+    }
+}
+
+fn check_compact_pupil_ingress(parallel_sum: bool) {
     use filtergraph_algorithms::{
         PixelCalibrationPlan, PyramidPixelError, PyramidPupilImageF32,
         PyramidPupilImageF32Configuration,
@@ -753,6 +759,8 @@ fn compact_pupil_ingress_matches_full_calibration_and_retains_fallback() {
     let calibration = PixelCalibrationPlan::new(flat, background).unwrap();
     let pupil = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
         ordered_sum: false,
+        parallel_sum,
+        minimum_mean_pupil_intensity: None,
         image_size: (6, 5),
         pupil_size: (2, 2),
         pupil_origins: vec![[2, 2], [0, 0], [0, 1], [2, 1]],
@@ -862,6 +870,8 @@ fn overlapping_pupil_mean_rejection_preserves_the_previous_gain_and_filter_state
         pupil_origins: vec![[0, 0], [16, 0], [32, 0], [48, 0]],
         pupil_mask: None,
         ordered_sum: true,
+        parallel_sum: false,
+        minimum_mean_pupil_intensity: None,
     })
     .unwrap();
     let filter = BiquadCascadePlan::new(vec![1., 0.25, 0., 0., 0.], N, 1, 1).unwrap();
@@ -918,4 +928,101 @@ fn overlapping_pupil_mean_rejection_preserves_the_previous_gain_and_filter_state
     let mut filtered = [0.; N];
     stage.download_output(&mut filtered).unwrap();
     assert_eq!(filtered, pixels);
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn parallel_pupil_group_suppresses_low_flux_publication_and_recovers() {
+    use filtergraph_algorithms::{
+        AlgorithmInput, PyramidPixelError, PyramidPupilImageF32, PyramidPupilImageF32Configuration,
+    };
+    use filtergraph_cuda::CudaPyramidPupils;
+
+    const N: usize = 260;
+    let pupil = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        image_size: (4, 65),
+        pupil_size: (1, 65),
+        pupil_origins: vec![[0, 0], [1, 0], [2, 0], [3, 0]],
+        pupil_mask: None,
+        ordered_sum: false,
+        parallel_sum: true,
+        minimum_mean_pupil_intensity: Some(1.),
+    })
+    .unwrap();
+    let filter = BiquadCascadePlan::new(vec![1., 0.25, 0., 0., 0.], N, 1, 1).unwrap();
+    let mut group = CudaExecutionGroup::new(
+        0,
+        vec![
+            CudaGroupNode {
+                stage: CudaGroupStage::Pupils(Box::new(
+                    CudaPyramidPupils::image(0, pupil.plan()).unwrap(),
+                )),
+                inputs: vec![External],
+                outputs: vec![false, true],
+            },
+            CudaGroupNode {
+                stage: CudaGroupStage::Biquad(Box::new(
+                    CudaBiquadCascade::new(0, &filter).unwrap(),
+                )),
+                inputs: vec![Link { node: 0, port: 0 }],
+                outputs: vec![true],
+            },
+        ],
+    )
+    .unwrap();
+    assert!(group.process_f32(&[2.; N]).unwrap());
+    assert!(group.process_f32(&[4.; N]).unwrap());
+    assert_eq!(group.output(1, 0).unwrap(), [2.; N]);
+
+    // The tentative group state and output are withheld for a frame
+    // at the floor, even when the downstream candidate was finite.
+    for intensity in [0., 1., -2.] {
+        assert!(matches!(
+            group.process_publication(AlgorithmInput::F32(&[intensity; N])),
+            Err(Error::PyramidPixels(PyramidPixelError::InsufficientFlux))
+        ));
+        assert!(!group.uses_standalone());
+        assert_eq!(group.output(0, 1), None);
+        assert_eq!(group.output(1, 0), None);
+    }
+    assert!(
+        group
+            .process_publication(AlgorithmInput::F32(&[8.; N]))
+            .unwrap()
+    );
+    assert_eq!(group.output(0, 1).unwrap(), [8.]);
+    assert_eq!(group.output(1, 0).unwrap(), [2.5; N]);
+
+    // Member callbacks need the ordinary path to report the rejecting node.
+    group.reset();
+    assert!(group.process_f32(&[2.; N]).unwrap());
+    assert!(group.process_f32(&[4.; N]).unwrap());
+    assert!(!group.process_f32(&[1.; N]).unwrap());
+    assert_eq!(group.output(0, 1), None);
+    assert_eq!(group.output(1, 0), None);
+    let pupils = ordinary_member::<CudaPyramidPupils>(&mut group, 0);
+    assert!(matches!(
+        pupils.process_host(&[1.; N], None),
+        Err(Error::PyramidPixels(PyramidPixelError::InsufficientFlux))
+    ));
+    let (mut pixels, mut mean) = ([0.; N], [0.]);
+    pupils.download_pupils(&mut pixels, &mut mean).unwrap();
+    assert_eq!((pixels, mean), ([2.; N], [4.]));
+    pupils.process_host(&[8.; N], None).unwrap();
+    pupils.download_pupils(&mut pixels, &mut mean).unwrap();
+    assert_eq!((pixels, mean), ([2.; N], [8.]));
+    let stage = ordinary_member::<CudaBiquadCascade>(&mut group, 1);
+    stage.upload_input(&pixels).unwrap();
+    stage.process().unwrap();
+    let mut filtered = [0.; N];
+    stage.download_output(&mut filtered).unwrap();
+    assert_eq!(filtered, [2.5; N]);
+
+    group.reset();
+    assert!(!group.uses_standalone());
+    assert!(group.process_f32(&[2.; N]).unwrap());
+    assert_eq!(group.output(0, 1).unwrap(), [2.]);
+    assert_eq!(group.output(1, 0).unwrap(), [0.; N]);
+    assert!(group.process_f32(&[4.; N]).unwrap());
+    assert_eq!(group.output(1, 0).unwrap(), [2.; N]);
 }

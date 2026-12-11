@@ -67,6 +67,8 @@ impl From<PyramidReadoutReconstructionPlanError> for PyramidReadoutReconstructio
 /// Invalid progressive detector-readout pyramid preparation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PyramidReadoutReconstructionPlanError {
+    /// A progressive plan cannot apply a complete-image reduction or flux gate.
+    ImagePolicy,
     /// Detector readout and pyramid image extents differ.
     ImageExtent {
         /// Prepared detector readout image size.
@@ -92,6 +94,8 @@ pub enum PyramidReadoutReconstructionPlanError {
 impl fmt::Display for PyramidReadoutReconstructionPlanError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::ImagePolicy => formatter
+                .write_str("parallel_sum and minimum_mean_pupil_intensity require complete images"),
             Self::ImageExtent { readout, pupils } => write!(
                 formatter,
                 "detector readout image {readout:?} does not match pyramid image {pupils:?}"
@@ -235,6 +239,9 @@ where
         canonical_reconstructor: PreparedGemv<T>,
         readout: DetectorReadoutPlan,
     ) -> Result<Self, PyramidReadoutReconstructionPlanError> {
+        if image.parallel_sum() || image.minimum_mean_pupil_intensity().is_some() {
+            return Err(PyramidReadoutReconstructionPlanError::ImagePolicy);
+        }
         let regions = image.pupil_regions();
         if regions.image_size() != readout.detector_size() {
             return Err(PyramidReadoutReconstructionPlanError::ImageExtent {

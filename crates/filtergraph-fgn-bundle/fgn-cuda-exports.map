@@ -4,6 +4,7 @@
         spa_filter_graph_ndarray_plugin_get_interface;
         spa_fgn_prepare_group_v1;
         spa_fgn_prepare_group_v2;
+        spa_fgn_prepare_rejecting_group_v2;
     local:
         *;
 };

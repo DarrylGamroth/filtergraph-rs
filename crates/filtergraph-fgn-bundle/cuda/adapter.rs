@@ -9,7 +9,7 @@ use filtergraph_algorithms::{
     AlgorithmConfiguration, AlgorithmDeclaration, AlgorithmInput, AlgorithmInputs,
     AlgorithmOutputs, AlgorithmPlan, AlgorithmPort, AlgorithmProcessResult, AlgorithmProperties,
     DeclarationParameterError, PortError, PreparedAlgorithm, PropertyAssignment, PropertyInfo,
-    PropertyValue,
+    PropertyValue, PyramidPixelError,
 };
 use filtergraph_cuda::Error;
 
@@ -60,6 +60,7 @@ impl From<PortError> for Failure {
 impl From<Error> for Failure {
     fn from(error: Error) -> Self {
         match error {
+            Error::PyramidPixels(PyramidPixelError::InsufficientFlux) => Self::Rejected,
             Error::MissingLibrary(_)
             | Error::IncompatibleRuntime
             | Error::Driver(_)

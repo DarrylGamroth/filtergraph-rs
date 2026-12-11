@@ -12,6 +12,8 @@ use filtergraph_cuda::PyramidPupilReconstruction;
 fn masked_nonsquare_pupils_match_cpu_declarations() {
     let mut normalizer = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
         ordered_sum: false,
+        parallel_sum: false,
+        minimum_mean_pupil_intensity: None,
         image_size: (6, 8),
         pupil_size: (2, 3),
         pupil_origins: vec![[4, 4], [0, 0], [3, 0], [0, 5]],
@@ -249,4 +251,69 @@ fn padded_image_uses_the_cpu_plans_physical_layout() {
             .unwrap();
     }
     assert_eq!((pixels, mean, result), ([0.25, 0.5, 1.25, 2.0], 4.0, [4.0]));
+}
+
+#[test]
+#[ignore = "requires a CUDA device and cuBLAS 13"]
+fn flux_floor_withholds_replay_outputs_and_preserves_the_previous_gain() {
+    use filtergraph_algorithms::PyramidPixelError;
+    use filtergraph_cuda::Error;
+
+    for parallel_sum in [false, true] {
+        let pupil = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+            image_size: (2, 2),
+            pupil_size: (1, 1),
+            pupil_origins: vec![[0, 0], [0, 1], [1, 0], [1, 1]],
+            pupil_mask: None,
+            ordered_sum: !parallel_sum,
+            parallel_sum,
+            minimum_mean_pupil_intensity: Some(0.5),
+        })
+        .unwrap();
+        let matrix = PreparedGemv::new(1, 4, [1., 0., 0., 0.].into()).unwrap();
+        let mut gpu = PyramidPupilReconstruction::new(0, pupil.plan(), &matrix).unwrap();
+        let (mut pixels, mut mean, mut reconstructed) = ([0.; 4], 0., [0.]);
+        gpu.process(&[0.75; 4], &mut pixels, &mut mean, &mut reconstructed)
+            .unwrap();
+        for (image, expected) in [
+            ([0.5; 4], PyramidPixelError::InsufficientFlux),
+            (
+                [f32::MAX, -f32::MAX, 0., 0.],
+                PyramidPixelError::InsufficientFlux,
+            ),
+            (
+                [f32::MAX, f32::MAX, f32::NAN, 0.],
+                PyramidPixelError::NonFiniteMean,
+            ),
+            (
+                [0., f32::NAN, f32::MAX, f32::MAX],
+                PyramidPixelError::NonFiniteInput { pupil: 1, pixel: 0 },
+            ),
+        ] {
+            match gpu.process(&image, &mut pixels, &mut mean, &mut reconstructed) {
+                Err(Error::PyramidPixels(error)) => assert_eq!(error, expected),
+                other => panic!("unexpected rejected-frame result: {other:?}"),
+            }
+            assert_eq!((pixels, mean, reconstructed), ([0.; 4], 0.75, [0.]));
+        }
+        if parallel_sum {
+            // A valid ordered prefix loses the four, but the tree has mean
+            // one. This frame fails on the first scaled pixel.
+            let image = [f32::MAX, 4., -f32::MAX, 0.];
+            assert!(matches!(
+                gpu.process(&image, &mut pixels, &mut mean, &mut reconstructed),
+                Err(Error::PyramidPixels(PyramidPixelError::NonFiniteOutput {
+                    index: 0
+                }))
+            ));
+            assert_eq!((pixels, mean, reconstructed), ([0.; 4], 0.75, [0.]));
+        }
+        gpu.process(&[1.5; 4], &mut pixels, &mut mean, &mut reconstructed)
+            .unwrap();
+        assert_eq!((pixels, mean, reconstructed), ([2.; 4], 1.5, [2.]));
+        gpu.reset().unwrap();
+        gpu.process(&[0.75; 4], &mut pixels, &mut mean, &mut reconstructed)
+            .unwrap();
+        assert_eq!((pixels, mean, reconstructed), ([0.; 4], 0.75, [0.]));
+    }
 }

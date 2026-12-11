@@ -1397,6 +1397,10 @@ int main(int argc, char *argv[])
 
 	if (argc == 3 && strcmp(argv[2], "--cuda") == 0) {
 		/* Use the same native fixtures and assertions for both plugins. */
+		test_pupil_flux_rejection(argv[1], false);
+#ifdef SPA_FGN_PREPARE_GROUP_V1_NAME
+		test_pupil_flux_rejection(argv[1], true);
+#endif
 #ifdef SPA_FGN_MEASUREMENT_SOURCE_SUPPORTED
 		test_sensor_priming(argv[1], true);
 		test_sensor_priming(argv[1], false);
@@ -1419,6 +1423,7 @@ int main(int argc, char *argv[])
 		return 0;
 	}
 	assert(argc == 2);
+	test_pupil_flux_rejection(argv[1], false);
 	test_catalog_additions_declarations(argv[1]);
 	test_remaining_production_declarations(argv[1]);
 	test_row_reconstructor(argv[1]);

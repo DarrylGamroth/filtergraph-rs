@@ -19,6 +19,8 @@ use super::row_block::{RowBlockDropReason, RowBlockFrame, RowBlockInfo, RowBlock
 /// Invalid row-block pyramid composition.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PyramidPixelRowPlanError {
+    /// A progressive plan cannot apply a complete-image reduction or flux gate.
+    ImagePolicy,
     /// A row block must be smaller than the detector height.
     BlockRows,
     /// The fixed row quantum must divide the detector height.
@@ -32,6 +34,8 @@ pub enum PyramidPixelRowPlanError {
 impl fmt::Display for PyramidPixelRowPlanError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::ImagePolicy => formatter
+                .write_str("parallel_sum and minimum_mean_pupil_intensity require complete images"),
             Self::BlockRows => formatter
                 .write_str("row-block height must be positive and smaller than image height"),
             Self::BlockRowsDoNotDivideImage => {
@@ -195,6 +199,9 @@ where
         image: PyramidPixelImagePlan<T>,
         block_rows: usize,
     ) -> Result<Self, PyramidPixelRowPlanError> {
+        if image.parallel_sum() || image.minimum_mean_pupil_intensity().is_some() {
+            return Err(PyramidPixelRowPlanError::ImagePolicy);
+        }
         let regions = image.pupil_regions();
         let (image_rows, image_columns) = regions.image_size();
         if block_rows == 0 || block_rows >= image_rows {

@@ -15,6 +15,10 @@ use crate::{
 /// pyramid measurement.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PyramidPixelImagePreparationError {
+    /// The two explicit reduction orders are mutually exclusive.
+    ConflictingSums,
+    /// A specified mean intensity floor must be finite and nonnegative.
+    InvalidMinimumMeanPupilIntensity,
     /// Detector pupil-region geometry is invalid.
     Regions(RegionExtractionError),
     /// The shared pupil mask is invalid.
@@ -42,6 +46,12 @@ pub enum PyramidPixelImagePreparationError {
 impl fmt::Display for PyramidPixelImagePreparationError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::ConflictingSums => {
+                formatter.write_str("ordered_sum and parallel_sum cannot both be enabled")
+            }
+            Self::InvalidMinimumMeanPupilIntensity => {
+                formatter.write_str("minimum_mean_pupil_intensity must be finite and nonnegative")
+            }
             Self::Regions(error) => error.fmt(formatter),
             Self::Normalization(error) => error.fmt(formatter),
             Self::Composition(error) => error.fmt(formatter),
@@ -168,6 +178,13 @@ impl core::error::Error for PyramidPixelImageError {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PupilSum {
+    Default,
+    Ordered,
+    Parallel,
+}
+
 /// Prepared detector-image to pyramid reconstruction-pixel composition.
 ///
 /// The composition is an ordinary typed [`AlgorithmPlan`]. It retains pupil
@@ -178,16 +195,28 @@ pub struct PyramidPixelImagePlan<T> {
     pupil_regions: RegionExtractionPlan<T>,
     normalization: PyramidPixelPlan<T>,
     selected_runs: PupilRuns,
-    ordered_sum: bool,
+    sum: PupilSum,
+    minimum_mean_pupil_intensity: Option<T>,
 }
 
 impl<T> PyramidPixelImagePlan<T>
 where
     T: Float + NumCast,
 {
-    fn with_ordered_sum(mut self, ordered_sum: bool) -> Self {
-        self.ordered_sum = ordered_sum;
+    fn with_policy_from(mut self, original: &Self) -> Self {
+        self.sum = original.sum;
+        self.minimum_mean_pupil_intensity = original.minimum_mean_pupil_intensity;
         self
+    }
+
+    /// Whether to use the fixed 256-lane FP64 reduction tree.
+    pub const fn parallel_sum(&self) -> bool {
+        matches!(self.sum, PupilSum::Parallel)
+    }
+
+    /// Exclusive lower bound on the full-pupil mean, in calibrated pixel units.
+    pub const fn minimum_mean_pupil_intensity(&self) -> Option<T> {
+        self.minimum_mean_pupil_intensity
     }
 
     /// Composes compatible pupil-image geometry and normalization.
@@ -209,7 +238,8 @@ where
         let selected_runs = PupilRuns::new(&pupil_regions, normalization.mask());
         Ok(Self {
             selected_runs,
-            ordered_sum: false,
+            sum: PupilSum::Default,
+            minimum_mean_pupil_intensity: None,
             pupil_regions,
             normalization,
         })
@@ -272,10 +302,7 @@ where
             self.pupil_regions.row_stride(),
             self.pupil_regions.first_pixel(),
         )?;
-        Ok(
-            Self::new(pupil_regions, self.normalization.clone())?
-                .with_ordered_sum(self.ordered_sum),
-        )
+        Ok(Self::new(pupil_regions, self.normalization.clone())?.with_policy_from(self))
     }
 
     /// Replace the shared pupil mask without changing the prepared output
@@ -293,10 +320,7 @@ where
                 actual,
             });
         }
-        Ok(
-            Self::new(self.pupil_regions.clone(), normalization)?
-                .with_ordered_sum(self.ordered_sum),
-        )
+        Ok(Self::new(self.pupil_regions.clone(), normalization)?.with_policy_from(self))
     }
 }
 
@@ -421,9 +445,14 @@ where
             .image_regions(input)
             .map_err(PyramidPixelImageError::Image)?;
         self.normalization
-            .process_pupils_with(output, workspace, &pupils, |output, gain| {
-                self.selected_runs.write_selected(output, input, gain)
-            })
+            .process_pupils_with(
+                output,
+                workspace,
+                &pupils,
+                self.parallel_sum(),
+                self.minimum_mean_pupil_intensity,
+                |output, gain| self.selected_runs.write_selected(output, input, gain),
+            )
             .map_err(PyramidPixelImageError::Pyramid)
     }
 }
@@ -441,9 +470,13 @@ impl PyramidPixelImagePlan<f32> {
             .image_regions(image)
             .map_err(PyramidPixelImageError::Image)?;
         self.normalization
-            .process_small_image(output, workspace, pupils, |output, gain| {
-                self.selected_runs.write_selected(output, image, gain)
-            })
+            .process_small_image(
+                output,
+                workspace,
+                pupils,
+                self.minimum_mean_pupil_intensity,
+                |output, gain| self.selected_runs.write_selected(output, image, gain),
+            )
             .map_err(PyramidPixelImageError::Pyramid)
     }
 }
@@ -458,6 +491,8 @@ crate::filtergraph_algorithm! {
             pupil_origins: Vec<[usize; 2]> = GraphRebuild;
             pupil_mask: Option<Vec<bool>> = Construction;
             ordered_sum: bool = Construction, default = false;
+            parallel_sum: bool = Construction, default = false;
+            minimum_mean_pupil_intensity: Option<f32> = Construction, default = None;
         }
         plan = PyramidPixelImagePlan<f32>;
         properties = none;
@@ -500,13 +535,22 @@ crate::filtergraph_algorithm! {
                 .iter()
                 .map(|origin| (origin[0], origin[1]))
                 .collect::<Vec<_>>();
-            let plan = PyramidPixelImagePlan::from_detector_pupils(
+            let mut plan = PyramidPixelImagePlan::from_detector_pupils(
                 configuration.image_size,
                 configuration.pupil_size,
                 &origins,
                 super::pyramid_measurement_block::configured_pyramid_mask(configuration.pupil_mask, configuration.pupil_size),
             )?;
-            let plan = plan.with_ordered_sum(configuration.ordered_sum);
+            plan.sum = match (configuration.ordered_sum, configuration.parallel_sum) {
+                (true, true) => return Err(PyramidPixelImagePreparationError::ConflictingSums),
+                (true, false) => PupilSum::Ordered,
+                (false, true) => PupilSum::Parallel,
+                (false, false) => PupilSum::Default,
+            };
+            if configuration.minimum_mean_pupil_intensity.is_some_and(|x| !x.is_finite() || x < 0.) {
+                return Err(PyramidPixelImagePreparationError::InvalidMinimumMeanPupilIntensity);
+            }
+            plan.minimum_mean_pupil_intensity = configuration.minimum_mean_pupil_intensity;
             let workspace = plan.workspace();
             Ok((plan, workspace))
         }
@@ -517,7 +561,7 @@ crate::filtergraph_algorithm! {
             };
             let output = PyramidPixelOutput::new(reconstruction_pixels, mean);
             #[cfg(feature = "blas")]
-            let result = if plan.ordered_sum {
+            let result = if plan.sum != PupilSum::Default {
                 plan.process(output, workspace, image)
             } else {
                 plan.process_small_image(output, workspace, image)
@@ -527,6 +571,11 @@ crate::filtergraph_algorithm! {
             result.map_err(PyramidPixelImageProcessError::Algorithm)
         }
         process_error = PyramidPixelImageProcessError;
+        sample_rejection |error| {
+            matches!(error, PyramidPixelImageProcessError::Algorithm(
+                PyramidPixelImageError::Pyramid(PyramidPixelError::InsufficientFlux)
+            ))
+        }
         reset |_plan, workspace| {
             *workspace = PyramidPixelWorkspace::new();
         }

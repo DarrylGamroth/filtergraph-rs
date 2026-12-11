@@ -65,6 +65,7 @@ The build rejects an exception once its operation no longer needs it.
 | --- | --- |
 | Pupil flux reduction | All 256 lanes enter CUDA Oxide's cooperative `block_reduce` with the same block-local `SharedArray<u64, 8>`. Each warp contributes one total. |
 | Ordered pyramid image mean | All 256 lanes of block zero stage the tile before lane zero reads it. A second block barrier joins reads before any lane reuses shared storage. |
+| Parallel pyramid image mean | Each of the 256 lanes owns its Float64 partial. Block barriers separate cross-warp reductions, and every lane of the first warp participates in the final shuffles. |
 | Pyramid validity vote | Every participating lane reaches the block-wide OR barrier. The pinned API exposes this instruction through inline PTX. |
 | Rotating external buffers | The replay descriptor contains device addresses supplied by the caller. Its input must be initialized and every range must be aligned, live and correctly ordered. Each output lane writes distinct elements. Warm-up skips a destination identical to its source. |
 | Packed group readback | Each warp reads one live, aligned device span after its producer. Its destination is disjoint and padded to a whole warp. |
