@@ -173,9 +173,9 @@ semantics and sequential recovery.
 Complete-image pupil processing gathers detector coordinates in parallel and
 sums them in declaration order so normalization retains the original rounding
 and failure behavior. Eligible FP32 pupil reconstruction and mirror projection
-matrices use cuBLAS in the group.
-Changed summation order can change low bits. A magnitude guard ensures
-finite partial sums in either order. Inputs outside the guard replay
+matrices use cuBLAS in the group. The cuBLAS and ordered kernels can round
+differently. A magnitude guard ensures finite partial sums in either order.
+Inputs outside the guard replay
 through the ordered operation, which decides whether the frame succeeds.
 Controlled extrapolation preserves directly copied coordinates, including
 signed zero. Small and ineligible matrices use the existing CUDA kernels.
