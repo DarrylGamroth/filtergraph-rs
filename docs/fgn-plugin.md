@@ -181,10 +181,10 @@ describes the descriptor's capabilities.
 
 GPU consumers read producer buffers directly. With a CUDA 12.3 or later
 driver, capture permits independent stages to execute concurrently. Each
-stage waits for all same-frame producers, and each concurrent matrix stage
-has a private cuBLAS workspace. Readback waits for all stage branches.
-Older drivers use serial capture. Linear chains share one cuBLAS workspace
-even when pupil processing overlaps reconstruction. An FP32 copy used for
+stage waits for its same-frame producers. Matrix stages can reuse a cuBLAS
+workspace along a proven dependency path. Independent branches use separate
+workspaces, and delayed feedback never proves same-frame ordering. Readback
+waits for all branches. Serial capture on older drivers uses one workspace. An FP32 copy used for
 observation can share the source download. Its host port retains separate
 storage. A group with at least four distinct host-visible values packs the
 status and outputs for one download. Smaller groups copy the status and
@@ -206,8 +206,15 @@ the previous gain. Mean readers wait for the sum, and every publication waits
 for the mean and all status checks. Eligible FP32 pupil reconstruction and mirror projection
 matrices use cuBLAS in the group. The cuBLAS and ordered kernels can round
 differently. A magnitude guard ensures finite partial sums in either order.
-Inputs outside the guard replay
-through the ordered operation, which decides whether the frame succeeds.
+For a direct calibration → pupil → reconstruction path, preparation can
+prove this guard from the UInt16 range, the captured flat and background,
+a positive minimum mean, and the reconstruction matrix. Cold gain is zero.
+Subsequent gains come from accepted means above the minimum. When both
+operands are bounded by 2⁴⁰ and the matrix has at most 2²² columns, the
+group omits the reconstruction validation kernel. Consumers still wait for
+the matrix product. Other cuBLAS paths keep runtime checks. Inputs outside
+the guard replay through the ordered operation, which decides whether the
+frame succeeds.
 Controlled extrapolation preserves directly copied coordinates, including
 signed zero. Small and ineligible matrices use the existing CUDA kernels.
 

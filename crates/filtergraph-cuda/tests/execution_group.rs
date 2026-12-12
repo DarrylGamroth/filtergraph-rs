@@ -1025,4 +1025,170 @@ fn parallel_pupil_group_suppresses_low_flux_publication_and_recovers() {
     assert_eq!(group.output(1, 0).unwrap(), [0.; N]);
     assert!(group.process_f32(&[4.; N]).unwrap());
     assert_eq!(group.output(1, 0).unwrap(), [2.; N]);
+
+    // Acceptance flips the candidate slot, so the two withdrawals exercise
+    // reset from both slot parities.
+    let mut rejected_after_reset = [false; 2];
+    for rejected in &mut rejected_after_reset {
+        assert!(matches!(
+            group.process_publication(AlgorithmInput::F32(&[1.; N])),
+            Err(Error::PyramidPixels(PyramidPixelError::InsufficientFlux))
+        ));
+        assert!(group.pupil_rejected());
+        group.reset();
+        *rejected = group.pupil_rejected();
+        assert_eq!(group.output(0, 1), None);
+        assert!(group.process_f32(&[2.; N]).unwrap());
+        assert_eq!(group.output(0, 1).unwrap(), [2.]);
+        assert_eq!(group.output(1, 0).unwrap(), [0.; N]);
+    }
+    assert_eq!(rejected_after_reset, [false; 2]);
+}
+
+#[test]
+#[ignore = "requires a CUDA device and cuBLAS"]
+fn bounded_pupil_gemv_preserves_floor_gain_and_downstream_results() {
+    use filtergraph_algorithms::{
+        AlgorithmInput, PixelCalibrationPlan, PyramidPixelError, PyramidPupilImageF32,
+        PyramidPupilImageF32Configuration,
+    };
+    use filtergraph_cuda::CudaPyramidPupils;
+
+    const PIXELS: usize = 4 * 65;
+    const SELECTED: usize = 4 * 64;
+    const RECONSTRUCTED: usize = 128;
+    const FLOOR: f32 = 1.5;
+    let mut flat = [1.0 / 8_388_608.0; PIXELS];
+    let mut background = [-12_582_911.0; PIXELS];
+    flat[..2].copy_from_slice(&[0.5, -0.5]);
+    background[..2].copy_from_slice(&[0.0, 3.0]);
+    let calibration = PixelCalibrationPlan::new(flat, background).unwrap();
+    let mut matrix = vec![0.0; RECONSTRUCTED * SELECTED];
+    for i in 0..RECONSTRUCTED {
+        matrix[i * SELECTED + i] = 1.0;
+    }
+    let reconstruction =
+        PyramidPupilReconstructorF32::prepare(PyramidPupilReconstructorF32Configuration {
+            selected_pixel_count: SELECTED / 4,
+            reconstructed_count: RECONSTRUCTED,
+            initial_reconstructor: Some(matrix),
+            reconstructed_schema: schemas::CONTROLLER_RESIDUAL_ERROR_V1.into(),
+            coefficient_storage: "fp32".into(),
+        })
+        .unwrap();
+    let filter = BiquadCascadePlan::new(vec![1., 0.25, 0., 0., 0.], RECONSTRUCTED, 1, 1).unwrap();
+    let prepare = |minimum_mean_pupil_intensity| {
+        let mut builder = CudaGraphBuilder::new(0).unwrap();
+        let raw = builder.input_u16(PIXELS).unwrap();
+        let calibrated = builder
+            .pixel_calibration_u16_f32(&raw, &calibration)
+            .unwrap();
+        let pupils = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+            image_size: (4, 65),
+            pupil_size: (1, 64),
+            pupil_origins: vec![[0, 0], [1, 0], [2, 0], [3, 0]],
+            pupil_mask: None,
+            ordered_sum: false,
+            parallel_sum: true,
+            minimum_mean_pupil_intensity,
+        })
+        .unwrap();
+        CudaExecutionGroup::new(
+            0,
+            vec![
+                CudaGroupNode {
+                    stage: CudaGroupStage::Calibration(Box::new(
+                        builder.build_host(raw, calibrated).unwrap(),
+                    )),
+                    inputs: vec![External],
+                    outputs: vec![false],
+                },
+                CudaGroupNode {
+                    stage: CudaGroupStage::Pupils(Box::new(
+                        CudaPyramidPupils::image(0, pupils.plan()).unwrap(),
+                    )),
+                    inputs: vec![Link { node: 0, port: 0 }],
+                    outputs: vec![true, true],
+                },
+                CudaGroupNode {
+                    stage: CudaGroupStage::Reconstructor(Box::new(
+                        CudaPyramidReconstructor::pupil(0, reconstruction.plan()).unwrap(),
+                    )),
+                    inputs: vec![Link { node: 1, port: 0 }],
+                    outputs: vec![true],
+                },
+                CudaGroupNode {
+                    stage: copy(RECONSTRUCTED),
+                    inputs: vec![Link { node: 2, port: 0 }],
+                    outputs: vec![false],
+                },
+                CudaGroupNode {
+                    stage: CudaGroupStage::Biquad(Box::new(
+                        CudaBiquadCascade::new(0, &filter).unwrap(),
+                    )),
+                    inputs: vec![Link { node: 3, port: 0 }],
+                    outputs: vec![true],
+                },
+            ],
+        )
+        .unwrap()
+    };
+    let mut bounded = prepare(Some(FLOOR));
+    let mut validated = prepare(None);
+    let frame = |sample| {
+        let mut frame = [sample; PIXELS];
+        frame[..2].copy_from_slice(&[3, 0]);
+        frame
+    };
+    let check =
+        |bounded: &mut CudaExecutionGroup, validated: &mut CudaExecutionGroup, input: &[u16]| {
+            assert!(
+                bounded
+                    .process_publication(AlgorithmInput::U16(input))
+                    .unwrap()
+            );
+            assert!(validated.process_u16(input).unwrap());
+            for (node, port) in [(1, 0), (1, 1), (2, 0), (4, 0)] {
+                assert_eq!(bounded.output(node, port), validated.output(node, port));
+            }
+            assert_eq!(
+                bounded.output(2, 0).unwrap(),
+                &bounded.output(1, 0).unwrap()[..RECONSTRUCTED],
+            );
+        };
+
+    // Uniformly chosen ADC codes yield the adjacent FP32 means around
+    // the inclusive floor after rounding the full reduction.
+    check(&mut bounded, &mut validated, &frame(2));
+    assert_eq!(bounded.output(1, 1).unwrap(), [FLOOR.next_up()]);
+    assert_eq!(bounded.output(4, 0).unwrap(), [0.0; RECONSTRUCTED]);
+    let mut unbounded_mean = prepare(None);
+    for (sample, mean) in [(0, FLOOR.next_down()), (1, FLOOR)] {
+        assert!(unbounded_mean.process_u16(&frame(sample)).unwrap());
+        assert_eq!(unbounded_mean.output(1, 1).unwrap(), [mean]);
+        assert!(matches!(
+            bounded.process_publication(AlgorithmInput::U16(&frame(sample))),
+            Err(Error::PyramidPixels(PyramidPixelError::InsufficientFlux))
+        ));
+        assert!(bounded.pupil_rejected());
+        assert!(!bounded.uses_standalone());
+        assert_eq!(bounded.output(4, 0), None);
+    }
+
+    // Replace two modest positive samples by large opposite-sign samples
+    // with the same sum. The previous accepted gain governs both products.
+    let mut cancellation = frame(2);
+    cancellation[..2].copy_from_slice(&[u16::MAX, u16::MAX - 3]);
+    check(&mut bounded, &mut validated, &cancellation);
+    assert_eq!(bounded.output(1, 1).unwrap(), [FLOOR.next_up()]);
+    assert_eq!(
+        bounded.output(2, 0).unwrap()[0],
+        (0.5 * f32::from(u16::MAX)) * (1.0 / FLOOR.next_up())
+    );
+    assert!(!bounded.pupil_rejected());
+
+    bounded.reset();
+    validated.reset();
+    check(&mut bounded, &mut validated, &cancellation);
+    assert_eq!(bounded.output(4, 0).unwrap(), [0.0; RECONSTRUCTED]);
 }

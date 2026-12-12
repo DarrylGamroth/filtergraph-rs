@@ -2,6 +2,7 @@
 //! Capture is cold work. A phase selects the same candidate slot in every
 //! double-buffered operation, leaving the previous publication untouched.
 mod dependencies;
+mod pupil_gemv;
 mod pupil_ingress;
 mod readback;
 
@@ -131,6 +132,7 @@ impl GroupGemv {
         // SAFETY: All ports are disjoint, fixed-length device allocations
         // in this context. Preparation supplies the matrix in the layout selected here.
         // The group retains all allocations and serializes replay until idle.
+        // Within capture, dependency-ordered products may share a handle.
         unsafe {
             if gemv.row_major {
                 self.blas
@@ -144,8 +146,8 @@ impl GroupGemv {
 }
 
 struct GroupGemvs {
-    // Each independent GEMV stage needs a private cuBLAS workspace. Linear
-    // chains can share one handle because CUDA executes their GEMVs in order.
+    // Each handle owns one cuBLAS workspace. Only dependency-ordered stages
+    // share scratch because independent capture branches can execute together.
     handles: Vec<GraphResources<GroupGemv>>,
     by_node: Vec<Option<usize>>,
     parallel: bool,
@@ -160,17 +162,21 @@ impl GroupGemvs {
             parallel: (branched || dependencies::has_pixel_reader(nodes))
                 && dependencies::available(),
         };
-        for (index, node) in nodes.iter_mut().enumerate() {
-            let uses_gemv = match &node.stage {
+        let inputs: Vec<_> = nodes.iter().map(|node| node.inputs.as_slice()).collect();
+        let eligible: Vec<_> = nodes
+            .iter()
+            .map(|node| match &node.stage {
                 CudaGroupStage::Reconstructor(d) => d.group_matrix().is_some(),
                 CudaGroupStage::Dense(d) => d.group_matrix().is_some(),
                 CudaGroupStage::Projection(d) => d.group_uses_gemv(),
                 _ => false,
-            };
-            if !uses_gemv {
-                continue;
-            }
-            if (branched && groups.parallel) || groups.handles.is_empty() {
+            })
+            .collect();
+        let slots =
+            dependencies::gemv_workspace_slots(&inputs, &eligible, branched && groups.parallel);
+        for (index, (node, slot)) in nodes.iter_mut().zip(slots).enumerate() {
+            let Some(slot) = slot else { continue };
+            if slot == groups.handles.len() {
                 match GroupGemv::new(stream) {
                     Ok(gemv) => groups
                         .handles
@@ -182,7 +188,7 @@ impl GroupGemvs {
             if let CudaGroupStage::Projection(d) = &mut node.stage {
                 d.prepare_group_extrapolation()?;
             }
-            groups.by_node[index] = Some(groups.handles.len() - 1);
+            groups.by_node[index] = Some(slot);
         }
         Ok(groups)
     }
@@ -278,6 +284,7 @@ impl CudaGroupStage {
         phase: Phase,
         execution: &DeviceBuffer<u32>,
         gemv: Option<&'a GroupGemv>,
+        bounded_pupil_input: bool,
         ingress: Option<&PupilIngress>,
     ) -> Result<Step<'a>, Error> {
         match self {
@@ -302,21 +309,26 @@ impl CudaGroupStage {
                 if let Some(gemv) = gemv
                     && let Some(matrix) = d.group_matrix()
                 {
-                    let blocks = (step.input[1].max(step.outputs[0][1]) as u32).div_ceil(THREADS);
                     step.gemv_before(0, matrix, step.input, step.outputs[0], false);
                     step.kernels.clear();
-                    step.kernels.push((
-                        &gemv.validate,
-                        blocks,
-                        Arguments {
-                            slices: vec![
-                                step.input,
-                                step.outputs[0],
-                                step.status.expect("validated GEMV status"),
-                            ],
-                            scalars: vec![GEMV_OPERAND_BOUND.to_bits()],
-                        },
-                    ));
+                    if bounded_pupil_input && pupil_gemv::finite_product(step.input[1]) {
+                        step.status = None;
+                    } else {
+                        let blocks =
+                            (step.input[1].max(step.outputs[0][1]) as u32).div_ceil(THREADS);
+                        step.kernels.push((
+                            &gemv.validate,
+                            blocks,
+                            Arguments {
+                                slices: vec![
+                                    step.input,
+                                    step.outputs[0],
+                                    step.status.expect("validated GEMV status"),
+                                ],
+                                scalars: vec![GEMV_OPERAND_BOUND.to_bits()],
+                            },
+                        ));
+                    }
                 }
                 Ok(step)
             }
@@ -595,14 +607,19 @@ impl Boundary {
                 }
                 let gemv = gemvs.get(index);
                 let mut products = step.gemvs.iter().peekable();
-                for (index, (kernel, blocks, arguments)) in step.kernels.into_iter().enumerate() {
-                    if products
+                let mut enqueue_products = |index| -> Result<(), Error> {
+                    while products
                         .peek()
                         .is_some_and(|product| product.before == index)
                     {
                         gemv.ok_or(Error::Invalid("missing group cuBLAS handle"))?
                             .enqueue(products.next().expect("validated matrix product"))?;
                     }
+                    Ok(())
+                };
+                let kernel_count = step.kernels.len();
+                for (index, (kernel, blocks, arguments)) in step.kernels.into_iter().enumerate() {
+                    enqueue_products(index)?;
                     arguments.launch(kernel, blocks, stream)?;
                     // Whole-image normalization reads only the previous gain.
                     // Its second kernel never modifies the normalized pixels.
@@ -613,8 +630,11 @@ impl Boundary {
                         dependencies.after_pupil_pixels()?;
                     }
                 }
+                // For a GEMV with no trailing validation, its own captured
+                // frontier supplies the edges to consumers and readback.
+                enqueue_products(kernel_count)?;
                 if products.next().is_some() {
-                    return Err(Error::Invalid("group matrix product lacks validation"));
+                    return Err(Error::Invalid("invalid group matrix product order"));
                 }
                 if let Some(dependencies) = &mut dependencies {
                     dependencies.after_node()?;
@@ -754,6 +774,7 @@ impl CudaExecutionGroup {
         let gemvs = GroupGemvs::new(&stream, &mut nodes)?;
         let lifecycle = lock_lifecycle();
         let ingress = PupilIngress::prepare(&nodes, &stream)?;
+        let bounded_pupil_output = pupil_gemv::bounded_pupil_output(&nodes);
         let mut execution = Vec::new();
         let mut graphs = Vec::new();
         let mut boundary = None;
@@ -772,7 +793,15 @@ impl CudaExecutionGroup {
                 .enumerate()
                 .map(|(index, node)| {
                     let ingress = ingress.as_ref().filter(|_| index < 2);
-                    node.stage.step(phase, &control, gemvs.get(index), ingress)
+                    let bounded_pupil_input =
+                        bounded_pupil_output.is_some_and(|source| node.inputs == [source]);
+                    node.stage.step(
+                        phase,
+                        &control,
+                        gemvs.get(index),
+                        bounded_pupil_input,
+                        ingress,
+                    )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             if phase.initial {
@@ -1007,6 +1036,7 @@ impl CudaExecutionGroup {
         self.phase = PHASES[self.phase].slot;
         self.reentry |= self.fallback;
         self.fallback = false;
+        self.withdrawn = false;
         self.forget_member_resets();
     }
 
