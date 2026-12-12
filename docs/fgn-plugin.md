@@ -134,7 +134,7 @@ Other instances may submit transfers separately.
 
 ### Connected CUDA replay
 
-On a PipeWireAO host with the experimental `spa_fgn_prepare_group_v1`
+On a PipeWireAO host with the experimental `spa_fgn_prepare_group`
 extension, add this option **inside** the existing `filter.graph` object.
 Keep the nodes, links, startup parameters and feedback connections unchanged.
 
@@ -158,25 +158,33 @@ vector offsets and linear combinations, closed-loop correction and integration,
 mirror projection in either direction, VDM shape offsets, system flat,
 engineering offsets, PDM and tip/tilt command conditioning, and FP32 array copy.
 The plugin can publish fixed correction roles and current offsets from the
-adopted science plans. Input-dependent scheduling, priming, measurement sources,
-acquisition-triggered resets and sample rejection require ordinary execution.
+adopted science plans. Input-dependent scheduling, priming, measurement sources
+and acquisition-triggered resets require ordinary execution. Sample rejection
+requires explicit host and plugin support for grouping, described below.
 A mixed CPU/CUDA chain can group a compatible CUDA segment.
 
-The first member callback stages the input, launches one CUDA Graph and
-synchronizes the stream once. Later callbacks publish cached host outputs
-with the usual FGN chunk and metadata checks. A host that offers the
-optional `spa_fgn_prepare_group_v2` hook can publish an eligible whole graph
-in one callback. Eligible outputs preserve metadata from the current input
-and carry fixed-width device results. The host validates the payload and
-metadata layouts before replay and commits the output sizes together.
-Incompatible layouts can use the member callbacks for that frame. A host
-with only the version 1 hook uses the same CUDA execution group.
+The host passes writable execution storage to request whole-graph
+publication. This path stages one input and publishes all fixed-width
+device results in one callback. The host validates layouts before replay,
+preserves the current input metadata and commits output sizes together.
+
+A null execution pointer requests grouped member callbacks, for example
+when a fixed correction role is visible. The first member stages the
+input, launches one CUDA Graph and synchronizes the stream once. Later
+callbacks publish cached outputs with the usual chunk and metadata checks.
+The host can also use these callbacks for a frame with incompatible layouts.
+
+A sample-rejecting descriptor can only join a complete graph in either mode.
+On rejection the host withdraws all outputs and skips feedback. This rule
+also applies to a pupil node with no minimum configured because the flag
+describes the descriptor's capabilities.
 
 GPU consumers read producer buffers directly. With a CUDA 12.3 or later
 driver, capture permits independent stages to execute concurrently. Each
 stage waits for all same-frame producers, and each concurrent matrix stage
 has a private cuBLAS workspace. Readback waits for all stage branches.
-A linear chain or an older driver uses serial capture. An FP32 copy used for
+Older drivers use serial capture. Linear chains share one cuBLAS workspace
+even when pupil processing overlaps reconstruction. An FP32 copy used for
 observation can share the source download. Its host port retains separate
 storage. A group with at least four distinct host-visible values packs the
 status and outputs for one download. Smaller groups copy the status and
@@ -191,8 +199,11 @@ still accepts a full detector frame. A published calibration image or
 another consumer of the calibration output keeps full-image calibration.
 
 Complete-image pupil processing gathers detector coordinates in parallel and
-sums them in declaration order so normalization retains the original rounding
-and failure behavior. Eligible FP32 pupil reconstruction and mirror projection
+uses the configured [pupil mean](algorithm-declaration-contract.md#pyramid-pupil-mean-and-minimum-flux).
+With branch capture, readers of normalized pixels can
+start while the reduction computes the next gain. These pixels depend on
+the previous gain. Mean readers wait for the sum, and every publication waits
+for the mean and all status checks. Eligible FP32 pupil reconstruction and mirror projection
 matrices use cuBLAS in the group. The cuBLAS and ordered kernels can round
 differently. A magnitude guard ensures finite partial sums in either order.
 Inputs outside the guard replay
@@ -202,8 +213,16 @@ signed zero. Small and ineligible matrices use the existing CUDA kernels.
 
 Each of two alternating device slots has a cold-start and a steady-state
 executable. Reset selects cold start with zero feedback in the next slot
-and retains the previous publication. A numerical error discards the
-candidate and retries the same frame through the ordinary CUDA callbacks.
+and retains the previous publication. When the first failing node reports
+insufficient pupil flux and follows only optional detector calibration,
+whole-graph publication discards the candidate without advancing the
+device slot or host feedback. Grouped member callbacks also retain capture
+when the pupil is first or follows private calibration. They report rejection
+at the pupil callback. If calibration itself is visible, member callbacks
+replay sequentially to publish the earlier result. After in-place withdrawal
+the next exposure reuses the captured graph.
+Other numerical errors discard the candidate and trigger a retry of the
+same frame through the ordinary CUDA callbacks.
 Whole-group publication returns a retry result before writing any payload.
 The host sees the first failing node and keeps earlier successful
 publications. Subsequent frames use ordinary callbacks until all members
@@ -242,7 +261,14 @@ This path is experimental and does not meet the nonblocking execution and
 adoption requirements in CAL-DECL-007 and CAL-PROP-008. Verify end-to-end
 latency under the target load before considering instrument use.
 
-## SCC residual sample rejection
+## Sample rejection
+
+With `minimum_mean_pupil_intensity` configured, `pyramid-pupil-image-f32`
+rejects a mean at or below the floor. PipeWireAO 4.0.11 or later can
+withdraw every output for that cycle and retain the previous feedback.
+The next usable exposure uses the last accepted gain. Non-finite input,
+overflow and layout errors retain their process failure behavior. A rejected
+sample does not renew the receiver's command lease.
 
 `scc-pixel-residual-f32` rejects the graph sample when `pair-status` is
 priming or unrecognized, or when too few selected pixels are valid. In

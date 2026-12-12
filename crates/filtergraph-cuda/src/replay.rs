@@ -159,9 +159,7 @@ impl Prepared {
             .as_mut_slice()
             .copy_from_slice(&image[..image_extent]);
         self.launch()?;
-        if self.staging.status.as_slice()[0] != 0 {
-            return Err(Error::InvalidPupil);
-        }
+        self.pipeline.pyramid.check_status(self.staging.status[0])?;
         let output = self.staging.reconstructed.as_slice();
         if output.iter().any(|v| !v.is_finite()) {
             return Err(Error::NonFiniteReconstruction);

@@ -4,8 +4,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
 use filtergraph_algorithms::{
-    AlgorithmInput, AlgorithmPlan, DeclarationParameterError, DeclarationProcessError,
-    PyramidPixelError, PyramidPixelImageError, PyramidPixelImagePlan,
+    AlgorithmDeclaration, AlgorithmInput, AlgorithmPlan, DeclarationParameterError,
+    DeclarationProcessError, PyramidPixelError, PyramidPixelImageError, PyramidPixelImagePlan,
     PyramidPixelImagePreparationError, PyramidPixelImageProcessError, PyramidPixelOutput,
     PyramidPixelPlan, PyramidPupilImageF32, PyramidPupilImageF32Configuration,
     RegionExtractionPlan, RegionPixels, RegionPixelsMut,
@@ -56,6 +56,9 @@ fn portable_pyramid_declaration_matches_materialized_and_image_view_execution() 
     let normalization = PyramidPixelPlan::new(mask.clone()).unwrap();
     let direct = PyramidPixelImagePlan::new(pupil_regions.clone(), normalization.clone()).unwrap();
     let mut declared = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        ordered_sum: false,
+        parallel_sum: false,
+        minimum_mean_pupil_intensity: None,
         pupil_origins: origins.map(|(row, column)| [row, column]).to_vec(),
         pupil_mask: Some(mask),
         image_size: (4, 4),
@@ -177,6 +180,9 @@ fn declaration_adopts_irregular_runs_and_new_origins_without_resetting_gain() {
     new_mask[38..55].fill(true);
     new_mask[97..114].fill(true);
     let mut declared = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        ordered_sum: false,
+        parallel_sum: false,
+        minimum_mean_pupil_intensity: None,
         image_size,
         pupil_size,
         pupil_origins: origins.map(|(row, column)| [row, column]).to_vec(),
@@ -252,6 +258,9 @@ fn later_chunk_failure_writes_only_the_finite_prefix_and_keeps_the_gain() {
     let mut mask = vec![true; 80];
     mask[79] = false;
     let mut declared = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        ordered_sum: false,
+        parallel_sum: false,
+        minimum_mean_pupil_intensity: None,
         image_size: (8, 40),
         pupil_size: (2, 40),
         pupil_origins: vec![[0, 0], [2, 0], [4, 0], [6, 0]],
@@ -312,6 +321,9 @@ fn later_chunk_failure_writes_only_the_finite_prefix_and_keeps_the_gain() {
 #[test]
 fn selected_runs_use_the_small_pupil_gain_from_the_previous_frame() {
     let mut pupil = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        ordered_sum: false,
+        parallel_sum: false,
+        minimum_mean_pupil_intensity: None,
         image_size: (8, 4),
         pupil_size: (2, 4),
         pupil_origins: vec![[0, 0], [2, 0], [4, 0], [6, 0]],
@@ -333,4 +345,195 @@ fn selected_runs_use_the_small_pupil_gain_from_the_previous_frame() {
     PyramidPupilImageF32::process(&mut pupil, &image, &mut selected, &mut mean).unwrap();
     assert_eq!(selected, [1.0 / expected_mean; 32]);
     assert_eq!(mean, [1.0]);
+}
+
+#[test]
+fn ordered_small_image_keeps_the_next_exposure_overflow_after_rebinding() {
+    let mut pupil = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        image_size: (64, 16),
+        pupil_size: (16, 16),
+        pupil_origins: vec![[0, 0], [16, 0], [32, 0], [48, 0]],
+        pupil_mask: None,
+        ordered_sum: true,
+        parallel_sum: false,
+        minimum_mean_pupil_intensity: None,
+    })
+    .unwrap();
+    let origins = [0u32, 0, 16, 0, 32, 0, 48, 0];
+    assert_eq!(
+        pupil.replace_parameter(3, AlgorithmInput::from(&origins[..])),
+        Some(Ok(()))
+    );
+    assert_eq!(
+        pupil.replace_parameter(4, AlgorithmInput::from(&[true; 256][..])),
+        Some(Ok(()))
+    );
+    // A widened or reassociated sum would retain some of the small values.
+    let mut image = [2.0_f32.powi(-17); 1024];
+    image[0] = 512.;
+    let mut pixels = [0.; 1024];
+    let mut mean = [0.];
+    PyramidPupilImageF32::process(&mut pupil, &image, &mut pixels, &mut mean).unwrap();
+    assert_eq!(mean, [0.5]);
+    let committed = *pupil.workspace();
+    image.fill(0.);
+    image[0] = 2.0_f32.powi(127);
+    assert_eq!(
+        PyramidPupilImageF32::process(&mut pupil, &image, &mut pixels, &mut mean),
+        Err(DeclarationProcessError::Algorithm(
+            PyramidPixelImageProcessError::Algorithm(PyramidPixelImageError::Pyramid(
+                PyramidPixelError::NonFiniteOutput { index: 0 },
+            )),
+        )),
+    );
+    assert_eq!(pupil.workspace(), &committed);
+    image.fill(1.);
+    PyramidPupilImageF32::process(&mut pupil, &image, &mut pixels, &mut mean).unwrap();
+    assert_eq!(pixels, [2.; 1024]);
+}
+
+fn parallel_configuration() -> PyramidPupilImageF32Configuration {
+    PyramidPupilImageF32Configuration {
+        image_size: (4, 65),
+        pupil_size: (1, 65),
+        pupil_origins: vec![[0, 0], [1, 0], [2, 0], [3, 0]],
+        pupil_mask: None,
+        ordered_sum: false,
+        parallel_sum: true,
+        minimum_mean_pupil_intensity: Some(0.5),
+    }
+}
+
+#[test]
+fn fixed_tree_uses_declared_lanes_and_double_precision_before_rounding() {
+    let mut pupil = PyramidPupilImageF32::prepare(parallel_configuration()).unwrap();
+    let mut image = [0.; 260];
+    // Lane 0 visits 0 and 256 first. Adding lane 128 before lane 64
+    // cancels the large term. Adjacent-pair and serial sums lose the 260.
+    image[0] = 2.0_f32.powi(65);
+    image[256] = 1.;
+    image[128] = -image[0];
+    image[64] = 260.;
+    let mut pixels = [9.; 260];
+    let mut mean = [9.];
+    assert_eq!(
+        allocation_activity(|| {
+            PyramidPupilImageF32::process(&mut pupil, &image, &mut pixels, &mut mean).unwrap();
+        }),
+        (0, 0)
+    );
+    assert_eq!(mean, [1.]);
+    assert_eq!(pixels, [0.; 260]);
+    // A Float32 tree loses the unit before cancellation.
+    image[0] = 2.0_f32.powi(30);
+    image[128] = -image[0];
+    PyramidPupilImageF32::process(&mut pupil, &image, &mut pixels, &mut mean).unwrap();
+    assert_eq!(pixels, image);
+    assert_eq!(mean, [(261.0_f64 / 260.0) as f32]);
+}
+
+#[test]
+fn flux_rejection_keeps_outputs_and_history_in_every_mode() {
+    for (ordered_sum, parallel_sum) in [(false, false), (true, false), (false, true)] {
+        let mut config = parallel_configuration();
+        config.ordered_sum = ordered_sum;
+        config.parallel_sum = parallel_sum;
+        let mut pupil = PyramidPupilImageF32::prepare(config).unwrap();
+        let mut pixels = [5.; 260];
+        let mut mean = [5.];
+        PyramidPupilImageF32::process(&mut pupil, &[2.; 260], &mut pixels, &mut mean).unwrap();
+        let before = *pupil.workspace();
+        let origins = [3u32, 0, 1, 0, 0, 0, 2, 0];
+        assert_eq!(
+            pupil.replace_parameter(3, AlgorithmInput::from(&origins[..])),
+            Some(Ok(()))
+        );
+        assert_eq!(
+            pupil.replace_parameter(4, AlgorithmInput::from(&[true; 65][..])),
+            Some(Ok(()))
+        );
+        for intensity in [-1., 0., f32::from_bits(1), 0.5_f32.next_down(), 0.5] {
+            let mut image = [intensity; 260];
+            // Ordinary FP32 summation can move one-ULP neighbours across
+            // the boundary. The fixed wide reduction must distinguish them.
+            if !parallel_sum && intensity == 0.5_f32.next_down() {
+                image.fill(0.25);
+            }
+            pixels.fill(-11.);
+            mean.fill(-12.);
+            let error = PyramidPupilImageF32::process(&mut pupil, &image, &mut pixels, &mut mean)
+                .unwrap_err();
+            assert!(PyramidPupilImageF32::SAMPLE_REJECTION.unwrap()(&error));
+            assert_eq!(
+                error,
+                DeclarationProcessError::Algorithm(PyramidPixelImageProcessError::Algorithm(
+                    PyramidPixelImageError::Pyramid(PyramidPixelError::InsufficientFlux)
+                ))
+            );
+            assert_eq!(pixels, [-11.; 260]);
+            assert_eq!(mean, [-12.]);
+            assert_eq!(*pupil.workspace(), before);
+        }
+        let next = if parallel_sum { 0.5_f32.next_up() } else { 1.0 };
+        PyramidPupilImageF32::process(&mut pupil, &[next; 260], &mut pixels, &mut mean).unwrap();
+        assert_eq!(pixels, [next * 0.5; 260]);
+        assert_eq!(mean, [next]);
+    }
+}
+
+#[test]
+fn flux_floor_is_optional_and_checked_before_reciprocal() {
+    let mut c = parallel_configuration();
+    c.ordered_sum = true;
+    assert!(PyramidPupilImageF32::prepare(c).is_err());
+    for floor in [-1., f32::NAN, f32::NEG_INFINITY, f32::INFINITY] {
+        let mut c = parallel_configuration();
+        c.minimum_mean_pupil_intensity = Some(floor);
+        assert!(PyramidPupilImageF32::prepare(c).is_err());
+    }
+    for floor in [None, Some(0.)] {
+        let mut c = parallel_configuration();
+        c.minimum_mean_pupil_intensity = floor;
+        let mut p = PyramidPupilImageF32::prepare(c).unwrap();
+        let mut pixels = [0.; 260];
+        let mut mean = [0.];
+        assert_eq!(
+            PyramidPupilImageF32::process(&mut p, &[0.; 260], &mut pixels, &mut mean).is_ok(),
+            floor.is_none()
+        );
+        let error = |failure| {
+            Err(DeclarationProcessError::Algorithm(
+                PyramidPixelImageProcessError::Algorithm(PyramidPixelImageError::Pyramid(failure)),
+            ))
+        };
+        for (prefix, expected) in [
+            (
+                [f32::MAX, f32::MAX, f32::NAN],
+                PyramidPixelError::NonFiniteMean,
+            ),
+            (
+                [f32::NAN, f32::MAX, f32::MAX],
+                PyramidPixelError::NonFiniteInput { pupil: 0, pixel: 0 },
+            ),
+        ] {
+            let mut image = [0.; 260];
+            image[..3].copy_from_slice(&prefix);
+            assert!(!PyramidPupilImageF32::SAMPLE_REJECTION.unwrap()(
+                &error(expected).unwrap_err()
+            ));
+            assert_eq!(
+                PyramidPupilImageF32::process(&mut p, &image, &mut pixels, &mut mean),
+                error(expected)
+            );
+        }
+        assert_eq!(
+            PyramidPupilImageF32::process(
+                &mut p,
+                &[f32::from_bits(1); 260],
+                &mut pixels,
+                &mut mean
+            ),
+            error(PyramidPixelError::NonFiniteNormalizationGain)
+        );
+    }
 }

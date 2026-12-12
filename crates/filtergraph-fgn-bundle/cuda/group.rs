@@ -76,10 +76,21 @@ impl Member {
             } else {
                 AlgorithmInput::F32(inputs.take::<f32>()?)
             };
-            let result = context::preserve(|| match input {
-                AlgorithmInput::U16(values) => Ok(group.process_u16(values)?),
-                AlgorithmInput::F32(values) => Ok(group.process_f32(values)?),
-                _ => Err(Failure::Invalid),
+            let result = context::preserve(|| {
+                if let AlgorithmInput::U16(values) = input {
+                    // A visible calibration must still publish its ordinary
+                    // result before the host reaches a rejecting pupil.
+                    if !matches!(self.outputs.as_slice(), [Output::Internal]) {
+                        return Ok(group.process_u16(values)?);
+                    }
+                    // Private calibration has no history or payload to commit.
+                    // Let the pupil callback report its own rejection below.
+                    return match group.process_publication(input) {
+                        Err(Error::PyramidPixels(PyramidPixelError::InsufficientFlux)) => Ok(true),
+                        result => Ok(result?),
+                    };
+                }
+                Ok(group.process_publication(input)?)
             });
             if matches!(result, Err(Failure::Device)) {
                 group.fault();
@@ -109,6 +120,9 @@ impl Member {
         }
         if group.uses_standalone() {
             return execute::<D>(group, self.index, inputs, outputs);
+        }
+        if self.index == 1 && D::NAME == PyramidPupilImageF32::NAME && group.pupil_rejected() {
+            return Err(Failure::Rejected);
         }
         for (index, (port, source)) in D::PORTS
             .iter()
@@ -472,7 +486,7 @@ unsafe fn admit(
         members,
         publication,
     } = context::preserve(|| {
-        // SAFETY: all instances obey the common v1/v2 host contract.
+        // SAFETY: all instances obey the group admission contract.
         unsafe { prepare(nodes, direct) }.map_err(|_| Failure::Invalid)
     })?;
     // The original CUDA context is restored before installing any members.
@@ -559,9 +573,13 @@ unsafe extern "C" fn publish(
             // lends the corresponding aligned initialized payload.
             unsafe {
                 if publication.raw {
-                    replay(input, bytes, |values| group.process_u16(values))
+                    replay(input, bytes, |values| {
+                        group.process_publication(AlgorithmInput::U16(values))
+                    })
                 } else {
-                    replay(input, bytes, |values| group.process_f32(values))
+                    replay(input, bytes, |values| {
+                        group.process_publication(AlgorithmInput::F32(values))
+                    })
                 }
             }
         });
@@ -590,6 +608,7 @@ unsafe extern "C" fn publish(
     }));
     match result {
         Ok(Ok(status)) => status,
+        Ok(Err(Failure::Rejected)) => abi::SAMPLE_REJECTED,
         // The member adapter maps process failures to EINVAL.
         Ok(Err(_)) => -abi::EINVAL,
         Err(_) => -abi::EFAULT,
@@ -602,14 +621,18 @@ unsafe extern "C" fn destroy_publication(data: *mut c_void) {
     drop(unsafe { Box::from_raw(data.cast::<Publication>()) });
 }
 
-#[unsafe(no_mangle)]
-/// Admit an eligible graph for optional whole-group publication.
+/// Prepare grouped member callbacks or, with execution storage, whole-graph publication.
+///
 /// # Safety
-/// The v1 admission contract applies. The host checks layouts and metadata,
-/// lends exact, disjoint payload ranges, and commits their sizes on success.
-/// The host owns the initialized execution descriptor on success and calls
-/// its destroy function once before destroying the member instances.
-pub unsafe extern "C" fn spa_fgn_prepare_group_v2(
+/// The host lends initialized arrays, descriptors and their live instances
+/// after startup adoption and before processing or reset. It serializes member
+/// callbacks in order and freezes configuration after successful admission.
+/// A non-null execution pointer must be writable. On success the host checks
+/// layouts, lends exact disjoint payloads, commits sizes only on success and
+/// destroys the execution descriptor once before any member cleanup.
+/// On sample rejection it withdraws all outputs and skips feedback.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn spa_fgn_prepare_group(
     nodes: *const abi::GroupNode,
     n: u32,
     execution: *mut abi::GroupExecution,
@@ -617,19 +640,20 @@ pub unsafe extern "C" fn spa_fgn_prepare_group_v2(
     if nodes.is_null()
         || !nodes.is_aligned()
         || !(2..=1024).contains(&n)
-        || execution.is_null()
-        || !execution.is_aligned()
+        || (!execution.is_null() && !execution.is_aligned())
     {
         return -abi::ENOTSUP;
     }
+    let direct = !execution.is_null();
     let result = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: the host lends the initialized nodes and live, quiescent instances.
         let nodes = unsafe { std::slice::from_raw_parts(nodes, n as usize) };
-        // SAFETY: same host contract as the v1 path.
-        unsafe { admit(nodes, true) }
+        // SAFETY: each paired instance is live, quiescent and exclusive.
+        unsafe { admit(nodes, direct) }
     }));
     match result {
-        Ok(Ok(Some(publication))) => {
+        Ok(Ok(None)) if !direct => 0,
+        Ok(Ok(Some(publication))) if direct => {
             // SAFETY: the host lends writable execution descriptor storage.
             unsafe {
                 execution.write(abi::GroupExecution {
@@ -641,33 +665,6 @@ pub unsafe extern "C" fn spa_fgn_prepare_group_v2(
             0
         }
         Ok(_) => -abi::ENOTSUP,
-        Err(_) => -abi::EFAULT,
-    }
-}
-
-/// Optional FGN local group extension, called by a quiescent control host.
-///
-/// # Safety
-/// All arrays and descriptors must remain live throughout the call.
-/// Each instance must have been instantiated by its paired descriptor.
-/// Startup transactions must already be adopted. No process/reset callback may
-/// have occurred and no callback may overlap this call. The host must serialize
-/// subsequent callbacks for all members, retain their order, and reject runtime
-/// updates to admitted groups. `-ENOTSUP` leaves every workspace unchanged.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn spa_fgn_prepare_group_v1(nodes: *const abi::GroupNode, n: u32) -> i32 {
-    if nodes.is_null() || !nodes.is_aligned() || !(2..=1024).contains(&n) {
-        return -abi::ENOTSUP;
-    }
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: the host lends the initialized nodes and live, quiescent instances.
-        let nodes = unsafe { std::slice::from_raw_parts(nodes, n as usize) };
-        // SAFETY: all instances obey the documented v1 contract.
-        unsafe { admit(nodes, false) }.map(drop)
-    }));
-    match result {
-        Ok(Ok(())) => 0,
-        Ok(Err(_)) => -abi::ENOTSUP,
         Err(_) => -abi::EFAULT,
     }
 }
@@ -692,7 +689,7 @@ mod tests {
     fn declines_empty_and_oversized_groups_without_cuda() {
         // SAFETY: null is explicitly admitted as a declined optional request.
         assert_eq!(
-            unsafe { spa_fgn_prepare_group_v1(std::ptr::null(), 0) },
+            unsafe { spa_fgn_prepare_group(std::ptr::null(), 0, std::ptr::null_mut()) },
             -abi::ENOTSUP
         );
         let node = abi::GroupNode {
@@ -705,7 +702,7 @@ mod tests {
         };
         // SAFETY: n > 1024 is rejected without dereferencing the array.
         assert_eq!(
-            unsafe { spa_fgn_prepare_group_v1(&node, 1025) },
+            unsafe { spa_fgn_prepare_group(&node, 1025, std::ptr::null_mut()) },
             -abi::ENOTSUP
         );
     }
@@ -729,9 +726,89 @@ mod tests {
         // SAFETY: arrays are live; the invalid forward edge is rejected before
         // instance access. This needs neither an initialized plugin nor CUDA.
         assert_eq!(
-            unsafe { spa_fgn_prepare_group_v1(nodes.as_ptr(), 2) },
+            unsafe { spa_fgn_prepare_group(nodes.as_ptr(), 2, std::ptr::null_mut()) },
             -abi::ENOTSUP
         );
+    }
+
+    #[test]
+    #[ignore = "requires CUDA"]
+    fn member_callbacks_reject_at_pupil_and_keep_capture() {
+        let pupil = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+            image_size: (4, 1),
+            pupil_size: (1, 1),
+            pupil_origins: vec![[0, 0], [1, 0], [2, 0], [3, 0]],
+            pupil_mask: None,
+            ordered_sum: false,
+            parallel_sum: true,
+            minimum_mean_pupil_intensity: Some(1.),
+        })
+        .unwrap();
+        let plan = PixelCalibrationPlan::new([1.; 4], [0.; 4]).unwrap();
+        let group = Device::capture(|| {
+            let mut builder = CudaGraphBuilder::new(0)?;
+            let input = builder.input_u16(4)?;
+            let calibrated = builder.pixel_calibration_u16_f32(&input, &plan)?;
+            CudaExecutionGroup::new(
+                0,
+                vec![
+                    CudaGroupNode {
+                        stage: CudaGroupStage::Calibration(Box::new(
+                            builder.build_host(input, calibrated)?,
+                        )),
+                        inputs: vec![CudaGroupInput::External],
+                        outputs: vec![false],
+                    },
+                    CudaGroupNode {
+                        stage: CudaGroupStage::Pupils(Box::new(CudaPyramidPupils::image(
+                            0,
+                            pupil.plan(),
+                        )?)),
+                        inputs: vec![CudaGroupInput::Link { node: 0, port: 0 }],
+                        outputs: vec![true, true],
+                    },
+                ],
+            )
+        })
+        .unwrap();
+        let shared = Arc::new(AtomicCell::new(Some(group)));
+        let calibration = Member {
+            shared: shared.clone(),
+            index: 0,
+            outputs: vec![Output::Internal],
+        };
+        let pupils = Member {
+            shared: shared.clone(),
+            index: 1,
+            outputs: vec![Output::Device, Output::Device],
+        };
+        let mut calibrated = [0.; 4];
+        let mut pixels = [0.; 4];
+        let mut mean = [0.];
+        for value in [2u16, 1, 0, 4] {
+            calibration
+                .process::<PixelCalibrationU16F32>(
+                    AlgorithmInputs::new(&[AlgorithmInput::U16(&[value; 4])]),
+                    AlgorithmOutputs::new(&mut [AlgorithmOutput::F32(Some(&mut calibrated))]),
+                )
+                .unwrap();
+            let result = pupils.process::<PyramidPupilImageF32>(
+                AlgorithmInputs::new(&[AlgorithmInput::F32(&calibrated)]),
+                AlgorithmOutputs::new(&mut [
+                    AlgorithmOutput::F32(Some(&mut pixels)),
+                    AlgorithmOutput::F32(Some(&mut mean)),
+                ]),
+            );
+            if value <= 1 {
+                assert!(matches!(result, Err(Failure::Rejected)));
+                assert_eq!(mean, [2.]);
+            } else {
+                result.unwrap();
+                assert_eq!(mean, [value as f32]);
+            }
+            assert!(!Borrowed::take(&shared).unwrap().graph().uses_standalone());
+        }
+        assert_eq!(pixels, [2.; 4]);
     }
 
     #[test]
@@ -943,16 +1020,22 @@ mod tests {
             let execution = if direct {
                 let mut execution = std::mem::MaybeUninit::uninit();
                 assert_eq!(
-                    spa_fgn_prepare_group_v2(nodes.as_ptr(), 2, execution.as_mut_ptr()),
+                    spa_fgn_prepare_group(nodes.as_ptr(), 2, execution.as_mut_ptr()),
                     0
                 );
                 Some(execution.assume_init())
             } else {
-                assert_eq!(spa_fgn_prepare_group_v1(nodes.as_ptr(), 2), 0);
+                assert_eq!(
+                    spa_fgn_prepare_group(nodes.as_ptr(), 2, std::ptr::null_mut()),
+                    0
+                );
                 None
             };
             assert_eq!(current_context(), caller_context);
-            assert_eq!(spa_fgn_prepare_group_v1(nodes.as_ptr(), 2), -abi::ENOTSUP);
+            assert_eq!(
+                spa_fgn_prepare_group(nodes.as_ptr(), 2, std::ptr::null_mut()),
+                -abi::ENOTSUP
+            );
             assert_eq!(current_context(), caller_context);
             let mut format = std::ptr::null();
             assert_eq!(

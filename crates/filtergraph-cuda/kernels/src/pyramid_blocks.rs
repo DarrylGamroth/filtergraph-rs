@@ -2,6 +2,10 @@ use cuda_device::atomic::{AtomicOrdering::Relaxed, DeviceAtomicF32, DeviceAtomic
 use cuda_device::float::{add_rn_f32, div_rn_f32, fma_rn_f32, mul_rn_f32};
 use cuda_device::{DisjointSlice, SharedArray, kernel, launch_contract, thread};
 
+use crate::pyramid::{
+    OrderedPupilSumError, ParallelPupilMean, ordered_pupil_sum, parallel_pupil_mean,
+};
+
 const IMAGE: u32 = 0;
 const READOUT: u32 = 2;
 const UNSELECTED: u32 = u32::MAX;
@@ -74,6 +78,12 @@ pub fn normalize_pyramid_block_f32(
     }
 }
 
+enum ImageMean {
+    Partial,
+    OrderedSum(f32),
+    Parallel(ParallelPupilMean),
+}
+
 #[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
 pub fn complete_pyramid_block_f32(
@@ -92,6 +102,8 @@ pub fn complete_pyramid_block_f32(
     ordered_image: &[f32],
     mean_scale: f32,
     mode: u32,
+    parallel_sum: u32,
+    minimum_mean: f32,
 ) {
     let ordinal = execution[0] as usize;
     let [_, _, mean_start, mean_end, first_selected, end_selected] = blocks[ordinal];
@@ -102,12 +114,17 @@ pub fn complete_pyramid_block_f32(
         return;
     }
     let i = thread::index_1d().get();
-    // Only block zero computes the mean, and all of its lanes help stage
-    // complete images. The discard and commit logic stays in complete_mean.
-    let ordered_sum = if mode == IMAGE && thread::blockIdx_x() == 0 {
-        sum_image(&ordered_image[mean_start as usize..mean_end as usize], i)
+    // Only block zero computes the image mean. Its lanes enter the same
+    // block-wide reduction or ordered sum before lane zero validates it.
+    let image_mean = if mode == IMAGE && thread::blockIdx_x() == 0 {
+        let values = &ordered_image[mean_start as usize..mean_end as usize];
+        if parallel_sum != 0 {
+            ImageMean::Parallel(parallel_pupil_mean(values.len(), mean_scale, |i| values[i]))
+        } else {
+            ImageMean::OrderedSum(sum_image(values, i))
+        }
     } else {
-        f32::NAN
+        ImageMean::Partial
     };
     if i == 0 && (mode != READOUT || last) {
         complete_mean(
@@ -121,7 +138,8 @@ pub fn complete_pyramid_block_f32(
             status,
             mean_scale,
             mode,
-            ordered_sum,
+            minimum_mean,
+            image_mean,
             ordinal == 0,
             last,
         );
@@ -158,53 +176,63 @@ fn complete_mean(
     status: &DeviceAtomicU32,
     mean_scale: f32,
     mode: u32,
-    ordered_sum: f32,
+    minimum_mean: f32,
+    image_mean: ImageMean,
     first: bool,
     last: bool,
 ) {
     let base = 2 * full.len() as u32;
-    let mut sum = if first || mode == READOUT {
-        0.0
-    } else {
-        partial_sum.load(Relaxed)
-    };
-    // A complete image has a contiguous ordered buffer. An intermediate
-    // infinity or NaN cannot become finite through later FP32 additions.
-    // Only a nonfinite total needs the ordered checks to classify its error.
-    if mode == IMAGE && ordered_sum.is_finite() {
-        sum = ordered_sum;
-    } else {
-        // Extend the declaration-order mean prefix. Readout plans make their
-        // first mean pass at terminal completion.
-        for full_index in ready {
-            let value = if mode == IMAGE {
-                ordered_image[full_index as usize]
+    let sum = match image_mean {
+        ImageMean::OrderedSum(sum) if sum.is_finite() => sum,
+        ImageMean::Parallel(ParallelPupilMean {
+            check_ordered: false,
+            ..
+        }) => 0.0,
+        _ => {
+            // Preserve ordered error precedence for exceptional whole images.
+            // Rows extend the ordered prefix, and readout computes it at terminal completion.
+            let initial = if first || mode == READOUT {
+                0.0
             } else {
-                input[full[full_index as usize] as usize]
+                partial_sum.load(Relaxed)
             };
-            if !value.is_finite() {
-                let rank = if mode == READOUT {
-                    base + 4 + full_index
+            let sum = ordered_pupil_sum(ready.start as usize..ready.end as usize, initial, |i| {
+                if mode == IMAGE {
+                    ordered_image[i]
                 } else {
-                    2 * full_index
-                };
-                status.fetch_min(rank, Relaxed);
-                return;
-            }
-            sum = add_rn_f32(sum, value);
-            if !sum.is_finite() {
-                let rank = if mode == READOUT {
-                    base + 4 + full.len() as u32
-                } else {
-                    base + 1
-                };
-                status.fetch_min(rank, Relaxed);
-                return;
+                    input[full[i] as usize]
+                }
+            });
+            match sum {
+                Ok(sum) => sum,
+                Err(error) => {
+                    let rank = match error {
+                        OrderedPupilSumError::NonFiniteInput(i) if mode == READOUT => {
+                            base + 4 + i as u32
+                        }
+                        OrderedPupilSumError::NonFiniteInput(i) => 2 * i as u32,
+                        OrderedPupilSumError::NonFiniteMean if mode == READOUT => {
+                            base + 4 + full.len() as u32
+                        }
+                        OrderedPupilSumError::NonFiniteMean => base + 1,
+                    };
+                    status.fetch_min(rank, Relaxed);
+                    return;
+                }
             }
         }
-    }
+    };
     if last {
-        let value = mul_rn_f32(sum, mean_scale);
+        let value = match image_mean {
+            ImageMean::Parallel(mean) => mean.value,
+            _ => mul_rn_f32(sum, mean_scale),
+        };
+        if mode == IMAGE && value <= minimum_mean {
+            // The full-image input scan has succeeded, and this rank wins
+            // over any tentative normalization or reconstruction error.
+            status.fetch_min(base, Relaxed);
+            return;
+        }
         let next_gain = if value > 0.0 {
             div_rn_f32(1.0, value)
         } else {

@@ -3,7 +3,7 @@ use crate::{
     driver::{DeviceBuffer, Function, kernel_arg, kernel_slice, parameter_buffer},
 };
 use cuda_core::launch_kernel_on_stream;
-use filtergraph_algorithms::{PYRAMID_PUPIL_COUNT, PyramidPixelImagePlan};
+use filtergraph_algorithms::{PYRAMID_PUPIL_COUNT, PyramidPixelError, PyramidPixelImagePlan};
 
 const THREADS: u32 = 256;
 
@@ -32,6 +32,8 @@ pub(crate) struct Pyramid {
     normalize_device: Function,
     image_len: usize,
     mean_scale: f32,
+    parallel_sum: u32,
+    minimum_mean: f32,
     full: DeviceBuffer<u32>,
     selected: DeviceBuffer<u32>,
     previous_gain: DeviceBuffer<f32>,
@@ -51,6 +53,10 @@ impl Pyramid {
                 .load_function("normalize_device_pyramid_pupils")?,
             image_len,
             mean_scale: plan.normalization().mean_pupil_intensity_scale(),
+            parallel_sum: u32::from(plan.parallel_sum()),
+            minimum_mean: plan
+                .minimum_mean_pupil_intensity()
+                .unwrap_or(f32::NEG_INFINITY),
             full: parameter_buffer(&gpu.stream, &full)?,
             selected: parameter_buffer(&gpu.stream, &selected)?,
             previous_gain: DeviceBuffer::zeroed(&gpu.stream, 1)?,
@@ -112,6 +118,8 @@ impl Pyramid {
             kernel_arg(&selected[0]),
             kernel_arg(&selected[1]),
             kernel_arg(&self.mean_scale),
+            kernel_arg(&self.parallel_sum),
+            kernel_arg(&self.minimum_mean),
             kernel_arg(&gain[0]),
             kernel_arg(&gain[1]),
             kernel_arg(&pixels[0]),
@@ -134,6 +142,32 @@ impl Pyramid {
             )?;
         }
         Ok(())
+    }
+
+    pub(crate) fn check_status(&self, status: i32) -> Result<(), Error> {
+        // The normalization kernels encode the full pupil index as 6 + index
+        // and the selected output index as -1 - index.
+        match status {
+            0 => Ok(()),
+            1 => Err(Error::InvalidPupil),
+            2 => Err(Error::NonFiniteReconstruction),
+            3 => Err(PyramidPixelError::InsufficientFlux.into()),
+            4 => Err(PyramidPixelError::NonFiniteMean.into()),
+            5 => Err(PyramidPixelError::NonFiniteNormalizationGain.into()),
+            6.. => {
+                let index = (status - 6) as usize;
+                let pupil_pixels = self.full.len() / PYRAMID_PUPIL_COUNT;
+                Err(PyramidPixelError::NonFiniteInput {
+                    pupil: index / pupil_pixels,
+                    pixel: index % pupil_pixels,
+                }
+                .into())
+            }
+            ..=-1 => Err(PyramidPixelError::NonFiniteOutput {
+                index: (-1 - status) as usize,
+            }
+            .into()),
+        }
     }
 
     pub(crate) fn reset(&mut self) -> Result<(), Error> {

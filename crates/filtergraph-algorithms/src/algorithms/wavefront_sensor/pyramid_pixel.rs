@@ -132,6 +132,9 @@ pub enum PyramidPixelError {
     /// Full-pupil accumulation produced a non-finite mean intensity.
     NonFiniteMean,
 
+    /// The full-pupil mean is at or below the configured intensity floor.
+    InsufficientFlux,
+
     /// The reciprocal current-frame mean is not finite.
     NonFiniteNormalizationGain,
 
@@ -164,6 +167,8 @@ impl fmt::Display for PyramidPixelError {
             Self::NonFiniteMean => {
                 formatter.write_str("pyramid full-pupil mean intensity is not finite")
             }
+            Self::InsufficientFlux => formatter
+                .write_str("pyramid mean pupil intensity does not exceed the configured minimum"),
             Self::NonFiniteNormalizationGain => {
                 formatter.write_str("pyramid normalization gain is not finite")
             }
@@ -355,9 +360,18 @@ where
     }
 
     pub(crate) fn frame_mean_and_gain(&self, sum: T) -> Result<(T, T), PyramidPixelError> {
-        let mean_pupil_intensity = sum * self.mean_scale;
+        Self::mean_and_gain(sum * self.mean_scale, None)
+    }
+
+    fn mean_and_gain(
+        mean_pupil_intensity: T,
+        minimum: Option<T>,
+    ) -> Result<(T, T), PyramidPixelError> {
         if !mean_pupil_intensity.is_finite() {
             return Err(PyramidPixelError::NonFiniteMean);
+        }
+        if minimum.is_some_and(|floor| mean_pupil_intensity <= floor) {
+            return Err(PyramidPixelError::InsufficientFlux);
         }
         let reciprocal_current_frame_mean = if mean_pupil_intensity > T::zero() {
             T::one() / mean_pupil_intensity
@@ -407,7 +421,7 @@ where
     where
         I: PupilPixels<T>,
     {
-        self.process_pupils_with(output, workspace, input, |output, gain| {
+        self.process_pupils_with(output, workspace, input, false, None, |output, gain| {
             self.write_selected(output, gain, input)
         })
     }
@@ -417,11 +431,55 @@ where
         output: PyramidPixelOutput<'_, T>,
         workspace: &mut PyramidPixelWorkspace<T>,
         input: &I,
+        parallel: bool,
+        minimum: Option<T>,
         write_selected: impl FnOnce(&mut [T], T) -> Result<(), PyramidPixelError>,
     ) -> Result<(), PyramidPixelError> {
         self.validate(&output, input)?;
-        let sum = self.ordered_sum(input)?;
-        self.publish_pupils(output, workspace, sum, write_selected)
+        let mean = if parallel {
+            self.parallel_mean(input)?
+        } else {
+            self.ordered_sum(input)? * self.mean_scale
+        };
+        self.publish_pupils(output, workspace, mean, minimum, write_selected)
+    }
+
+    // Match the CUDA workgroup, including the reduction order across lanes.
+    // Only the Float32 image declaration selects this mode. Every sample is
+    // exactly representable in f64. Round once, after division by the count.
+    fn parallel_mean<I: PupilPixels<T>>(&self, input: &I) -> Result<T, PyramidPixelError> {
+        const LANES: usize = 256;
+        let mut lanes = [0.0_f64; LANES];
+        let mut count = 0;
+        let mut rescan = false;
+        let limit = T::max_value() * self.mean_scale / (T::one() + T::one());
+        for pupil in 0..PYRAMID_PUPIL_COUNT {
+            input.try_for_each_row(pupil, |row| {
+                for &sample in row {
+                    rescan |= !sample.is_finite() || sample.abs() >= limit;
+                    lanes[count % LANES] +=
+                        sample.to_f64().ok_or(PyramidPixelError::NonFiniteInput {
+                            pupil,
+                            pixel: count % self.pupil_pixel_count(),
+                        })?;
+                    count += 1;
+                }
+                Ok::<_, PyramidPixelError>(())
+            })?;
+        }
+        // Keep the first nonfinite input or overflowing FP32 prefix, even
+        // where cancellation would give a finite widened total.
+        if rescan {
+            self.ordered_sum(input)?;
+        }
+        let mut stride = LANES / 2;
+        while stride > 0 {
+            for lane in 0..stride {
+                lanes[lane] += lanes[lane + stride];
+            }
+            stride /= 2;
+        }
+        T::from(lanes[0] / count as f64).ok_or(PyramidPixelError::NonFiniteMean)
     }
 
     fn ordered_sum<I: PupilPixels<T>>(&self, input: &I) -> Result<T, PyramidPixelError> {
@@ -451,11 +509,12 @@ where
         &self,
         output: PyramidPixelOutput<'_, T>,
         workspace: &mut PyramidPixelWorkspace<T>,
-        sum: T,
+        mean: T,
+        minimum: Option<T>,
         write_selected: impl FnOnce(&mut [T], T) -> Result<(), PyramidPixelError>,
     ) -> Result<(), PyramidPixelError> {
         let (mean_pupil_intensity, reciprocal_current_frame_mean) =
-            self.frame_mean_and_gain(sum)?;
+            Self::mean_and_gain(mean, minimum)?;
         write_selected(output.pixels, workspace.reciprocal_previous_frame_mean)?;
         *output.mean_pupil_intensity = mean_pupil_intensity;
         workspace.commit_frame_gain(reciprocal_current_frame_mean);
@@ -516,6 +575,7 @@ impl PyramidPixelPlan<f32> {
         output: PyramidPixelOutput<'_, f32>,
         workspace: &mut PyramidPixelWorkspace<f32>,
         input: ImageRegionPixels<'_, '_, f32>,
+        minimum: Option<f32>,
         write_selected: impl FnOnce(&mut [f32], f32) -> Result<(), PyramidPixelError>,
     ) -> Result<(), PyramidPixelError> {
         self.validate(&output, &input)?;
@@ -533,7 +593,13 @@ impl PyramidPixelPlan<f32> {
             Some(value) => value,
             None => self.ordered_sum(&input)?,
         };
-        self.publish_pupils(output, workspace, sum, write_selected)
+        self.publish_pupils(
+            output,
+            workspace,
+            sum * self.mean_scale,
+            minimum,
+            write_selected,
+        )
     }
 }
 
@@ -612,7 +678,7 @@ mod small_image_tests {
         workspace: &mut PyramidPixelWorkspace<f32>,
         input: ImageRegionPixels<'_, '_, f32>,
     ) -> Result<(), PyramidPixelError> {
-        plan.process_small_image(output, workspace, input, |pixels, gain| {
+        plan.process_small_image(output, workspace, input, None, |pixels, gain| {
             plan.write_selected(pixels, gain, &input)
         })
     }

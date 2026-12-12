@@ -286,6 +286,7 @@ impl Coordinates {
             .into();
         }
         match rank - base {
+            0 if mode == 0 => PyramidPixelError::InsufficientFlux.into(),
             1 => PyramidPixelError::NonFiniteMean.into(),
             2 => Error::NonFiniteReconstruction,
             3 => PyramidPixelError::NonFiniteNormalizationGain.into(),
@@ -379,7 +380,7 @@ impl Buffers {
         output: &Outputs,
         execution: &DeviceBuffer<u32>,
         full_count: u32,
-        mean_scale: f32,
+        plan: &PyramidPixelImagePlan<f32>,
         mode: u32,
     ) -> [Arguments; 2] {
         let normalize_slices = vec![
@@ -417,7 +418,14 @@ impl Buffers {
             },
             Arguments {
                 slices: complete_slices,
-                scalars: vec![mean_scale.to_bits(), mode],
+                scalars: vec![
+                    plan.normalization().mean_pupil_intensity_scale().to_bits(),
+                    mode,
+                    u32::from(plan.parallel_sum()),
+                    plan.minimum_mean_pupil_intensity()
+                        .unwrap_or(f32::NEG_INFINITY)
+                        .to_bits(),
+                ],
             },
         ]
     }
@@ -453,7 +461,6 @@ impl Prepared {
         let mode = acquisition.mode();
         let rows = matrix.map_or(0, PreparedGemv::rows);
         let full_count = coordinates.full.len() as u32;
-        let mean_scale = plan.normalization().mean_pupil_intensity_scale();
         let selected = coordinates.selected.len();
         let packed =
             matrix.map_or_else(Vec::new, |matrix| coordinates.packed_reconstructor(matrix));
@@ -485,7 +492,7 @@ impl Prepared {
         let mut capture_slot = |slot: usize| {
             let output = &outputs[slot];
             let [normalize_args, complete_args] =
-                buffers.arguments(output, &buffers.execution, full_count, mean_scale, mode);
+                buffers.arguments(output, &buffers.execution, full_count, plan, mode);
             capture(&stream, || {
                 // SAFETY: Each slice covers its checked allocation and matches
                 // the CUDA entry's ABI. The two device stages use disjoint slots,
@@ -1026,6 +1033,11 @@ impl CudaPyramidPupils {
         parameter_buffer(stream, &work)
     }
 
+    pub(crate) fn is_flux_rejection(&self, rank: u32) -> bool {
+        matches!(self.acquisition, Acquisition::Image)
+            && rank == 2 * self.coordinates.full.len() as u32
+    }
+
     pub(crate) fn group_step(
         &self,
         phase: crate::group::Phase,
@@ -1042,7 +1054,7 @@ impl CudaPyramidPupils {
             output,
             execution,
             self.coordinates.full.len() as u32,
-            self.plan.normalization().mean_pupil_intensity_scale(),
+            &self.plan,
             self.acquisition.mode(),
         );
         if let Some((image, work)) = compact {

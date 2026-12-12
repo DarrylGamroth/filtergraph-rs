@@ -1,4 +1,59 @@
 /* SPDX-License-Identifier: MIT */
+static void test_pupil_flux_rejection(const char *plugin, bool grouped)
+{
+	struct spa_fgn_graph *graph = NULL;
+	char config[2048];
+	int res = snprintf(config, sizeof(config),
+		"{ %s nodes = ["
+		" { name = pupil plugin = \"%s\" label = pyramid-pupil-image-f32"
+		" config = { image_size = [ 2 2 ] pupil_size = [ 1 1 ]"
+		" pupil_origins = [ [ 0 0 ] [ 0 1 ] [ 1 0 ] [ 1 1 ] ]"
+		" pupil_mask = [ true ] parallel_sum = true minimum_mean_pupil_intensity = 1.0 } }"
+		" { name = rec plugin = \"%s\" label = pwfs-pupil-reconstructor-f32"
+		" config = { selected_pixel_count = 1 reconstructed_count = 1"
+		" initial_reconstructor = [ 1 0 0 0 ]"
+		" reconstructed_schema = pipewireao/controller-residual-error-f32/1 } } ]"
+		" links = [ { output = \"pupil:reconstruction-pixels\" input = \"rec:reconstruction-pixels\" } ]"
+		" inputs = [ \"pupil:image\" \"pupil:pupil-origins\" \"pupil:pupil-mask\" \"rec:reconstructor\" ]"
+		" outputs = [ \"pupil:mean-pupil-intensity\" \"rec:reconstructed\" ] }",
+		grouped ? "execution-groups = true" : "", plugin, plugin);
+	assert(res > 0 && (size_t)res < sizeof(config));
+	assert(spa_fgn_graph_new(config, &graph) == 0);
+	float image[4], mean = -1, value = -1;
+	struct raw_test_buffer in, flux, out;
+	struct spa_buffer *inputs[] = { &in.buffer, NULL, NULL, NULL };
+	struct spa_buffer *outputs[] = { &flux.buffer, &out.buffer };
+	init_raw_buffer(&in, image, sizeof(image));
+	init_raw_buffer(&flux, &mean, sizeof(mean));
+	init_raw_buffer(&out, &value, sizeof(value));
+	assert(spa_fgn_graph_activate(graph) == 0);
+	const float levels[] = { 2, 1, 0, 8, NAN };
+	for (unsigned i = 0; i < SPA_N_ELEMENTS(levels); i++) {
+		in.header.seq = i + 1;
+		for (unsigned j = 0; j < SPA_N_ELEMENTS(image); j++)
+			image[j] = levels[i];
+		res = spa_fgn_graph_process(graph, inputs, 4, outputs, 2);
+		if (levels[i] > 1) {
+			assert(res == 0 && mean == levels[i]);
+			assert(value == (i == 0 ? 0 : 4));
+			assert(flux.header.seq == i + 1 && out.header.seq == i + 1);
+			continue;
+		}
+		assert(flux.chunk.size == 0 && out.chunk.size == 0);
+		if (isnan(levels[i])) {
+			assert(res == -EINVAL);
+			continue;
+		}
+#ifdef SPA_FGN_SAMPLE_REJECTED
+		assert(res == SPA_FGN_PROCESS_RESULT_SAMPLE_REJECTED);
+#else
+		assert(res == -ENODATA);
+#endif
+		assert(mean == 2 && value == 0);
+	}
+	spa_fgn_graph_free(graph);
+}
+
 static void test_pupil_reconstructor_storage(const char *plugin, const char *storage,
 		bool fp16, unsigned helpers)
 {

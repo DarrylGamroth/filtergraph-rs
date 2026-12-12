@@ -11,19 +11,30 @@ use cuda_core::IntoResult;
 
 use crate::{Error, driver::Stream};
 
-use super::{CudaGroupInput, CudaGroupNode};
+use super::{CudaGroupInput, CudaGroupNode, CudaGroupStage};
 
-/// Replacing capture dependencies with edge data is available from CUDA 12.3.
-/// A chain already has the correct order with ordinary stream capture.
-pub(super) fn available(nodes: &[CudaGroupNode]) -> bool {
-    if !nodes.iter().enumerate().skip(1).any(|(index, group_node)| {
+pub(super) fn has_branches(nodes: &[CudaGroupNode]) -> bool {
+    nodes.iter().enumerate().skip(1).any(|(index, group_node)| {
         !group_node
             .inputs
             .iter()
             .any(|input| matches!(input, CudaGroupInput::Link { node, .. } if *node == index - 1))
-    }) {
-        return false;
-    }
+    })
+}
+
+/// A linear chain can still use the normalized pixels before the mean is
+/// complete. This fork does not make consecutive GEMVs independent.
+pub(super) fn has_pixel_reader(nodes: &[CudaGroupNode]) -> bool {
+    nodes.windows(2).enumerate().any(|(node, pair)| {
+        matches!(pair[0].stage, CudaGroupStage::Pupils(_))
+            && pair[1]
+                .inputs
+                .contains(&CudaGroupInput::Link { node, port: 0 })
+    })
+}
+
+/// Replacing capture dependencies with edge data is available from CUDA 12.3.
+pub(super) fn available() -> bool {
     let mut version = 0;
     // SAFETY: the driver writes its integer API version to this local value.
     unsafe { cuda::cuDriverGetVersion(&mut version) }
@@ -35,7 +46,13 @@ pub(super) fn available(nodes: &[CudaGroupNode]) -> bool {
 pub(super) struct CaptureDependencies<'a> {
     stream: &'a Stream,
     roots: Vec<cuda::CUgraphNode>,
-    ends: Vec<Vec<cuda::CUgraphNode>>,
+    ends: Vec<NodeEnd>,
+    pixels: Option<Vec<cuda::CUgraphNode>>,
+}
+
+struct NodeEnd {
+    complete: Vec<cuda::CUgraphNode>,
+    pixels: Option<Vec<cuda::CUgraphNode>>,
 }
 
 impl<'a> CaptureDependencies<'a> {
@@ -46,18 +63,23 @@ impl<'a> CaptureDependencies<'a> {
             stream,
             roots: frontier(stream)?,
             ends: Vec::new(),
+            pixels: None,
         })
     }
 
     pub(super) fn before_node(&self, inputs: &[CudaGroupInput]) -> Result<(), Error> {
         let mut dependencies = Vec::new();
         for input in inputs {
-            if let CudaGroupInput::Link { node, .. } = input {
+            if let CudaGroupInput::Link { node, port } = input {
                 let end = self
                     .ends
                     .get(*node)
                     .ok_or(Error::Invalid("invalid CUDA capture dependency"))?;
-                extend_unique(&mut dependencies, end);
+                let ready = match (*port, &end.pixels) {
+                    (0, Some(pixels)) => pixels,
+                    _ => &end.complete,
+                };
+                extend_unique(&mut dependencies, ready);
             }
         }
         if dependencies.is_empty() {
@@ -66,17 +88,27 @@ impl<'a> CaptureDependencies<'a> {
         self.replace(&mut dependencies)
     }
 
+    /// Only normalized pixels can be read early. The mean, candidate gain
+    /// and rejection status are still pending until the node completes.
+    pub(super) fn after_pupil_pixels(&mut self) -> Result<(), Error> {
+        self.pixels = Some(frontier(self.stream)?);
+        Ok(())
+    }
+
     pub(super) fn after_node(&mut self) -> Result<(), Error> {
         // An aliasing Copy has no work. In that case the frontier is unchanged
         // and propagates its producer's dependencies to downstream readers.
-        self.ends.push(frontier(self.stream)?);
+        self.ends.push(NodeEnd {
+            complete: frontier(self.stream)?,
+            pixels: self.pixels.take(),
+        });
         Ok(())
     }
 
     pub(super) fn join(&self) -> Result<(), Error> {
         let mut dependencies = Vec::new();
         for end in &self.ends {
-            extend_unique(&mut dependencies, end);
+            extend_unique(&mut dependencies, &end.complete);
         }
         self.replace(&mut dependencies)
     }
@@ -149,7 +181,7 @@ mod tests {
     fn captured_branches_join_and_aliases_propagate_dependencies() {
         let _lifecycle = lock_lifecycle();
         let stream = kernel_stream(0).unwrap();
-        let buffer = DeviceBuffer::<u8>::zeroed(&stream, 4).unwrap();
+        let buffer = DeviceBuffer::<u8>::zeroed(&stream, 5).unwrap();
         stream.synchronize().unwrap();
         let graph = capture(&stream, || {
             let write = |offset| {
@@ -162,10 +194,17 @@ mod tests {
             let mut order = CaptureDependencies::new(&stream)?;
             order.before_node(&[CudaGroupInput::External])?;
             write(1)?;
-            order.after_node()?;
+            order.after_pupil_pixels()?;
             let parent = frontier(&stream)?;
+            write(4)?;
+            order.after_node()?;
+            let mean = frontier(&stream)?;
+            assert_ne!(parent, mean);
+            order.before_node(&[CudaGroupInput::Link { node: 0, port: 1 }])?;
+            assert_eq!(frontier(&stream)?, mean);
 
             order.before_node(&[CudaGroupInput::Link { node: 0, port: 0 }])?;
+            assert_eq!(frontier(&stream)?, parent);
             write(2)?;
             order.after_node()?;
             let first_branch = frontier(&stream)?;
@@ -188,6 +227,7 @@ mod tests {
             let last = frontier(&stream)?;
             order.join()?;
             let joined = frontier(&stream)?;
+            assert!(joined.contains(&mean[0]));
             assert!(joined.contains(&last[0]));
             assert!(joined.contains(&first_branch[0]));
             Ok(())

@@ -27,7 +27,7 @@ python3 scripts/check_julia_catalog.py ../JuliaFilterGraph --project /path/to/ju
 
 Add `--blas` to replay the same fixtures with Rust’s default OpenBLAS backend.
 
-The two catalogs share 86 labels, 427 data and parameter ports, and 491
+The two catalogs share 86 labels, 427 data and parameter ports, and 494
 configuration field names. The 10 shared declarations with runtime scalar
 properties were also prepared and compared. All 37 property names, IDs, units, defaults and bounds matched.
 Prepared dimensions, bound schemas and numerical behavior require fixtures
@@ -121,6 +121,37 @@ the FP32 calibration contains all selected pixels from pupil 1, then pupils
 2, 3 and 4, in the same selected-pixel order. A complete replacement on the
 FP32 `reconstructor` port uses this order and retains the chosen storage.
 An invalid replacement leaves the previous calibration in effect.
+
+### Pyramid pupil mean and minimum flux
+
+`pyramid-pupil-image-f32` computes the full-pupil mean in calibrated pixel
+units. It includes masked samples and counts overlapping regions once per
+logical occurrence. Both explicit modes default to `false`. Enabling both
+fails preparation. Omitting both preserves the backend default, including
+the native CPU widened sum for eligible small images.
+
+* `ordered_sum = true` adds FP32 samples in pupil, row, then column order.
+* `parallel_sum = true` uses the same reduction on Rust and Julia CPU and
+  CUDA. Number the N samples in that order from zero. Lane ℓ of 256 adds
+  samples ℓ, ℓ + 256, … in FP64 starting from zero. For each stride 128,
+  64, …, 1, lanes below the stride add the lane one stride above them.
+  Divide lane zero by N in FP64 and round once to FP32. If any sample is
+  non-finite or large enough to risk FP32 prefix overflow, an ordered
+  check retains the first input or prefix error before evaluating the floor.
+
+The optional `minimum_mean_pupil_intensity` must be finite and nonnegative.
+A rounded mean at or below it returns `InsufficientFlux` before forming
+the reciprocal or reporting a speculative pixel failure. This leaves the
+published values and prior accepted gain unchanged. On success the
+previous gain scales this frame, and the new FP32 reciprocal applies to
+the next accepted frame. With no floor a nonpositive mean still sets the
+next gain to zero. Reset restores zero gain. Choose a floor from the
+detector calibration and noise model. Zero and an absent floor differ.
+
+The fixed tree can change a gain and thus a later overflow decision near a
+rounding boundary. Keep the ordered mode for strict serial FP32 compatibility.
+Rust configuration literals must supply both booleans and the optional floor.
+Progressive row and readout plans do not implement the full-image policy.
 
 ### ML LLOWFS model configuration
 

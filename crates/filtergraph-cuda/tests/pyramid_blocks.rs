@@ -37,6 +37,9 @@ fn sample(sequence: u64, offset: usize, last: bool) -> SampleMetadata {
 #[ignore = "requires a CUDA device"]
 fn image_replay_preserves_calibration_history_and_both_outputs() {
     let mut cpu = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        ordered_sum: false,
+        parallel_sum: false,
+        minimum_mean_pupil_intensity: None,
         image_size: SHAPE,
         pupil_size: (2, 2),
         pupil_origins: ORIGINS.to_vec(),
@@ -103,6 +106,9 @@ fn image_mean_preserves_order_across_prefetch_boundaries_and_rejected_frames() {
     let mut mask = vec![true; PUPIL];
     mask[PUPIL - 1] = false;
     let mut cpu = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        ordered_sum: false,
+        parallel_sum: false,
+        minimum_mean_pupil_intensity: None,
         image_size: (FULL, 1),
         pupil_size: (PUPIL, 1),
         pupil_origins: vec![[0, 0], [PUPIL, 0], [2 * PUPIL, 0], [3 * PUPIL, 0]],
@@ -186,8 +192,119 @@ fn image_mean_preserves_order_across_prefetch_boundaries_and_rejected_frames() {
 
 #[test]
 #[ignore = "requires a CUDA device"]
+fn parallel_image_mean_preserves_tree_precedence_and_rebinding() {
+    const PUPIL: usize = 65;
+    const FULL: usize = 4 * PUPIL;
+    const SELECTED: usize = FULL - 4;
+    let mut mask = vec![true; PUPIL];
+    mask[PUPIL - 1] = false;
+    let mut cpu = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        ordered_sum: false,
+        parallel_sum: true,
+        minimum_mean_pupil_intensity: Some(0.5),
+        image_size: (4, PUPIL),
+        pupil_size: (1, PUPIL),
+        pupil_origins: vec![[0, 0], [1, 0], [2, 0], [3, 0]],
+        pupil_mask: Some(mask.clone()),
+    })
+    .unwrap();
+    let mut gpu = CudaPyramidPupils::image(0, cpu.plan()).unwrap();
+    let (mut actual, mut mean) = ([0.; SELECTED], [0.]);
+
+    for (exponent, expected) in [(65, 1.), (30, (261.0_f64 / 260.) as f32)] {
+        let mut image = [0.; FULL];
+        // Lane zero visits 0 and 256, cancels against 128, then adds 64.
+        // Pixel 64 is masked and still participates in the mean.
+        image[0] = 2.0_f32.powi(exponent);
+        image[256] = 1.;
+        image[128] = -image[0];
+        image[64] = 260.;
+        gpu.process_host(&image, None).unwrap();
+        gpu.download_pupils(&mut actual, &mut mean).unwrap();
+        assert_eq!(mean[0].to_bits(), expected.to_bits());
+        let (mut cpu_pixels, mut cpu_mean) = ([0.; SELECTED], [0.]);
+        PyramidPupilImageF32::process(&mut cpu, &image, &mut cpu_pixels, &mut cpu_mean).unwrap();
+        assert_eq!(actual.map(f32::to_bits), cpu_pixels.map(f32::to_bits));
+    }
+
+    gpu.process_host(&[0.75; FULL], None).unwrap();
+    gpu.download_pupils(&mut actual, &mut mean).unwrap();
+    let published = (actual, mean);
+    for (prefix, expected) in [
+        (
+            [f32::MAX, f32::MAX, f32::NAN],
+            PyramidPixelError::NonFiniteMean,
+        ),
+        (
+            [f32::NAN, f32::MAX, f32::MAX],
+            PyramidPixelError::NonFiniteInput { pupil: 0, pixel: 0 },
+        ),
+        // The ordered prefix stays finite and the previous gain would
+        // overflow the selected outputs. The flux floor wins.
+        (
+            [f32::MAX, -f32::MAX, 0.],
+            PyramidPixelError::InsufficientFlux,
+        ),
+        ([0.; 3], PyramidPixelError::InsufficientFlux),
+    ] {
+        let mut image = [0.; FULL];
+        image[..3].copy_from_slice(&prefix);
+        match gpu.process_host(&image, None) {
+            Err(Error::PyramidPixels(error)) => assert_eq!(error, expected),
+            other => panic!("unexpected rejected-frame result: {other:?}"),
+        }
+        gpu.download_pupils(&mut actual, &mut mean).unwrap();
+        assert_eq!((actual, mean), published);
+    }
+    for intensity in [f32::from_bits(1), 0.5_f32.next_down(), 0.5] {
+        assert!(matches!(
+            gpu.process_host(&[intensity; FULL], None),
+            Err(Error::PyramidPixels(PyramidPixelError::InsufficientFlux))
+        ));
+    }
+    let mut image = [0.; FULL];
+    // The exceptional validation pass succeeds with a zero prefix total.
+    // The fixed tree still supplies a mean of one, so pixel overflow wins.
+    image[0] = f32::MAX;
+    image[64] = 260.;
+    image[128] = -f32::MAX;
+    assert!(matches!(
+        gpu.process_host(&image, None),
+        Err(Error::PyramidPixels(PyramidPixelError::NonFiniteOutput {
+            index: 0
+        }))
+    ));
+    image[64] = f32::NAN;
+    assert!(matches!(
+        gpu.process_host(&image, None),
+        Err(Error::PyramidPixels(PyramidPixelError::NonFiniteInput {
+            pupil: 0,
+            pixel: 64
+        }))
+    ));
+
+    gpu.replace_origins(&[2, 0, 1, 0, 1, 0, 0, 0]).unwrap();
+    mask.swap(0, PUPIL - 1);
+    gpu.replace_mask(&mask).unwrap();
+    for (row, intensity) in image.chunks_exact_mut(PUPIL).zip([2., 3., 4., f32::NAN]) {
+        row.fill(intensity);
+    }
+    gpu.process_host(&image, None).unwrap();
+    gpu.download_pupils(&mut actual, &mut mean).unwrap();
+    assert_eq!(mean, [3.]);
+    let committed_gain = 1.0_f32 / 0.75_f32;
+    for (pupil, intensity) in actual.chunks_exact(PUPIL - 1).zip([4., 3., 3., 2.]) {
+        assert_eq!(pupil, [committed_gain * intensity; PUPIL - 1]);
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
 fn ordered_mean_preserves_overflow_at_the_next_exposure() {
     let prepared = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        ordered_sum: true,
+        parallel_sum: false,
+        minimum_mean_pupil_intensity: None,
         image_size: (1024, 1),
         pupil_size: (256, 1),
         pupil_origins: vec![[0, 0], [256, 0], [512, 0], [768, 0]],
@@ -238,6 +355,9 @@ fn ordered_mean_preserves_overflow_at_the_next_exposure() {
 #[ignore = "requires a CUDA device"]
 fn replacement_image_inherits_gain_across_calibration_and_reset() {
     let mut cpu = PyramidPupilImageF32::prepare(PyramidPupilImageF32Configuration {
+        ordered_sum: false,
+        parallel_sum: false,
+        minimum_mean_pupil_intensity: None,
         image_size: SHAPE,
         pupil_size: (2, 2),
         pupil_origins: ORIGINS.to_vec(),
