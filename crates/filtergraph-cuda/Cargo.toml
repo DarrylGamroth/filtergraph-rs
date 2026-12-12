@@ -7,6 +7,7 @@ publish.workspace = true
 
 [features]
 cuda = [
+    "dep:crossbeam-utils",
     "dep:cuda-bindings",
     "dep:cuda-core",
     "dep:filtergraph-algorithms",
@@ -16,6 +17,7 @@ cuda = [
 device-buffers = ["cuda"]
 
 [dependencies]
+crossbeam-utils = { version = "0.8", optional = true }
 cuda-bindings = { git = "https://github.com/NVIDIA/cuda-rust.git", rev = "acce4737795773a89c2fb8d6e737566f4bfcdede", optional = true }
 cuda-core = { git = "https://github.com/NVIDIA/cuda-rust.git", rev = "acce4737795773a89c2fb8d6e737566f4bfcdede", optional = true }
 filtergraph-algorithms = { path = "../filtergraph-algorithms", optional = true, default-features = false }

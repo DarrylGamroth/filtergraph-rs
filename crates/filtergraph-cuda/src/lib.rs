@@ -28,7 +28,10 @@ mod vector;
 pub use command_conditioning::CudaCommandConditioning;
 pub use frame_assembler::{CudaCalibratedFrameAssembler, CudaDetectorFrameAssembler};
 pub use graph::{CudaBlockCalibration, CudaGraph, CudaGraphBuilder, CudaHostGraph, CudaPort};
-pub use group::{CudaExecutionGroup, CudaGroupInput, CudaGroupNode, CudaGroupStage};
+pub use group::{
+    CudaExecutionGroup, CudaGroupInput, CudaGroupNode, CudaGroupStage, CudaGroupWorker,
+    GroupCompletion,
+};
 pub use modal_correction::CudaModalCorrection;
 pub use pdm_offset::CudaPdmOffsetGraph;
 pub use pyramid_blocks::CudaPyramidPupils;

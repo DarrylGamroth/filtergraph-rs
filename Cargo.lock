@@ -284,6 +284,7 @@ dependencies = [
 name = "filtergraph-cuda"
 version = "0.3.4"
 dependencies = [
+ "crossbeam-utils",
  "cuda-bindings",
  "cuda-core",
  "filtergraph-algorithms",

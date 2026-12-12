@@ -5,6 +5,9 @@ mod dependencies;
 mod pupil_gemv;
 mod pupil_ingress;
 mod readback;
+#[forbid(unsafe_code)]
+mod worker;
+pub use worker::{CudaGroupWorker, GroupCompletion};
 
 use std::{any::Any, sync::Arc};
 
@@ -883,6 +886,14 @@ impl CudaExecutionGroup {
     }
 
     fn process(&mut self, raw: bool, input: &[u8], publication: bool) -> Result<bool, Error> {
+        if !self.stage(raw, input)? {
+            return Ok(false);
+        }
+        self.execute_staged()?;
+        self.complete_staged(publication)
+    }
+
+    fn stage(&mut self, raw: bool, input: &[u8]) -> Result<bool, Error> {
         if self.faulted {
             return Err(Error::Faulted);
         }
@@ -904,6 +915,11 @@ impl CudaExecutionGroup {
         } else {
             io.input.copy_from_slice(input);
         }
+        Ok(true)
+    }
+
+    fn execute_staged(&mut self) -> Result<(), Error> {
+        let p = self.prepared.as_mut().unwrap();
         let slot = PHASES[self.phase].slot;
         let reentry = self.reentry;
         let submission = if reentry {
@@ -923,6 +939,12 @@ impl CudaExecutionGroup {
             p.relocate_publications(slot);
             self.reentry = false;
         }
+        Ok(())
+    }
+
+    fn complete_staged(&mut self, publication: bool) -> Result<bool, Error> {
+        let p = self.prepared.as_mut().unwrap();
+        let slot = PHASES[self.phase].slot;
         if let Some((index, &rank)) = p
             .boundary
             .readback
