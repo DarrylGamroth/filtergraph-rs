@@ -1020,6 +1020,10 @@ impl CudaPyramidPupils {
             .then_some(&self.coordinates.full)
     }
 
+    pub(crate) fn group_pupil_flux_floor(&self) -> Option<f32> {
+        self.plan.minimum_mean_pupil_intensity()
+    }
+
     pub(crate) fn group_pupil_work(
         &self,
         stream: &Arc<Stream>,

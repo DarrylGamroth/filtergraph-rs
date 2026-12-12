@@ -33,6 +33,55 @@ pub(super) fn has_pixel_reader(nodes: &[CudaGroupNode]) -> bool {
     })
 }
 
+/// Assign each workspace to a chain of GEMVs ordered by actual capture edges.
+pub(super) fn gemv_workspace_slots(
+    inputs: &[&[CudaGroupInput]],
+    eligible: &[bool],
+    parallel: bool,
+) -> Vec<Option<usize>> {
+    if !parallel {
+        return eligible.iter().map(|&used| used.then_some(0)).collect();
+    }
+
+    let mut tails = Vec::new();
+    let mut ancestors = vec![false; inputs.len()];
+    let mut slots = vec![None; inputs.len()];
+    for (index, &used) in eligible.iter().enumerate() {
+        if !used {
+            continue;
+        }
+        ancestors.fill(false);
+        ancestors[index] = true;
+        for node in (0..=index).rev() {
+            if !ancestors[node] {
+                continue;
+            }
+            for input in inputs[node] {
+                // Even an early pupil pixel edge waits for the inputs to
+                // normalization. A no-op copy propagates its producer edge.
+                // Delayed feedback supplies no same-frame ordering.
+                if let CudaGroupInput::Link { node: producer, .. } = *input
+                    && producer < node
+                {
+                    ancestors[producer] = true;
+                }
+            }
+        }
+
+        let slot = tails
+            .iter()
+            .position(|&tail| ancestors[tail])
+            .unwrap_or(tails.len());
+        if slot == tails.len() {
+            tails.push(index);
+        } else {
+            tails[slot] = index;
+        }
+        slots[index] = Some(slot);
+    }
+    slots
+}
+
 /// Replacing capture dependencies with edge data is available from CUDA 12.3.
 pub(super) fn available() -> bool {
     let mut version = 0;
@@ -175,6 +224,30 @@ mod tests {
         driver::{DeviceBuffer, capture, kernel_stream, memset_d8_async},
         gpu::lock_lifecycle,
     };
+
+    #[test]
+    fn gemv_workspaces_follow_same_frame_paths() {
+        use CudaGroupInput::{External, Feedback, Link};
+
+        let inputs: &[&[_]] = &[
+            &[External],
+            &[Link { node: 0, port: 0 }],
+            &[Link { node: 0, port: 0 }, Feedback { node: 1, port: 0 }],
+            &[Link { node: 1, port: 0 }],
+            &[Link { node: 3, port: 0 }],
+            &[Link { node: 2, port: 0 }],
+            &[Link { node: 4, port: 0 }, Link { node: 5, port: 0 }],
+        ];
+        let eligible = [false, true, true, false, true, true, true];
+        assert_eq!(
+            gemv_workspace_slots(inputs, &eligible, true),
+            [None, Some(0), Some(1), None, Some(0), Some(1), Some(0)]
+        );
+        assert_eq!(
+            gemv_workspace_slots(inputs, &eligible, false),
+            [None, Some(0), Some(0), None, Some(0), Some(0), Some(0)]
+        );
+    }
 
     #[test]
     #[ignore = "requires a CUDA device"]

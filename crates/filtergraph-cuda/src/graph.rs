@@ -393,6 +393,16 @@ impl CudaHostGraph<u16, f32> {
         self.input.len
     }
 
+    pub(crate) fn group_calibration_plan(
+        &self,
+    ) -> Option<&filtergraph_algorithms::PixelCalibrationPlan<f32, u16>> {
+        let [Operation::Calibrate { plan, .. }] = self.graph.prepared.builder.operations.as_slice()
+        else {
+            return None;
+        };
+        Some(plan)
+    }
+
     pub(crate) fn prepare_compact(
         &self,
         stream: &Arc<Stream>,
@@ -404,9 +414,9 @@ impl CudaHostGraph<u16, f32> {
                 "compact calibration uses a different CUDA context",
             ));
         }
-        let [Operation::Calibrate { plan, .. }] = builder.operations.as_slice() else {
-            return Err(Error::Invalid("expected a detector calibration"));
-        };
+        let plan = self
+            .group_calibration_plan()
+            .ok_or(Error::Invalid("expected a detector calibration"))?;
         let gather = |source: &[f32]| {
             indices
                 .iter()
