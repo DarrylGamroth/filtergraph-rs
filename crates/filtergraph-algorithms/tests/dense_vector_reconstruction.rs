@@ -208,6 +208,10 @@ fn tip_tilt_rounds_once_per_actuator_after_wide_accumulation() {
     plan.replace_parameter(2, AlgorithmInput::from(weights.as_slice()))
         .unwrap()
         .unwrap();
+    assert_eq!(
+        plan.plan().tip_tilt_coefficients(),
+        Some(weights.as_slice())
+    );
     for sign in [1.0, -1.0] {
         let x = sign * f32::MAX;
         Reconstructor::process(&mut plan, &[x, x], &mut output).unwrap();
@@ -236,4 +240,97 @@ fn tip_tilt_rounds_once_per_actuator_after_wide_accumulation() {
     ));
     Reconstructor::process(&mut plan, &[1., 0.], &mut output).unwrap();
     assert_eq!(output, [-0.1, 2.]);
+}
+
+// Two calibrated projections share FP32 ports and an FP64 dot product.
+#[test]
+fn controller_projections_select_wide_arithmetic_by_both_ports() {
+    use filtergraph_algorithms::schemas::{
+        CENTER_OF_GRAVITY_OFFSET_V1, CONTROLLER_CONSTRAINT_FEEDBACK_V1,
+        CONTROLLER_RESIDUAL_ERROR_V1, NATIVE_PDM_CONSTRAINT_FEEDBACK_V1,
+    };
+    let config = |columns, src: &str, dst: &str| DenseVectorReconstructorF32Configuration {
+        coefficient_storage: "fp32".into(),
+        input_count: columns,
+        output_count: 2,
+        initial_reconstructor: None,
+        input_schema: src.into(),
+        output_schema: dst.into(),
+        reconstructor_schema: "org.example.projection/1".into(),
+    };
+    for (columns, src, dst) in [
+        (2, CENTER_OF_GRAVITY_OFFSET_V1, CONTROLLER_RESIDUAL_ERROR_V1),
+        (
+            69,
+            NATIVE_PDM_CONSTRAINT_FEEDBACK_V1,
+            CONTROLLER_CONSTRAINT_FEEDBACK_V1,
+        ),
+    ] {
+        let mut prepared = Reconstructor::prepare(config(columns, src, dst)).unwrap();
+        assert!(matches!(
+            Reconstructor::operation_plan(prepared.plan()),
+            AlgorithmOperationPlan::StoredDenseF32
+        ));
+        let mut matrix = vec![0.; 2 * columns];
+        matrix[0] = 2.;
+        matrix[columns - 1] = -2.;
+        if columns > 2 {
+            // Lane 0 cancels lane 16 before lane 1 is added. A serial FP64 sum loses the unit.
+            matrix[columns] = (1u64 << 60) as f32;
+            matrix[columns + 1] = 1.;
+            matrix[columns + 16] = -matrix[columns];
+        }
+        prepared
+            .replace_parameter(2, AlgorithmInput::from(matrix.as_slice()))
+            .unwrap()
+            .unwrap();
+        assert!(prepared.plan().tip_tilt_coefficients().is_none());
+        assert_eq!(
+            prepared.plan().fp64_accumulation_coefficients(),
+            Some(matrix.as_slice())
+        );
+        let mut input = vec![1.; columns];
+        let mut output = [0.; 2];
+        Reconstructor::process(&mut prepared, &input, &mut output).unwrap();
+        assert_eq!(output, [0., if columns == 2 { 0. } else { 1. }]);
+        input.fill(0.);
+        input[0] = f32::MAX;
+        input[columns - 1] = f32::MAX;
+        if columns > 2 {
+            input[16] = f32::MAX;
+        }
+        Reconstructor::process(&mut prepared, &input, &mut output).unwrap();
+        assert_eq!(output, [0.; 2]);
+        input[columns - 1] = 0.;
+        assert!(matches!(
+            Reconstructor::process(&mut prepared, &input, &mut output),
+            Err(DeclarationProcessError::Algorithm(
+                GemvError::NonFiniteOutput
+            ))
+        ));
+        input[columns - 1] = f32::NAN;
+        assert!(matches!(
+            Reconstructor::process(&mut prepared, &input, &mut output),
+            Err(DeclarationProcessError::Algorithm(
+                GemvError::NonFiniteInput
+            ))
+        ));
+        for other in [config(columns, src, src), config(columns, dst, dst)] {
+            assert!(
+                Reconstructor::prepare(other)
+                    .unwrap()
+                    .plan()
+                    .prepared_gemv()
+                    .is_some()
+            );
+        }
+    }
+    let unrelated = config(3, CENTER_OF_GRAVITY_OFFSET_V1, CONTROLLER_RESIDUAL_ERROR_V1);
+    assert!(
+        Reconstructor::prepare(unrelated)
+            .unwrap()
+            .plan()
+            .prepared_gemv()
+            .is_some()
+    );
 }

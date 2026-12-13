@@ -1,8 +1,8 @@
 use super::reconstruction::ProjectionSum;
 use cuda_device::atomic::{AtomicOrdering, DeviceAtomicU32};
 use cuda_device::convert::cvt_f32_f16x2_lo;
-use cuda_device::float::{fma_rn_f32, fma_rn_f64, mul_rn_f32, mul_rn_f64};
-use cuda_device::{DisjointSlice, kernel, launch_contract, thread};
+use cuda_device::float::{add_rn_f64, fma_rn_f32, fma_rn_f64, mul_rn_f32, mul_rn_f64};
+use cuda_device::{DisjointSlice, kernel, launch_contract, thread, warp};
 
 const NONFINITE_INPUT: u32 = 1;
 const NONFINITE_OUTPUT: u32 = 2;
@@ -42,7 +42,40 @@ pub fn pyramid_reconstruction_f32(
     finish(reconstructed, sum.finish(), status);
 }
 
-/// FP32 X/Y calibration and commands, with one rounding at the actuator port.
+/// One warp per output, matching the 32 partial sums in the CPU plan.
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+pub fn controller_feedback_f32(
+    input: &[f32],
+    matrix: &[f32],
+    mut output: DisjointSlice<f32, thread::WarpIndex>,
+    status: &[DeviceAtomicU32],
+) {
+    let index = thread::index_1d().get();
+    let status = &status[0];
+    // Even lanes outside the projection validate their input. No individual
+    // lane can exit early before the full-warp reduction.
+    reject_input(input, index, status);
+    let row = index / 32;
+    if row >= output.len() {
+        return;
+    }
+    let mut column = index % 32;
+    let mut sum = 0.0;
+    while column < input.len() {
+        let a = matrix[row * input.len() + column];
+        sum = fma_rn_f64(f64::from(a), f64::from(input[column]), sum);
+        column += 32;
+    }
+    for stride in [16, 8, 4, 2, 1] {
+        sum = add_rn_f64(sum, warp::shuffle_down_f64(sum, stride));
+    }
+    if let Some(index) = thread::warp_index() {
+        finish(output.get_mut(index).unwrap(), sum as f32, status);
+    }
+}
+
+/// Two-axis FP32 command or centroid calibration, rounded once at the output.
 #[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
 pub fn tip_tilt_to_actuators_f32(

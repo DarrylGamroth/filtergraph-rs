@@ -374,3 +374,59 @@ fn tip_tilt_projection_rounds_before_subtraction_and_holds_on_rejection() {
     gpu.download_output(&mut output).unwrap();
     assert_eq!(output, [-0.1, 2.]);
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn controller_feedback_handles_partial_warps_and_holds_the_last_valid_result() {
+    use filtergraph_algorithms::schemas::{
+        CONTROLLER_CONSTRAINT_FEEDBACK_V1, NATIVE_PDM_CONSTRAINT_FEEDBACK_V1,
+    };
+    // More than eight rows per block, then more input coordinates than row lanes.
+    for (rows, columns) in [(13, 69), (2, 519)] {
+        let prepared =
+            DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
+                input_count: columns,
+                output_count: rows,
+                initial_reconstructor: None,
+                input_schema: NATIVE_PDM_CONSTRAINT_FEEDBACK_V1.into(),
+                output_schema: CONTROLLER_CONSTRAINT_FEEDBACK_V1.into(),
+                reconstructor_schema: "org.example.feedback/1".into(),
+                coefficient_storage: "fp32".into(),
+            })
+            .unwrap();
+        let mut gpu = CudaDenseVectorReconstructor::new(0, prepared.plan()).unwrap();
+        let mut matrix = vec![0.; rows * columns];
+        for row in matrix.chunks_exact_mut(columns) {
+            row[0] = (1u64 << 60) as f32;
+            row[1] = 1.;
+            row[16] = -row[0];
+        }
+        gpu.replace_reconstructor(&matrix).unwrap();
+        let mut input = vec![1.; columns];
+        let mut output = vec![0.; rows];
+        gpu.upload_input(&input).unwrap();
+        gpu.process().unwrap();
+        gpu.download_output(&mut output).unwrap();
+        assert_eq!(output, vec![1.; rows]);
+        matrix.fill(0.);
+        matrix[0] = 2.;
+        matrix[columns - 1] = -2.;
+        gpu.replace_reconstructor(&matrix).unwrap();
+        input[0] = f32::MAX;
+        for (last, error) in [
+            (0., GemvError::NonFiniteOutput),
+            (f32::INFINITY, GemvError::NonFiniteInput),
+        ] {
+            input[columns - 1] = last;
+            gpu.upload_input(&input).unwrap();
+            assert!(matches!(gpu.process(),Err(Error::Reconstruction(actual)) if actual==error));
+            gpu.download_output(&mut output).unwrap();
+            assert_eq!(output, vec![1.; rows]);
+        }
+        input[columns - 1] = f32::MAX;
+        gpu.upload_input(&input).unwrap();
+        gpu.process().unwrap();
+        gpu.download_output(&mut output).unwrap();
+        assert_eq!(output, vec![0.; rows]);
+    }
+}
