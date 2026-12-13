@@ -1010,21 +1010,33 @@ fn parallel_pupil_group_suppresses_low_flux_publication_and_recovers() {
     assert_eq!(group.output(0, 1).unwrap(), [8.]);
     assert_eq!(group.output(1, 0).unwrap(), [2.5; N]);
 
-    let mut worker = CudaGroupWorker::new(prepare()).unwrap();
+    let (ready, events) = std::sync::mpsc::sync_channel(1);
+    let mut worker = CudaGroupWorker::with_notification(prepare(), move || {
+        ready.try_send(()).unwrap();
+    })
+    .unwrap();
+    let receive = || {
+        events
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap()
+    };
     assert!(worker.try_submit(AlgorithmInput::F32(&[4.; N])).unwrap());
+    receive();
     assert_eq!(
-        await_group(&mut worker).unwrap(),
+        worker.try_complete(|| true).unwrap().unwrap(),
         GroupCompletion::Published
     );
     assert!(worker.try_submit(AlgorithmInput::F32(&[1.; N])).unwrap());
+    receive();
     assert!(matches!(
-        await_group(&mut worker),
+        worker.try_complete(|| true),
         Err(Error::PyramidPixels(PyramidPixelError::InsufficientFlux))
     ));
     assert!(worker.output(1, 0).is_none());
     assert!(worker.try_submit(AlgorithmInput::F32(&[8.; N])).unwrap());
+    receive();
     assert_eq!(
-        await_group(&mut worker).unwrap(),
+        worker.try_complete(|| true).unwrap().unwrap(),
         GroupCompletion::Published
     );
     assert_eq!(worker.output(1, 0).unwrap(), [2.; N]);

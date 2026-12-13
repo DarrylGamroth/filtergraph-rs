@@ -248,6 +248,12 @@ borrowed frame, release the loan and poll once per activation. The worker
 owns all CUDA calls during replay. A second submission and reset both return
 busy until the first result is consumed, including after `expire()`.
 
+Use `CudaGroupWorker::with_notification` to wake a loop independently of the
+next input. The worker signals after placing each result in the return slot,
+including failures and expirations. Treat notifications as hints. The
+callback must never block, panic or publish a frame. Keep the signal target
+alive until the worker joins.
+
 Use `try_complete` with a bounded acceptance predicate that checks the
 deadline and downstream publication budget after observing completion.
 A discarded frame leaves the accepted device history in place. The receiver

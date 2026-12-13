@@ -44,7 +44,7 @@ struct Exchange {
 }
 
 impl Exchange {
-    fn run(&self) {
+    fn run(&self, on_ready: impl Fn()) {
         while !self.stop.load(Ordering::Acquire) {
             if let Some(mut slot) = self.request.take() {
                 if let Some(frame) = &slot.detector {
@@ -57,6 +57,9 @@ impl Exchange {
                 }
                 slot.result = slot.group.execute_staged();
                 self.response.store(Some(slot));
+                // The loop can consume the result immediately upon waking.
+                // Never lend the signaler a frame pointer or ownership.
+                on_ready();
             } else {
                 thread::yield_now();
             }
@@ -84,6 +87,18 @@ pub struct CudaGroupWorker {
 impl CudaGroupWorker {
     /// Move an exclusively owned group to a new capacity-one executor.
     pub fn new(group: CudaExecutionGroup) -> std::io::Result<Self> {
+        Self::with_notification(group, || {})
+    }
+
+    /// Notify an external loop after each completed frame, including errors
+    /// and expirations. The callback runs on the worker and must only signal
+    /// readiness. It must never panic or wait for the loop to acknowledge.
+    /// Notifications may coalesce. The serialized loop must still poll and
+    /// check its own deadline, and keep the signal target alive through drop.
+    pub fn with_notification(
+        group: CudaExecutionGroup,
+        on_ready: impl Fn() + Send + 'static,
+    ) -> std::io::Result<Self> {
         if group.faulted || group.fallback {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -99,7 +114,7 @@ impl CudaGroupWorker {
         let shared = exchange.clone();
         let worker = thread::Builder::new()
             .name("cuda-group".into())
-            .spawn(move || shared.run())?;
+            .spawn(move || shared.run(on_ready))?;
         Ok(Self {
             exchange,
             worker: Some(worker),
@@ -119,6 +134,9 @@ impl CudaGroupWorker {
         let Some(slot) = self.idle.as_mut() else {
             return Ok(false);
         };
+        if self.worker.as_ref().unwrap().is_finished() {
+            return Err(Error::Faulted);
+        }
         let (raw, bytes) = match input {
             AlgorithmInput::U16(values) => (true, cast_slice(values)),
             AlgorithmInput::F32(values) => (false, cast_slice(values)),
