@@ -11,8 +11,8 @@ use filtergraph_cuda::{
     CudaBiquadCascade, CudaClosedLoopIntegrator, CudaCommandConditioning,
     CudaDenseVectorReconstructor, CudaExecutionGroup, CudaGraphBuilder,
     CudaGroupInput::{External, Feedback, Link},
-    CudaGroupNode, CudaGroupStage, CudaMirrorProjection, CudaPyramidReconstructor, CudaVectorGraph,
-    Error,
+    CudaGroupNode, CudaGroupStage, CudaGroupWorker, CudaMirrorProjection, CudaPyramidReconstructor,
+    CudaVectorGraph, Error, GroupCompletion,
 };
 
 fn controller() -> CudaClosedLoopIntegrator {
@@ -830,7 +830,21 @@ fn check_compact_pupil_ingress(parallel_sum: bool) {
 
     // A masked detector sample still participates in the ordered normalization.
     frame[MASKED_PIXEL] = 3;
-    assert!(!compact.process_u16(&frame).unwrap());
+    let mut worker = CudaGroupWorker::new(compact).unwrap();
+    let mut loan = frame;
+    assert!(
+        worker
+            .try_submit(filtergraph_algorithms::AlgorithmInput::U16(&loan))
+            .unwrap()
+    );
+    loan.fill(0);
+    assert_eq!(await_group(&mut worker).unwrap(), GroupCompletion::Retry);
+    let Some(filtergraph_algorithms::AlgorithmInput::U16(retry)) = worker.retry_input() else {
+        panic!("missing frame")
+    };
+    assert_eq!(retry, &frame);
+    let frame = retry.to_vec();
+    let mut compact = worker.into_retry_group().ok().unwrap();
     let calibrate = compact
         .standalone(0)
         .unwrap()
@@ -950,26 +964,29 @@ fn parallel_pupil_group_suppresses_low_flux_publication_and_recovers() {
     })
     .unwrap();
     let filter = BiquadCascadePlan::new(vec![1., 0.25, 0., 0., 0.], N, 1, 1).unwrap();
-    let mut group = CudaExecutionGroup::new(
-        0,
-        vec![
-            CudaGroupNode {
-                stage: CudaGroupStage::Pupils(Box::new(
-                    CudaPyramidPupils::image(0, pupil.plan()).unwrap(),
-                )),
-                inputs: vec![External],
-                outputs: vec![false, true],
-            },
-            CudaGroupNode {
-                stage: CudaGroupStage::Biquad(Box::new(
-                    CudaBiquadCascade::new(0, &filter).unwrap(),
-                )),
-                inputs: vec![Link { node: 0, port: 0 }],
-                outputs: vec![true],
-            },
-        ],
-    )
-    .unwrap();
+    let prepare = || {
+        CudaExecutionGroup::new(
+            0,
+            vec![
+                CudaGroupNode {
+                    stage: CudaGroupStage::Pupils(Box::new(
+                        CudaPyramidPupils::image(0, pupil.plan()).unwrap(),
+                    )),
+                    inputs: vec![External],
+                    outputs: vec![false, true],
+                },
+                CudaGroupNode {
+                    stage: CudaGroupStage::Biquad(Box::new(
+                        CudaBiquadCascade::new(0, &filter).unwrap(),
+                    )),
+                    inputs: vec![Link { node: 0, port: 0 }],
+                    outputs: vec![true],
+                },
+            ],
+        )
+        .unwrap()
+    };
+    let mut group = prepare();
     assert!(group.process_f32(&[2.; N]).unwrap());
     assert!(group.process_f32(&[4.; N]).unwrap());
     assert_eq!(group.output(1, 0).unwrap(), [2.; N]);
@@ -992,6 +1009,37 @@ fn parallel_pupil_group_suppresses_low_flux_publication_and_recovers() {
     );
     assert_eq!(group.output(0, 1).unwrap(), [8.]);
     assert_eq!(group.output(1, 0).unwrap(), [2.5; N]);
+
+    let (ready, events) = std::sync::mpsc::sync_channel(1);
+    let mut worker = CudaGroupWorker::with_notification(prepare(), move || {
+        ready.try_send(()).unwrap();
+    })
+    .unwrap();
+    let receive = || {
+        events
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap()
+    };
+    assert!(worker.try_submit(AlgorithmInput::F32(&[4.; N])).unwrap());
+    receive();
+    assert_eq!(
+        worker.try_complete(|| true).unwrap().unwrap(),
+        GroupCompletion::Published
+    );
+    assert!(worker.try_submit(AlgorithmInput::F32(&[1.; N])).unwrap());
+    receive();
+    assert!(matches!(
+        worker.try_complete(|| true),
+        Err(Error::PyramidPixels(PyramidPixelError::InsufficientFlux))
+    ));
+    assert!(worker.output(1, 0).is_none());
+    assert!(worker.try_submit(AlgorithmInput::F32(&[8.; N])).unwrap());
+    receive();
+    assert_eq!(
+        worker.try_complete(|| true).unwrap().unwrap(),
+        GroupCompletion::Published
+    );
+    assert_eq!(worker.output(1, 0).unwrap(), [2.; N]);
 
     // Explicit sequential retry must still reproduce the rejecting node.
     group.reset();
@@ -1191,4 +1239,122 @@ fn bounded_pupil_gemv_preserves_floor_gain_and_downstream_results() {
     validated.reset();
     check(&mut bounded, &mut validated, &cancellation);
     assert_eq!(bounded.output(4, 0).unwrap(), [0.0; RECONSTRUCTED]);
+}
+
+fn await_group(worker: &mut CudaGroupWorker) -> Result<GroupCompletion, Error> {
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(result) = worker.try_complete(|| true)? {
+            return Ok(result);
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(30));
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device and cuBLAS 13"]
+fn worker_discards_late_frames_without_advancing_feedback_or_slew() {
+    use filtergraph_algorithms::AlgorithmInput::F32;
+    let mut reference = CudaExecutionGroup::new(0, nodes()).unwrap();
+    let mut worker = CudaGroupWorker::new(CudaExecutionGroup::new(0, nodes()).unwrap()).unwrap();
+    assert!(worker.try_complete(|| true).is_err());
+    assert!(worker.try_submit(F32(&[1.])).is_err());
+    for frame in 0..16 {
+        if frame == 9 {
+            reference.reset();
+            assert!(worker.try_reset().unwrap());
+            assert!(worker.output(3, 0).is_none());
+        }
+        let mut input = [frame as f32 - 4., 4. - frame as f32];
+        let original = input;
+        assert!(worker.try_submit(F32(&input)).unwrap());
+        input.fill(f32::NAN);
+        assert!(worker.output(3, 0).is_none());
+        assert!(!worker.try_submit(F32(&input)).unwrap());
+        assert!(!worker.try_reset().unwrap());
+        if frame == 3 {
+            // The acceptance window closed after submission. Only the poll
+            // which observes the completion may make the final decision.
+            let mut called = false;
+            let start = std::time::Instant::now();
+            loop {
+                let completion = worker
+                    .try_complete(|| {
+                        called = true;
+                        false
+                    })
+                    .unwrap();
+                if let Some(result) = completion {
+                    assert!(called);
+                    assert_eq!(result, GroupCompletion::Discarded);
+                    assert!(worker.output(3, 0).is_none());
+                    break;
+                }
+                assert!(!called);
+                assert!(start.elapsed() < std::time::Duration::from_secs(30));
+                std::thread::yield_now();
+            }
+        } else if matches!(frame, 0 | 2 | 5 | 6 | 9 | 12) {
+            worker.expire();
+            worker.expire();
+            assert!(!worker.try_submit(F32(&input)).unwrap());
+            assert_eq!(
+                await_group(&mut worker).unwrap(),
+                GroupCompletion::Discarded
+            );
+            assert!(worker.output(3, 0).is_none());
+        } else {
+            assert!(reference.process_f32(&original).unwrap());
+            assert_eq!(
+                await_group(&mut worker).unwrap(),
+                GroupCompletion::Published
+            );
+            for (node, port) in [(0, 0), (0, 1), (3, 0), (5, 0), (6, 0)] {
+                assert_eq!(
+                    worker.output(node, port).unwrap(),
+                    reference.output(node, port).unwrap()
+                );
+            }
+        }
+    }
+    assert!(worker.try_submit(F32(&[f32::NAN, 1.])).unwrap());
+    assert_eq!(await_group(&mut worker).unwrap(), GroupCompletion::Retry);
+    assert!(worker.output(3, 0).is_none());
+    let Some(F32(retry)) = worker.retry_input() else {
+        panic!("missing input")
+    };
+    assert!(retry[0].is_nan());
+    assert_eq!(retry[1], 1.);
+    assert!(worker.into_retry_group().ok().unwrap().uses_standalone());
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn worker_teardown_with_outstanding_input() {
+    for _ in 0..4 {
+        let group = CudaExecutionGroup::new(
+            0,
+            vec![
+                CudaGroupNode {
+                    stage: copy(2048),
+                    inputs: vec![External],
+                    outputs: vec![false],
+                },
+                CudaGroupNode {
+                    stage: copy(2048),
+                    inputs: vec![Link { node: 0, port: 0 }],
+                    outputs: vec![true],
+                },
+            ],
+        )
+        .unwrap();
+        let mut worker = CudaGroupWorker::new(group).unwrap();
+        assert!(
+            worker
+                .try_submit(filtergraph_algorithms::AlgorithmInput::F32(&[2.; 2048]))
+                .unwrap()
+        );
+        drop(worker);
+    }
 }

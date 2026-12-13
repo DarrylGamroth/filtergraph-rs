@@ -241,6 +241,30 @@ group copies that publication to the other slot before replay. This
 preserves it if the first frame after reset also fails. A CUDA driver or
 context failure stops the group until reconstruction.
 
+**Experimental asynchronous publication.** The Rust library also offers
+`CudaGroupWorker` for a host with separate submission and completion callbacks.
+The current FGN callbacks remain synchronous. A single owner can submit a
+borrowed frame, release the loan and poll once per activation. The worker
+owns all CUDA calls during replay. A second submission and reset both return
+busy until the first result is consumed, including after `expire()`.
+
+Use `CudaGroupWorker::with_notification` to wake a loop independently of the
+next input. The worker signals after placing each result in the return slot,
+including failures and expirations. Treat notifications as hints. The
+callback must never block, panic or publish a frame. Keep the signal target
+alive until the worker joins.
+
+Use `try_complete` with a bounded acceptance predicate that checks the
+deadline and downstream publication budget after observing completion.
+A discarded frame leaves the accepted device history in place. The receiver
+still needs an independent limit on how long it holds a previous command.
+The worker follows whole-group publication semantics. On `Retry`, copy
+`retry_input()` before extracting the group on the control plane. Compact
+ingress retains one full host frame for retry and packs only selected pixels
+for upload. Other inputs use the existing pinned buffer. The polling worker
+needs CPU capacity. Destruction joins the worker and can block indefinitely
+on a stalled driver, so keep it off the data loop.
+
 Grouped startup temporarily holds both standalone and grouped resources.
 Accepted groups are fixed until graph reconstruction. Runtime changes to
 their properties and parameters return `-EBUSY`. Keep grouping disabled for
