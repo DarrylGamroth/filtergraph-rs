@@ -86,13 +86,16 @@ impl StructuredMatrix {
 
 enum Coefficients<'a> {
     F32(&'a [f32]),
+    TipTilt(&'a [f32]),
     ScaledHalf(ScaledHalfCoefficients<'a>),
     Structured(StructuredF32Coefficients<'a>),
 }
 
 impl<'a> From<&'a DenseVectorReconstructorPlan> for Coefficients<'a> {
     fn from(plan: &'a DenseVectorReconstructorPlan) -> Self {
-        if let Some(values) = plan.matrix() {
+        if let Some(values) = plan.tip_tilt_coefficients() {
+            Self::TipTilt(values)
+        } else if let Some(values) = plan.matrix() {
             Self::F32(values)
         } else if let Some(values) = plan.scaled_half_coefficients() {
             Self::ScaledHalf(values)
@@ -107,6 +110,7 @@ impl<'a> From<&'a DenseVectorReconstructorPlan> for Coefficients<'a> {
 
 enum Matrix {
     F32 { blas: Blas, values: DeviceMatrix },
+    TipTilt(DeviceBuffer<f32>),
     ScaledHalf(ScaledHalfMatrix),
     Structured(StructuredMatrix),
 }
@@ -115,6 +119,7 @@ impl Matrix {
     fn replace(&self, coefficients: Coefficients<'_>) -> Result<bool, Error> {
         match (self, coefficients) {
             (Self::F32 { values, .. }, Coefficients::F32(next)) => values.replace(next)?,
+            (Self::TipTilt(values), Coefficients::TipTilt(next)) => write_parameter(values, next)?,
             (Self::ScaledHalf(values), Coefficients::ScaledHalf(next)) => values.replace(next)?,
             (Self::Structured(values), Coefficients::Structured(next)) => {
                 return values.replace(next);
@@ -159,6 +164,7 @@ impl Bindings for Buffers {
         let mut slices = vec![slice(self.input.as_ref())];
         match &self.matrix {
             Matrix::F32 { .. } => {}
+            Matrix::TipTilt(values) => slices.push(slice(values)),
             Matrix::ScaledHalf(matrix) => {
                 slices.extend([slice(&matrix.values), slice(&matrix.scales)]);
             }
@@ -205,6 +211,7 @@ impl CudaDenseVectorReconstructor {
                 byte_extent::<f32>(matrix.len())?;
                 "validate_dense_reconstruction_f32"
             }
+            Coefficients::TipTilt(_) => "tip_tilt_to_actuators_f32",
             Coefficients::ScaledHalf(_) => "dense_reconstruction_scaled_f16",
             Coefficients::Structured(_) => "structured_reconstruction_f32",
         };
@@ -218,6 +225,9 @@ impl CudaDenseVectorReconstructor {
             previous.map(|p| Arc::clone(&p.prepared.stream)),
             |stream, _| {
                 let matrix = match coefficients {
+                    Coefficients::TipTilt(values) => {
+                        Matrix::TipTilt(parameter_buffer(stream, values)?)
+                    }
                     Coefficients::F32(values) => Matrix::F32 {
                         blas: Blas::new(stream)?,
                         values: DeviceMatrix::from_row_major(stream, rows, columns, values)?,

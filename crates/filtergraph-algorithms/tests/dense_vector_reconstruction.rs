@@ -187,3 +187,53 @@ fn compact_wide_selection_can_rebind_to_a_dense_product() {
     Reconstructor::process(&mut prepared, &input, &mut output).unwrap();
     assert_eq!(output, [-1.0, 14.0]);
 }
+
+#[test]
+fn tip_tilt_rounds_once_per_actuator_after_wide_accumulation() {
+    use filtergraph_algorithms::schemas::{
+        REQUESTED_PDM_COMMAND_OPD_M_V1, TIP_TILT_OPD_COEFFICIENTS_M_V1,
+    };
+    let mut plan = Reconstructor::prepare(DenseVectorReconstructorF32Configuration {
+        coefficient_storage: "fp32".into(),
+        input_count: 2,
+        output_count: 2,
+        initial_reconstructor: None,
+        input_schema: TIP_TILT_OPD_COEFFICIENTS_M_V1.into(),
+        output_schema: REQUESTED_PDM_COMMAND_OPD_M_V1.into(),
+        reconstructor_schema: filtergraph_algorithms::schemas::TIP_TILT_TO_ACTUATORS_V1.into(),
+    })
+    .unwrap();
+    let mut output = [0.0; 2];
+    let weights = [-0.1_f32, -0.6, 2., -2.];
+    plan.replace_parameter(2, AlgorithmInput::from(weights.as_slice()))
+        .unwrap()
+        .unwrap();
+    for sign in [1.0, -1.0] {
+        let x = sign * f32::MAX;
+        Reconstructor::process(&mut plan, &[x, x], &mut output).unwrap();
+        assert_eq!(output[1], 0.0);
+        // Rounding both products separately would publish the largest finite command.
+        assert_eq!(
+            sign * f32::from_bits(0x7e99999a) - output[0],
+            sign * f32::INFINITY
+        );
+    }
+    assert!(matches!(
+        Reconstructor::operation_plan(plan.plan()),
+        AlgorithmOperationPlan::StoredDenseF32
+    ));
+    assert!(matches!(
+        Reconstructor::process(&mut plan, &[f32::MAX, 0.], &mut output),
+        Err(DeclarationProcessError::Algorithm(
+            GemvError::NonFiniteOutput
+        ))
+    ));
+    assert!(matches!(
+        Reconstructor::process(&mut plan, &[f32::MAX, f32::NAN], &mut output),
+        Err(DeclarationProcessError::Algorithm(
+            GemvError::NonFiniteInput
+        ))
+    ));
+    Reconstructor::process(&mut plan, &[1., 0.], &mut output).unwrap();
+    assert_eq!(output, [-0.1, 2.]);
+}

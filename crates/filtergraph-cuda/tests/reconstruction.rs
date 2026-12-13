@@ -334,3 +334,43 @@ fn dense_scc_and_shack_hartmann_use_prepared_fp32_and_row_scaled_binary16() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn tip_tilt_projection_rounds_before_subtraction_and_holds_on_rejection() {
+    use filtergraph_algorithms::schemas::{
+        REQUESTED_PDM_COMMAND_OPD_M_V1, TIP_TILT_OPD_COEFFICIENTS_M_V1, TIP_TILT_TO_ACTUATORS_V1,
+    };
+    let prepared = DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
+        input_count: 2,
+        output_count: 2,
+        initial_reconstructor: None,
+        input_schema: TIP_TILT_OPD_COEFFICIENTS_M_V1.into(),
+        output_schema: REQUESTED_PDM_COMMAND_OPD_M_V1.into(),
+        reconstructor_schema: TIP_TILT_TO_ACTUATORS_V1.into(),
+        coefficient_storage: "fp32".into(),
+    })
+    .unwrap();
+    let mut gpu = CudaDenseVectorReconstructor::new(0, prepared.plan()).unwrap();
+    gpu.replace_reconstructor(&[-0.1, -0.6, 2., -2.]).unwrap();
+    let mut output = [0.; 2];
+    gpu.upload_input(&[f32::MAX; 2]).unwrap();
+    gpu.process().unwrap();
+    gpu.download_output(&mut output).unwrap();
+    assert_eq!(output[1], 0.);
+    assert_eq!(f32::from_bits(0x7e99999a) - output[0], f32::INFINITY);
+    let held = output;
+    for (y, error) in [
+        (0., GemvError::NonFiniteOutput),
+        (f32::NAN, GemvError::NonFiniteInput),
+    ] {
+        gpu.upload_input(&[f32::MAX, y]).unwrap();
+        assert!(matches!(gpu.process(), Err(Error::Reconstruction(actual)) if actual == error));
+        gpu.download_output(&mut output).unwrap();
+        assert_eq!(output, held);
+    }
+    gpu.upload_input(&[1., 0.]).unwrap();
+    gpu.process().unwrap();
+    gpu.download_output(&mut output).unwrap();
+    assert_eq!(output, [-0.1, 2.]);
+}

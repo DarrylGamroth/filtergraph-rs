@@ -109,6 +109,17 @@ or construct a standalone `PreparedGemv<f32>`. Incoming matrix parameters, measu
 in every mode. Replacing a parameter prepares a new representation off the
 processing path.
 
+A two-column matrix with reconstructor schema
+`pipewireao/tip-tilt-to-actuators-f32/1` and `coefficient_storage = "fp32"`
+maps the X and Y ramps to actuator coordinates. Both CPU and CUDA widen the
+coefficients and inputs before multiplication, accumulate in FP64, then
+round once to FP32 at the projection output. A following subtraction uses
+that rounded FP32 vector. Replacing the calibration preserves this policy.
+The plan exposes `tip_tilt_coefficients()` and reports
+`AlgorithmOperationPlan::StoredDenseF32` so an external single-precision
+GEMV cannot bypass the rounding contract. Other dense schemas retain their
+existing arithmetic.
+
 The FP32 BLAS plan can omit rows containing only positive zero when that
 saves at least 64 KiB of coefficient reads per call. Consecutive retained
 rows borrow a slice of the original matrix. Other row selections use a

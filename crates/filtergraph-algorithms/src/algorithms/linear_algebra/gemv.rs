@@ -63,10 +63,20 @@ mod private {
 
     fn scalar_gemv<T: Float>(matrix: &[T], columns: usize, input: &[T], output: &mut [T]) {
         for (row, value) in matrix.chunks_exact(columns).zip(output) {
-            *value = row
-                .iter()
-                .zip(input)
-                .fold(T::zero(), |sum, (&a, &x)| sum + a * x);
+            // A finite rounded product can move the final sum across the
+            // overflow midpoint in either direction. Keep the original
+            // acceptance decision for this unbounded fallback.
+            let mut rounded = T::zero();
+            let mut fused = T::zero();
+            for (&a, &x) in row.iter().zip(input) {
+                rounded = rounded + a * x;
+                fused = a.mul_add(x, fused);
+            }
+            *value = if rounded.is_finite() && fused.is_finite() {
+                fused
+            } else {
+                rounded
+            };
         }
     }
 
@@ -98,6 +108,34 @@ mod private {
             }
             let _ = rows;
             scalar_gemv(matrix, columns, input, output);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::scalar_gemv;
+
+        #[test]
+        fn scalar_projection_rounds_once_and_preserves_product_overflow() {
+            let mut y = [0.0_f32];
+            let e = f32::EPSILON;
+            scalar_gemv(&[-1., 1. + e], 2, &[1., 1. - e], &mut y);
+            assert_eq!(y[0], -(e * e));
+            scalar_gemv(&[-1., 2.], 2, &[f32::MAX, f32::MAX], &mut y);
+            assert!(!y[0].is_finite());
+
+            // A finite product can round a sum onto or off the overflow midpoint.
+            let half_ulp = f32::from_bits((127 + 103) << 23);
+            scalar_gemv(&[f32::MAX, half_ulp * (1. + e)], 2, &[1., 1. - e], &mut y);
+            assert!(!y[0].is_finite());
+            let large = f32::from_bits((127 + 127) << 23);
+            scalar_gemv(
+                &[half_ulp / 2., (1. + 1536. * e) * large],
+                2,
+                &[1., 2. - 3072. * e],
+                &mut y,
+            );
+            assert_eq!(y, [f32::MAX]);
         }
     }
 }
