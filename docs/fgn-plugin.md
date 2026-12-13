@@ -111,6 +111,11 @@ target directory. The host process must be able to load the CUDA driver and
 cuBLAS. It uses CUDA ordinal 0, so select the visible device before starting
 the host. The CPU library and its default build dependencies are unchanged.
 
+Use `--features cutile` in place of `--features cuda` in this command to
+enable [feedback autotuning](blas-simd.md#optional-cuda-feedback-tuning)
+during preparation. Compile and prepare the graph before starting the
+real-time control loop.
+
 | Stage | CUDA FGN labels |
 | --- | --- |
 | Detector and array operations | `pixel-calibration-u16-f32`, `pixel-selection-f32`, `pixel-validity-f32`, `ndarray-copy-f32` |

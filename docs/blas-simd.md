@@ -127,7 +127,7 @@ checked after conversion to FP32. A product that would overflow FP32 can
 cancel safely before that conversion. The subsequent controller masks
 operate on the published FP32 values.
 
-For the 32-part feedback sum, CUDA assigns one warp per block and one
+For the 32-part feedback sum, CUDA Oxide assigns one warp per block and one
 block per output row. Additional blocks cover input validation when the
 input has more elements than the row warps have lanes. Each lane loads
 up to four coefficient and input pairs together, then accumulates them
@@ -200,6 +200,44 @@ selection. The parameter port still requires the complete matrix with its
 original dimensions and schema. A structured plan retains no dense
 coefficient copy. Wide plans still reserve shape-compatible dense execution
 scratch so an ordinary FP32 matrix can be rebound.
+
+### Optional CUDA feedback tuning
+
+Build `filtergraph-cuda` or the [FGN CUDA plugin](fgn-plugin.md) with the
+`cutile` feature. The host needs the cuTile compiler `tileiras` for tile
+candidates. Set `CUTILE_TILEIRAS_PATH` to its executable if needed. The
+ordinary `cuda` build retains the CUDA Oxide kernel alone.
+
+When preparing a controller feedback projection, the tuner compares the
+CUDA Oxide kernel with two cuTile implementations on the selected device
+at the actual matrix dimensions. Both tile kernels read 128 elements at
+a time and keep 32 ordered FP64 partial sums. One lets the compiler
+choose the physical worker count and the other requests a single warp.
+The existing dense validator follows each tile kernel on the same stream.
+Two-column projections and other reconstruction schemas bypass tuning.
+
+Each trial uses private input, calibration, output and status buffers.
+Candidates must reproduce the CUDA Oxide result on a bounded input and
+pass checks for overflow, nonfinite input priority, retained publication,
+cancellation where applicable and recovery. An unsupported compiler option
+or numerical mismatch excludes that candidate. Driver and capture errors
+propagate. After 16 warmups, the tuner compares median wall time over 41
+synchronous single-frame replays per eligible candidate. This includes
+standalone status readback. Contention can affect the choice. Grouped
+execution uses the same decision and reads the group's actual input link.
+
+Inspect `CudaDenseVectorReconstructor::feedback_kernel()` after preparation.
+The choice is local to that prepared node. Calibration updates of the same
+shape retain it. Replay never compiles, times candidates or selects kernels.
+Rebuilding the node measures again. Check end-to-end deadlines separately.
+
+To test every candidate, including group rebinding, on a CUDA host with
+one-warp compiler support, run
+
+```sh
+cargo test --locked -p filtergraph-cuda --features cutile --lib \
+    --test reconstruction --test execution_group -- --include-ignored --test-threads=1
+```
 
 ## Execution and numerical behavior
 

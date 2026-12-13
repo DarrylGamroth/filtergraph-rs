@@ -21,6 +21,8 @@ pub(crate) mod differential_pupils;
 pub(crate) mod docrime;
 #[forbid(unsafe_code)]
 pub(crate) mod exposure_mean;
+#[cfg(feature = "cutile")]
+mod feedback_tile;
 pub(crate) mod indexed_reconstruction;
 #[forbid(unsafe_code)]
 pub(crate) mod mirror_projection;
