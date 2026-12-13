@@ -1479,9 +1479,18 @@ fn generated_large_frame_reconstructor_wraps_direct_gemv_without_an_algorithm_pl
         matrix[actuator * SLOPES + (actuator * 37) % SLOPES] = 0.01;
         matrix[actuator * SLOPES + (actuator * 37 + 1) % SLOPES] = -0.005;
     }
-    let direct = PreparedGemv::new(ACTUATORS, SLOPES, Arc::from(matrix.clone())).unwrap();
     let mut expected = vec![0.0_f32; ACTUATORS];
-    direct.multiply(&mut expected, &slopes).unwrap();
+    if cfg!(feature = "blas") {
+        let direct = PreparedGemv::new(ACTUATORS, SLOPES, Arc::from(matrix.clone())).unwrap();
+        direct.multiply(&mut expected, &slopes).unwrap();
+    } else {
+        // The test host rounds each product before adding. The scalar Rust
+        // fallback now uses FMA and is not the executor for this profile.
+        for (actuator, value) in expected.iter_mut().enumerate() {
+            let first = (actuator * 37) % SLOPES;
+            *value = 0.01 * slopes[first] - 0.005 * slopes[(first + 1) % SLOPES];
+        }
+    }
 
     let owned = AlgorithmDescriptor::new::<ShackHartmannReconstructorF32>().unwrap();
     let descriptor = owned.as_abi();
