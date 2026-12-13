@@ -115,7 +115,19 @@ maps the X and Y ramps to actuator coordinates. Both CPU and CUDA widen the
 coefficients and inputs before multiplication, accumulate in FP64, then
 round once to FP32 at the projection output. A following subtraction uses
 that rounded FP32 vector. Replacing the calibration preserves this policy.
-The plan exposes `tip_tilt_coefficients()` and reports
+
+The same FP32 storage policy widens a two-coordinate
+`CENTER_OF_GRAVITY_OFFSET_V1` to `CONTROLLER_RESIDUAL_ERROR_V1` reconstruction
+and a `NATIVE_PDM_CONSTRAINT_FEEDBACK_V1` to `CONTROLLER_CONSTRAINT_FEEDBACK_V1`
+projection. Both ports must match. With two inputs the first product is
+added to the second using an FP64 FMA. Other feedback rows use 32 FP64
+partial sums. Each starts at zero, visits every 32nd column in order with
+FMA and then joins its partner at offsets 16, 8, 4, 2 and 1. Output is
+checked after conversion to FP32. A product that would overflow FP32 can
+cancel safely before that conversion. The subsequent controller masks
+operate on the published FP32 values.
+
+The plan exposes `fp64_accumulation_coefficients()` and reports
 `AlgorithmOperationPlan::StoredDenseF32` so an external single-precision
 GEMV cannot bypass the rounding contract. Other dense schemas retain their
 existing arithmetic.

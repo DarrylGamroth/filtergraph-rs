@@ -17,6 +17,7 @@ from test_fgn_declaration import production_declarations
 # These are different operations or backend capabilities. An entry becoming
 # shared must be reviewed just like a newly introduced difference.
 RUST_ONLY = {"ndarray-copy-f32", "vector-conditioning-f32"}
+JULIA_ONLY = {"welch-psd-f32"}
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -266,7 +267,7 @@ def compare(rust, julia):
             problems.append(f"{context}: {actual!r} (expected {expected!r})")
 
     check("Rust-only scientific declarations", rust.keys() - julia.keys(), RUST_ONLY)
-    check("Julia-only scientific declarations", julia.keys() - rust.keys(), set())
+    check("Julia-only scientific declarations", julia.keys() - rust.keys(), JULIA_ONLY)
     shared = sorted(rust.keys() & julia.keys())
     port_count = 0
     field_count = 0

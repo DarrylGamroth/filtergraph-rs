@@ -41,6 +41,7 @@ pipewireao/scc-measurement-validity-bool/1
 pipewireao/scc-selected-pixel-validity-bool/1
 pipewireao/shack-hartmann-active-bool/1
 pipewireao/shack-hartmann-validity-bool/1
+pipewireao/welch-psd-f64/1
 pipewireao/zernike-pupil-signal-calibration-signature-u64/1
 pipewireao/zernike-pupil-signal-frame-calibration-signature-u64/1
 pipewireao/zernike-pupil-signal-support-bool/1
