@@ -1,6 +1,7 @@
+use super::reconstruction::ProjectionSum;
 use cuda_device::atomic::{AtomicOrdering, DeviceAtomicU32};
 use cuda_device::convert::cvt_f32_f16x2_lo;
-use cuda_device::float::{add_rn_f32, fma_rn_f32, mul_rn_f32};
+use cuda_device::float::{fma_rn_f32, fma_rn_f64, mul_rn_f32, mul_rn_f64};
 use cuda_device::{DisjointSlice, kernel, launch_contract, thread};
 
 const NONFINITE_INPUT: u32 = 1;
@@ -29,16 +30,38 @@ pub fn pyramid_reconstruction_f32(
         return;
     };
     let rows = rows as usize;
-    let mut sum = 0.0;
+    let mut sum = ProjectionSum::default();
     // Matrix columns are all X coordinates followed by all Y coordinates.
     // Read pairs in-place from the upstream signal without repacking a frame.
     for (i, &[x, _]) in signal.iter().enumerate() {
-        sum = add_rn_f32(sum, mul_rn_f32(matrix[i * rows + row], x));
+        sum.accumulate(matrix[i * rows + row], x);
     }
     for (i, &[_, y]) in signal.iter().enumerate() {
-        sum = add_rn_f32(sum, mul_rn_f32(matrix[(i + signal.len()) * rows + row], y));
+        sum.accumulate(matrix[(i + signal.len()) * rows + row], y);
     }
-    finish(reconstructed, sum, status);
+    finish(reconstructed, sum.finish(), status);
+}
+
+/// FP32 X/Y calibration and commands, with one rounding at the actuator port.
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+pub fn tip_tilt_to_actuators_f32(
+    input: &[f32],
+    matrix: &[f32],
+    mut output: DisjointSlice<f32>,
+    status: &[DeviceAtomicU32],
+) {
+    let index = thread::index_1d();
+    let row = index.get();
+    let status = &status[0];
+    if reject_input(input, row, status) {
+        return;
+    }
+    if let Some(output) = output.get_mut(index) {
+        let x = mul_rn_f64(f64::from(matrix[2 * row]), f64::from(input[0]));
+        let value = fma_rn_f64(f64::from(matrix[2 * row + 1]), f64::from(input[1]), x);
+        finish(output, value as f32, status);
+    }
 }
 
 #[launch_contract(domain = 1, block = (256, 1, 1))]
@@ -60,11 +83,11 @@ pub fn pyramid_pupil_reconstruction_f32(
         return;
     };
     let rows = rows as usize;
-    let mut sum = 0.0;
+    let mut sum = ProjectionSum::default();
     for (column, &value) in pixels.iter().enumerate() {
-        sum = add_rn_f32(sum, mul_rn_f32(matrix[column * rows + row], value));
+        sum.accumulate(matrix[column * rows + row], value);
     }
-    finish(reconstructed, sum, status);
+    finish(reconstructed, sum.finish(), status);
 }
 
 #[launch_contract(domain = 1, block = (256, 1, 1))]

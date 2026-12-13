@@ -11,7 +11,8 @@ mod structured;
 use super::scaled_half::ScaledHalf;
 use structured::Structured;
 
-/// A prepared projection with FP32 input, output and accumulation.
+/// A prepared FP32 projection. The two-axis tip-tilt calibration accumulates
+/// in FP64 and rounds once to FP32 before downstream command arithmetic.
 #[derive(Clone, Debug)]
 pub struct DenseVectorReconstructorPlan {
     rows: usize,
@@ -43,6 +44,7 @@ pub enum StructuredF32Coefficients<'a> {
 enum Coefficients {
     // SCC and Shack–Hartmann retain their direct FP32 product.
     DirectF32(PreparedGemv<f32>),
+    TipTilt(PreparedGemv<f32>),
     PupilF32 {
         dense: PreparedGemv<f32>,
         #[cfg(feature = "blas")]
@@ -191,6 +193,14 @@ impl DenseVectorReconstructorPlan {
         })
     }
 
+    fn tip_tilt(rows: usize, values: Arc<[f32]>) -> Result<Self, PreparedGemvError> {
+        Ok(Self {
+            rows,
+            columns: 2,
+            coefficients: Coefficients::TipTilt(PreparedGemv::new(rows, 2, values)?),
+        })
+    }
+
     fn new(
         rows: usize,
         columns: usize,
@@ -235,6 +245,7 @@ impl DenseVectorReconstructorPlan {
                     Arc::from(values),
                 );
             }
+            Coefficients::TipTilt(_) => return Self::tip_tilt(self.rows, Arc::from(values)),
             Coefficients::DirectF32(_) => {
                 return Self::direct(self.rows, self.columns, Arc::from(values));
             }
@@ -271,12 +282,21 @@ impl DenseVectorReconstructorPlan {
         }
     }
 
+    /// Row-major X/Y pairs requiring FP64 projection before conversion to FP32.
+    pub fn tip_tilt_coefficients(&self) -> Option<&[f32]> {
+        match &self.coefficients {
+            Coefficients::TipTilt(matrix) => Some(matrix.matrix()),
+            _ => None,
+        }
+    }
+
     /// Returns the row-major calibration when the plan uses a direct Float32 matrix.
     pub fn matrix(&self) -> Option<&[f32]> {
         self.prepared_gemv()
             .map(PreparedGemv::matrix)
             .or_else(|| match &self.coefficients {
                 Coefficients::RowMajorPupil(pupil) => Some(pupil.matrix()),
+                Coefficients::TipTilt(matrix) => Some(matrix.matrix()),
                 Coefficients::PupilF32 { dense, .. } | Coefficients::F32 { dense, .. } => {
                     Some(dense.matrix())
                 }
@@ -313,7 +333,9 @@ impl<'a> From<&'a DenseVectorReconstructorPlan> for AlgorithmOperationPlan<'a> {
             Coefficients::DirectF32(dense)
             | Coefficients::PupilF32 { dense, .. }
             | Coefficients::F32 { dense, .. } => Self::DenseF32(dense),
-            Coefficients::RowMajorPupil(_)
+            // A plain external SGEMV would silently change the projection precision.
+            Coefficients::TipTilt(_)
+            | Coefficients::RowMajorPupil(_)
             | Coefficients::Structured(_)
             | Coefficients::ScaledHalf(_) => Self::StoredDenseF32,
         }
@@ -364,6 +386,14 @@ impl DenseVectorReconstructorWorkspace {
             Coefficients::DirectF32(dense) | Coefficients::PupilF32 { dense, .. } => {
                 dense.multiply(output, input)
             }
+            Coefficients::TipTilt(dense) => dense.multiply_with(output, input, |out, input| {
+                let x = f64::from(input[0]);
+                let y = f64::from(input[1]);
+                for (value, row) in out.iter_mut().zip(dense.matrix().chunks_exact(2)) {
+                    let first = f64::from(row[0]) * x;
+                    *value = num_traits::Float::mul_add(f64::from(row[1]), y, first) as f32;
+                }
+            }),
             Coefficients::RowMajorPupil(pupil) => pupil.multiply(output, input),
             Coefficients::F32 {
                 dense,
@@ -420,6 +450,9 @@ crate::filtergraph_algorithm! {
             let count=matrix_elements(rows,columns)?;
             let storage = configuration.coefficient_storage.as_str();
             let plan = match configuration.initial_reconstructor {
+                matrix if columns == 2 && storage == "fp32"
+                    && configuration.reconstructor_schema == crate::schemas::TIP_TILT_TO_ACTUATORS_V1 =>
+                    DenseVectorReconstructorPlan::tip_tilt(rows, matrix.unwrap_or_else(|| vec![0.0; count]).into())?,
                 None if storage == "structured-fp32" && rows == columns => DenseVectorReconstructorPlan {
                     rows, columns, coefficients: Coefficients::Structured(Structured::Uniform(0.0)),
                 },

@@ -1,5 +1,5 @@
+use super::reconstruction::ProjectionSum;
 use cuda_device::atomic::{AtomicOrdering::Relaxed, DeviceAtomicU32};
-use cuda_device::float::{add_rn_f32, mul_rn_f32};
 use cuda_device::{DisjointSlice, kernel, launch_contract, thread};
 
 const CONTIGUOUS: u32 = u32::MAX;
@@ -45,14 +45,14 @@ pub fn mirror_projection_f32(
             _ => *output,
         }
     } else {
-        let mut sum = 0.0;
+        let mut sum = ProjectionSum::default();
         // Each output's projection terms are in command/PDM order. Keep the
         // intermediate result of each projection before the ordered addition.
         for &[input_start, count, coefficient_start, stride, indexed] in products {
             let value = if stride == 0 {
-                input[input_start as usize]
+                ProjectionSum::copy(input[input_start as usize])
             } else {
-                let mut partial = 0.0;
+                let mut partial = ProjectionSum::default();
                 for i in 0..count {
                     let source = if indexed == CONTIGUOUS {
                         input_start + i
@@ -60,17 +60,17 @@ pub fn mirror_projection_f32(
                         sources[(indexed + i) as usize]
                     };
                     let coeff = coefficients[(coefficient_start + i * stride) as usize];
-                    partial = add_rn_f32(partial, mul_rn_f32(coeff, input[source as usize]));
+                    partial.accumulate(coeff, input[source as usize]);
                 }
                 partial
             };
-            sum = if accumulate == 0 {
-                value
+            if accumulate == 0 {
+                sum = value;
             } else {
-                add_rn_f32(sum, value)
-            };
+                sum.add(value);
+            }
         }
-        sum
+        sum.finish()
     };
     if !sum.is_finite() {
         status.fetch_min(2, Relaxed);

@@ -231,3 +231,76 @@ fn pdm_feedback_rejects_overflow_from_summing_identity_projections() {
     replay.download_output(&mut output).unwrap();
     assert_eq!(output, [3.0]);
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn projection_rounds_once_and_rejects_overflow_before_recovery() {
+    let e = f32::EPSILON;
+    let plan = ControllerToVdmPlan::from_controller_to_vdm_projections(
+        1,
+        [ControllerToVdmProjection::new(2, vec![-1., 1. + e].into()).unwrap()].into(),
+    )
+    .unwrap();
+    let mut replay = CudaMirrorProjection::controller_to_vdm(0, &plan).unwrap();
+    let mut output = [0.];
+    replay.upload_input(&[1., 1. - e]).unwrap();
+    replay.process().unwrap();
+    replay.download_output(&mut output).unwrap();
+    assert_eq!(output, [-(e * e)]);
+    replay.replace_projection(&[-1., 2.]).unwrap();
+    replay.upload_input(&[f32::MAX, f32::MAX]).unwrap();
+    assert!(matches!(
+        replay.process(),
+        Err(Error::ControllerToVdm(
+            ControllerToVdmError::NonFiniteOutput
+        ))
+    ));
+    // Each product is finite. FMA changes which side of the overflow
+    // midpoint the final addition lands on, in both directions.
+    let half_ulp = f32::from_bits((127 + 103) << 23);
+    replay
+        .replace_projection(&[f32::MAX, half_ulp * (1. + e)])
+        .unwrap();
+    replay.upload_input(&[1., 1. - e]).unwrap();
+    assert!(matches!(
+        replay.process(),
+        Err(Error::ControllerToVdm(
+            ControllerToVdmError::NonFiniteOutput
+        ))
+    ));
+    let large = f32::from_bits((127 + 127) << 23);
+    replay
+        .replace_projection(&[half_ulp / 2., (1. + 1536. * e) * large])
+        .unwrap();
+    replay.upload_input(&[1., 2. - 3072. * e]).unwrap();
+    replay.process().unwrap();
+    replay.download_output(&mut output).unwrap();
+    assert_eq!(output, [f32::MAX]);
+    replay.replace_projection(&[-1., 2.]).unwrap();
+    replay.upload_input(&[1., 2.]).unwrap();
+    replay.process().unwrap();
+    replay.download_output(&mut output).unwrap();
+    assert_eq!(output, [3.]);
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn projection_checks_the_combined_result_at_the_overflow_boundary() {
+    let e = f32::EPSILON;
+    let half_ulp = f32::from_bits((127 + 103) << 23);
+    let plan = ControllerToVdmPlan::from_controller_to_vdm_projections(
+        1,
+        [
+            ControllerToVdmProjection::new(2, vec![f32::MAX, -half_ulp * (1. + e)].into()).unwrap(),
+            ControllerToVdmProjection::new(1, vec![1.].into()).unwrap(),
+        ]
+        .into(),
+    )
+    .unwrap();
+    let mut replay = CudaMirrorProjection::controller_to_vdm(0, &plan).unwrap();
+    replay.upload_input(&[1., 1. - e, half_ulp]).unwrap();
+    replay.process().unwrap();
+    let mut output = [0.];
+    replay.download_output(&mut output).unwrap();
+    assert_eq!(output, [f32::MAX.next_down()]);
+}
