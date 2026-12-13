@@ -2,6 +2,7 @@
 //! chunk publication. A whole-group callback and the ordinary member
 //! callbacks share the device state.
 use std::ffi::c_void;
+use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
@@ -468,6 +469,7 @@ unsafe fn prepare(nodes: &[abi::GroupNode], direct: bool) -> Result<PreparedGrou
             shared: shared.clone(),
             raw,
             outputs: published.into_boxed_slice(),
+            worker: None,
         })
     });
     Ok(PreparedGroup {
@@ -517,13 +519,27 @@ struct Publication {
     shared: Shared,
     raw: bool,
     outputs: Box<[PublishedPort]>,
+    worker: Option<CudaGroupWorker>,
 }
 
-unsafe fn replay<T>(
+impl Drop for Publication {
+    fn drop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            // Moving the worker into the closure ensures it is joined even if
+            // the driver cannot save the context during teardown.
+            let _ = context::preserve(move || {
+                drop(worker);
+                Ok(())
+            });
+        }
+    }
+}
+
+unsafe fn with_input<T, R>(
     input: *const c_void,
     bytes: usize,
-    run: impl FnOnce(&[T]) -> Result<bool, Error>,
-) -> Result<bool, Failure> {
+    run: impl FnOnce(&[T]) -> Result<R, Error>,
+) -> Result<R, Failure> {
     if input.is_null()
         || !input.cast::<T>().is_aligned()
         || bytes > isize::MAX as usize
@@ -537,6 +553,45 @@ unsafe fn replay<T>(
     Ok(run(values)?)
 }
 
+unsafe fn output_payloads<'a>(
+    ports: &[PublishedPort],
+    outputs: *const abi::GroupOutput,
+    count: u32,
+) -> Result<&'a [abi::GroupOutput], Failure> {
+    if count as usize != ports.len() || outputs.is_null() || !outputs.is_aligned() {
+        return Err(Failure::Invalid);
+    }
+    // SAFETY: the host lends the initialized output table for the callback.
+    let outputs = unsafe { std::slice::from_raw_parts(outputs, ports.len()) };
+    if ports.iter().zip(outputs).any(|(port, output)| {
+        output.data.is_null()
+            || !output.data.cast::<f32>().is_aligned()
+            || output.size != port.bytes
+    }) {
+        return Err(Failure::Invalid);
+    }
+    Ok(outputs)
+}
+
+unsafe fn copy_payloads<'a>(
+    ports: &[PublishedPort],
+    outputs: &[abi::GroupOutput],
+    source: impl Fn(usize, usize) -> Option<&'a [f32]>,
+) {
+    for (port, output) in ports.iter().zip(outputs) {
+        let values = source(port.node, port.port).expect("prepared publication");
+        // SAFETY: DMA has completed. The fixed output extent matches the
+        // validated range. The host lends writable disjoint payloads.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                values.as_ptr().cast::<u8>(),
+                output.data.cast::<u8>(),
+                port.bytes,
+            );
+        }
+    }
+}
+
 unsafe extern "C" fn publish(
     data: *mut c_void,
     input: *const c_void,
@@ -548,24 +603,8 @@ unsafe extern "C" fn publish(
         // SAFETY: admission returned the unique box and the host serializes
         // replay with every member callback, reset and destruction.
         let publication = unsafe { data.cast::<Publication>().as_ref() }.ok_or(Failure::Invalid)?;
-        if count as usize != publication.outputs.len() || outputs.is_null() || !outputs.is_aligned()
-        {
-            return Err(Failure::Invalid);
-        }
-        // SAFETY: the host lends the initialized output table and its disjoint payloads.
-        let outputs = unsafe { std::slice::from_raw_parts(outputs, count as usize) };
-        if publication
-            .outputs
-            .iter()
-            .zip(outputs)
-            .any(|(port, output)| {
-                output.data.is_null()
-                    || !output.data.cast::<f32>().is_aligned()
-                    || output.size != port.bytes
-            })
-        {
-            return Err(Failure::Invalid);
-        }
+        // SAFETY: the host lends the initialized output array for this callback.
+        let outputs = unsafe { output_payloads(&publication.outputs, outputs, count) }?;
         let mut owned = Borrowed::take(&publication.shared)?;
         let group = owned.graph();
         let complete = context::preserve(|| {
@@ -573,11 +612,11 @@ unsafe extern "C" fn publish(
             // lends the corresponding aligned initialized payload.
             unsafe {
                 if publication.raw {
-                    replay(input, bytes, |values| {
+                    with_input(input, bytes, |values| {
                         group.process_publication(AlgorithmInput::U16(values))
                     })
                 } else {
-                    replay(input, bytes, |values| {
+                    with_input(input, bytes, |values| {
                         group.process_publication(AlgorithmInput::F32(values))
                     })
                 }
@@ -589,21 +628,12 @@ unsafe extern "C" fn publish(
         if !complete? {
             return Ok(abi::GROUP_RETRY);
         }
-        for (port, output) in publication.outputs.iter().zip(outputs) {
-            let source = group
-                .output(port.node, port.port)
-                .expect("prepared publication");
-            // SAFETY: DMA has completed. The prepared, fixed output extent
-            // matches the host range checked above. The host lends writable
-            // disjoint payloads and publishes sizes after the callback succeeds.
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    source.as_ptr().cast::<u8>(),
-                    output.data.cast::<u8>(),
-                    port.bytes,
-                )
-            };
-        }
+        // SAFETY: replay completed and the host payloads passed validation.
+        unsafe {
+            copy_payloads(&publication.outputs, outputs, |node, port| {
+                group.output(node, port)
+            })
+        };
         Ok(0)
     }));
     match result {
@@ -669,10 +699,186 @@ pub unsafe extern "C" fn spa_fgn_prepare_group(
     }
 }
 
+fn async_status(run: impl FnOnce() -> Result<i32, i32>) -> i32 {
+    match catch_unwind(AssertUnwindSafe(run)) {
+        Ok(Ok(status) | Err(status)) => status,
+        Err(_) => -abi::EFAULT,
+    }
+}
+
+fn async_error(failure: Failure) -> i32 {
+    match failure {
+        Failure::Invalid => -abi::EINVAL,
+        Failure::Rejected => abi::SAMPLE_REJECTED,
+        Failure::Device => -libc::EIO,
+    }
+}
+
+fn signal_ready(fd: i32) {
+    let increment = 1u64.to_ne_bytes();
+    loop {
+        // SAFETY: the host lends this nonblocking eventfd through worker
+        // teardown, and increment is a valid native-endian eight-byte value.
+        let written = unsafe { libc::write(fd, increment.as_ptr().cast(), increment.len() as _) };
+        if written >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            // At saturation the descriptor is already readable.
+            return;
+        }
+    }
+}
+
+/// Enable readiness-driven publication on an admitted direct CUDA group.
+///
+/// # Safety
+/// The host calls once on control after admission and before processing.
+/// It supplies writable callback storage and a borrowed nonblocking eventfd
+/// that stays live through destruction. It uses the same group data for the
+/// asynchronous callbacks and serializes them with reset and destruction.
+/// Submit lends one checked input payload until it returns. Complete runs
+/// once per readiness signal, with fresh disjoint outputs for acceptance,
+/// or a null output table and zero count for discard. The host destroys the
+/// execution descriptor if enable fails.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn spa_fgn_group_enable_async(
+    data: *mut c_void,
+    fd: i32,
+    ops: *mut abi::GroupAsync,
+) -> i32 {
+    if data.is_null() || fd < 0 || ops.is_null() || !ops.is_aligned() {
+        return -abi::EINVAL;
+    }
+    async_status(|| {
+        // SAFETY: this is the exclusive, quiescent direct group from admission.
+        let publication = unsafe { &mut *data.cast::<Publication>() };
+        if publication.worker.is_some() {
+            return Err(-abi::EBUSY);
+        }
+        context::preserve(|| {
+            let graph = publication.shared.take().ok_or(Failure::Invalid)?;
+            let worker =
+                CudaGroupWorker::with_notification(graph.into_inner(), move || signal_ready(fd))
+                    .map_err(|_| Failure::Device)?;
+            publication.worker = Some(worker);
+            Ok(())
+        })
+        .map_err(async_error)?;
+        // SAFETY: the caller provides writable storage for the callback table.
+        unsafe {
+            ops.write(abi::GroupAsync {
+                submit: submit_async,
+                complete: complete_async,
+                reset: reset_async,
+            });
+        }
+        Ok(0)
+    })
+}
+
+unsafe extern "C" fn submit_async(data: *mut c_void, input: *const c_void, bytes: usize) -> i32 {
+    async_status(|| {
+        // SAFETY: the host serializes access to the admitted group.
+        let publication = unsafe { &mut *data.cast::<Publication>() };
+        let worker = publication.worker.as_mut().ok_or(-abi::EINVAL)?;
+        // SAFETY: the host lends the initialized input in the admitted format.
+        let submitted = unsafe {
+            if publication.raw {
+                with_input(input, bytes, |values| {
+                    worker.try_submit(AlgorithmInput::U16(values))
+                })
+            } else {
+                with_input(input, bytes, |values| {
+                    worker.try_submit(AlgorithmInput::F32(values))
+                })
+            }
+        }
+        .map_err(async_error)?;
+        if submitted { Ok(0) } else { Err(-abi::EBUSY) }
+    })
+}
+
+unsafe extern "C" fn complete_async(
+    data: *mut c_void,
+    outputs: *const abi::GroupOutput,
+    count: u32,
+    accept: bool,
+) -> i32 {
+    async_status(|| {
+        // SAFETY: the host serializes access to the admitted group.
+        let publication = unsafe { &mut *data.cast::<Publication>() };
+        let payloads = if accept {
+            // SAFETY: the host lends the initialized array and writable payloads.
+            unsafe { output_payloads(&publication.outputs, outputs, count) }.map(Some)
+        } else if outputs.is_null() && count == 0 {
+            Ok(None)
+        } else {
+            Err(Failure::Invalid)
+        };
+        let worker = publication.worker.as_mut().ok_or(-abi::EINVAL)?;
+        let completion = worker
+            .try_complete(|| matches!(payloads, Ok(Some(_))))
+            .map_err(|error| async_error(error.into()))?
+            .ok_or(-abi::EBUSY)?;
+        let payloads = payloads.map_err(async_error)?;
+        match completion {
+            GroupCompletion::Published => {
+                // SAFETY: completion committed only with validated payloads.
+                unsafe {
+                    copy_payloads(
+                        &publication.outputs,
+                        payloads.expect("accepted publication"),
+                        |node, port| worker.output(node, port),
+                    );
+                }
+                Ok(0)
+            }
+            GroupCompletion::Discarded => Ok(abi::SAMPLE_REJECTED),
+            // Retrying the member callbacks would enter CUDA on the data loop.
+            GroupCompletion::Retry => Err(-abi::EINVAL),
+        }
+    })
+}
+
+unsafe extern "C" fn reset_async(data: *mut c_void) -> i32 {
+    async_status(|| {
+        // SAFETY: the control plane owns the quiescent admitted group.
+        let publication = unsafe { &mut *data.cast::<Publication>() };
+        let worker = publication.worker.as_mut().ok_or(-abi::EINVAL)?;
+        let reset = context::preserve(|| Ok(worker.try_reset()?)).map_err(async_error)?;
+        // The outstanding sample is consumed by completion, even after expiry.
+        if reset { Ok(0) } else { Err(-abi::EBUSY) }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::context_tests::{ForeignContext, current_context};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn completion_signal_uses_borrowed_eventfd() -> io::Result<()> {
+        use std::fs::File;
+        use std::io::Read;
+        use std::os::fd::{FromRawFd, OwnedFd};
+
+        // SAFETY: the successful call returns a new descriptor.
+        let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: fd is live and its ownership passes to this test.
+        let mut event = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        signal_ready(fd);
+        signal_ready(fd);
+        let mut count = [0; size_of::<u64>()];
+        event.read_exact(&mut count)?;
+        assert_eq!(u64::from_ne_bytes(count), 2);
+        assert_eq!(
+            event.read(&mut count).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        Ok(())
+    }
 
     #[test]
     fn same_label_from_another_registry_is_not_our_descriptor() {
@@ -811,9 +1017,7 @@ mod tests {
         assert_eq!(pixels, [2.; 4]);
     }
 
-    #[test]
-    #[ignore = "requires CUDA"]
-    fn rejected_publication_preserves_payload_and_member_history() {
+    fn command_publication() -> Box<Publication> {
         let group = Device::capture(|| {
             let mut builder = CudaGraphBuilder::new(super::super::DEVICE)?;
             let input = builder.input_f32(2)?;
@@ -844,15 +1048,99 @@ mod tests {
         })
         .unwrap();
         let shared = Arc::new(AtomicCell::new(Some(group)));
-        let mut publication = Box::new(Publication {
-            shared: shared.clone(),
+        Box::new(Publication {
+            shared,
             raw: false,
+            worker: None,
             outputs: Box::new([PublishedPort {
                 node: 1,
                 port: 0,
                 bytes: 8,
             }]),
-        });
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires CUDA"]
+    fn async_group_drains_expired_frame_without_advancing_command() -> io::Result<()> {
+        use std::fs::File;
+        use std::io::Read;
+        use std::os::fd::{AsRawFd, FromRawFd};
+        use std::time::{Duration, Instant};
+
+        // SAFETY: the successful call returns a new descriptor.
+        let fd = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the file takes sole ownership and outlives the publication.
+        let mut event = unsafe { File::from_raw_fd(fd) };
+        let mut publication = command_publication();
+        let data = (&mut *publication as *mut Publication).cast();
+        let mut table = std::mem::MaybeUninit::uninit();
+        // SAFETY: enable receives a quiescent owner, a live fd and writable table.
+        let ops = unsafe {
+            assert_eq!(
+                spa_fgn_group_enable_async(data, event.as_raw_fd(), table.as_mut_ptr()),
+                0
+            );
+            table.assume_init()
+        };
+        let mut output = [7.0_f32; 2];
+        for (index, expected) in [0.25, 0.25, 0.5, 0.25].into_iter().enumerate() {
+            let mut input = [0.75_f32, -0.75];
+            // SAFETY: these calls are serialized and the input is an exact live slice.
+            unsafe {
+                assert_eq!(
+                    (ops.submit)(data, input.as_ptr().cast(), size_of_val(&input)),
+                    0
+                );
+                assert_eq!((ops.reset)(data), -abi::EBUSY);
+                assert_eq!(
+                    (ops.submit)(data, input.as_ptr().cast(), size_of_val(&input)),
+                    -abi::EBUSY
+                );
+            }
+            input.fill(f32::NAN);
+            let limit = Instant::now() + Duration::from_secs(30);
+            let mut count = [0; 8];
+            loop {
+                match event.read_exact(&mut count) {
+                    Ok(()) => break,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < limit => {
+                        std::thread::yield_now();
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            assert_eq!(u64::from_ne_bytes(count), 1);
+            if index == 1 {
+                // SAFETY: a discard requires no borrowed output table.
+                let res = unsafe { (ops.complete)(data, std::ptr::null(), 0, false) };
+                assert_eq!(res, abi::SAMPLE_REJECTED);
+            } else {
+                let view = abi::GroupOutput {
+                    data: output.as_mut_ptr().cast(),
+                    size: size_of_val(&output),
+                };
+                // SAFETY: the destination is a unique, live pair of floats.
+                assert_eq!(unsafe { (ops.complete)(data, &view, 1, true) }, 0);
+            }
+            assert_eq!(output, [expected, -expected]);
+            if index == 2 {
+                // SAFETY: completion drained the slot and we own the descriptor.
+                assert_eq!(unsafe { (ops.reset)(data) }, 0);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires CUDA"]
+    fn rejected_publication_preserves_payload_and_member_history() {
+        let mut publication = command_publication();
+        let shared = publication.shared.clone();
         let data = (&mut *publication as *mut Publication).cast();
         let mut output = [0.0; 2];
         let first = [0.75f32, -0.75];

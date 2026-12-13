@@ -101,11 +101,17 @@ impl<T> Device<T> {
     pub(super) fn get_mut(&mut self) -> &mut T {
         self.0.as_mut().unwrap()
     }
+
+    pub(super) fn into_inner(mut self) -> T {
+        self.0.take().unwrap()
+    }
 }
 
 impl<T> Drop for Device<T> {
     fn drop(&mut self) {
-        let value = self.0.take();
+        let Some(value) = self.0.take() else {
+            return;
+        };
         let Ok(_context) = SavedContext::save() else {
             // If the driver cannot report the current context, retain the
             // device resources instead of risking a context switch on teardown.

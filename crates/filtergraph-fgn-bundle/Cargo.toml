@@ -8,7 +8,7 @@ description = "Production FGN bundle selected from portable FilterGraph declarat
 build = "build.rs"
 
 [features]
-cuda = ["dep:filtergraph-cuda", "dep:crossbeam-utils", "dep:cuda-bindings"]
+cuda = ["dep:filtergraph-cuda", "dep:crossbeam-utils", "dep:cuda-bindings", "dep:libc"]
 default = ["blas"]
 blas = ["filtergraph-fgn/blas"]
 # Compatibility feature; the selected backend is now OpenBLAS.
@@ -24,6 +24,7 @@ cuda-bindings = { git = "https://github.com/NVIDIA/cuda-rust.git", rev = "acce47
 filtergraph-cuda = { path = "../filtergraph-cuda", optional = true, features = ["cuda"] }
 filtergraph-algorithms = { path = "../filtergraph-algorithms", default-features = false }
 filtergraph-fgn = { path = "../filtergraph-fgn", default-features = false }
+libc = { version = "0.2", optional = true }
 
 [lints.rust]
 missing_docs = "warn"
