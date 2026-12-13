@@ -165,7 +165,10 @@ impl CudaDocrimeInteractionMatrix {
             device,
             n * n,
             m * n,
-            "docrime_interaction_matrix_f32",
+            (
+                "docrime_interaction_matrix_f32",
+                crate::graph::operations::THREADS,
+            ),
             None,
             stream,
             |stream, _| {

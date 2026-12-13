@@ -127,6 +127,13 @@ checked after conversion to FP32. A product that would overflow FP32 can
 cancel safely before that conversion. The subsequent controller masks
 operate on the published FP32 values.
 
+For the 32-part feedback sum, CUDA assigns one warp per block and one
+block per output row. Additional blocks cover input validation when the
+input has more elements than the row warps have lanes. Each lane loads
+up to four coefficient and input pairs together, then accumulates them
+in their original order. Standalone and grouped capture use the same
+prepared launch dimensions and the same single kernel.
+
 The plan exposes `fp64_accumulation_coefficients()` and reports
 `AlgorithmOperationPlan::StoredDenseF32` so an external single-precision
 GEMV cannot bypass the rounding contract. Other dense schemas retain their

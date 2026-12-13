@@ -22,7 +22,7 @@ use crate::{
     },
     gpu::{GraphResources, lock_lifecycle},
     graph::{byte_extent, operations::THREADS},
-    resident_vector::Arguments,
+    resident_vector::{Arguments, Grid},
 };
 
 const UNSELECTED: u32 = u32::MAX;
@@ -1077,10 +1077,11 @@ impl CudaPyramidPupils {
         step.outputs.push(slice(&output.mean));
         step.kernels.push((
             &p.normalize,
-            (self.coordinates.launch_lanes as u32).div_ceil(THREADS),
+            Grid::standard((self.coordinates.launch_lanes as u32).div_ceil(THREADS)),
             normalize,
         ));
-        step.kernels.push((&p.complete, 1, complete));
+        step.kernels
+            .push((&p.complete, Grid::standard(1), complete));
         Ok(step)
     }
 
