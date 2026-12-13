@@ -65,7 +65,7 @@ pub use resident_vector::optical_gain::{
 pub use resident_vector::pdm_limits::CudaPdmLimit;
 pub use resident_vector::pseudo_open_loop::CudaPseudoOpenLoopReconstruction;
 pub use resident_vector::pyramid_reconstruction::CudaPyramidReconstructor;
-pub use resident_vector::reconstruction::CudaDenseVectorReconstructor;
+pub use resident_vector::reconstruction::{CudaDenseVectorReconstructor, FeedbackKernel};
 pub use resident_vector::scc_correction::CudaSccCorrection;
 pub use resident_vector::scc_pixel_residual::CudaSccPixelResidual;
 pub use resident_vector::scc_push_pull::CudaSccPushPullResponse;
@@ -96,6 +96,9 @@ use gpu::{DeviceMatrix, Gpu};
 /// Preparation, execution and sample errors.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[cfg(feature = "cutile")]
+    #[error("cuTile compilation failed: {0}")]
+    TileCompilation(String),
     #[error("{0}")]
     Invalid(&'static str),
     #[error(transparent)]

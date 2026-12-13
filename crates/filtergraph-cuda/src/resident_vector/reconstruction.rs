@@ -13,6 +13,23 @@ use filtergraph_algorithms::{
 };
 use std::sync::Arc;
 
+#[cfg(feature = "cutile")]
+mod feedback;
+
+/// The fixed implementation selected during CUDA feedback preparation.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum FeedbackKernel {
+    /// Single-warp CUDA Oxide with fused validation.
+    Oxide,
+    /// cuTile with compiler-selected worker warps and a validation pass.
+    #[cfg(feature = "cutile")]
+    Tile,
+    /// cuTile with a one-worker-warp hint and a validation pass.
+    #[cfg(feature = "cutile")]
+    TileOneWarp,
+}
+
 pub(super) struct ScaledHalfMatrix {
     pub(super) values: DeviceBuffer<u16>,
     pub(super) scales: DeviceBuffer<f32>,
@@ -131,12 +148,17 @@ impl Matrix {
 }
 
 struct Buffers {
+    kernel: FeedbackKernel,
     matrix: Matrix,
     input: Arc<DeviceBuffer<f32>>,
 }
 
 impl Bindings for Buffers {
     fn warmup(&self, output: &DeviceBuffer<f32>) -> Result<(), Error> {
+        #[cfg(feature = "cutile")]
+        if self.kernel != FeedbackKernel::Oxide {
+            return self.tile(self.input.stream(), slice(&self.input), slice(output), true);
+        }
         if let Matrix::F32 { blas, values } = &self.matrix {
             values.multiply(blas, &self.input, output)?;
         }
@@ -151,6 +173,15 @@ impl Bindings for Buffers {
         output: &DeviceBuffer<f32>,
         _: &DeviceBuffer<u32>,
     ) -> Result<(), Error> {
+        #[cfg(feature = "cutile")]
+        if self.kernel != FeedbackKernel::Oxide {
+            return self.tile(
+                self.input.stream(),
+                slice(&self.input),
+                slice(output),
+                false,
+            );
+        }
         self.warmup(output)
     }
 
@@ -164,7 +195,11 @@ impl Bindings for Buffers {
         let mut slices = vec![slice(self.input.as_ref())];
         match &self.matrix {
             Matrix::F32 { .. } => {}
-            Matrix::WideF32(values) => slices.push(slice(values)),
+            Matrix::WideF32(values) => {
+                if self.kernel == FeedbackKernel::Oxide {
+                    slices.push(slice(values));
+                }
+            }
             Matrix::ScaledHalf(matrix) => {
                 slices.extend([slice(&matrix.values), slice(&matrix.scales)]);
             }
@@ -191,7 +226,25 @@ pub struct CudaDenseVectorReconstructor {
 impl CudaDenseVectorReconstructor {
     /// Capture the CPU plan's validated coefficient storage and ordered input vector.
     pub fn new(device: usize, plan: &DenseVectorReconstructorPlan) -> Result<Self, Error> {
-        let replay = Self::prepare(device, plan, None)?;
+        #[cfg(feature = "cutile")]
+        let kernel = feedback::select(device, plan)?;
+        #[cfg(not(feature = "cutile"))]
+        let kernel = FeedbackKernel::Oxide;
+        Self::with_kernel(device, plan, kernel)
+    }
+
+    /// Return the chosen implementation for 32-part controller feedback.
+    pub fn feedback_kernel(&self) -> Option<FeedbackKernel> {
+        (self.plan.columns() != 2 && self.plan.fp64_accumulation_coefficients().is_some())
+            .then(|| self.replay.adopted().prepared.buffers.kernel)
+    }
+
+    fn with_kernel(
+        device: usize,
+        plan: &DenseVectorReconstructorPlan,
+        kernel: FeedbackKernel,
+    ) -> Result<Self, Error> {
+        let replay = Self::prepare(device, plan, None, kernel)?;
         Ok(Self {
             replay: PublishedParameter::new(replay),
             plan: plan.clone(),
@@ -204,6 +257,7 @@ impl CudaDenseVectorReconstructor {
         device: usize,
         plan: &DenseVectorReconstructorPlan,
         previous: Option<&ResidentVector<Buffers>>,
+        selected: FeedbackKernel,
     ) -> Result<ResidentVector<Buffers>, Error> {
         let coefficients = Coefficients::from(plan);
         let (rows, columns) = (plan.rows(), plan.columns());
@@ -215,6 +269,9 @@ impl CudaDenseVectorReconstructor {
                 "validate_dense_reconstruction_f32"
             }
             Coefficients::WideF32(_) if columns == 2 => "tip_tilt_to_actuators_f32",
+            Coefficients::WideF32(_) if selected != FeedbackKernel::Oxide => {
+                "validate_dense_reconstruction_f32"
+            }
             Coefficients::WideF32(_) => {
                 // Cover every input as well as one warp per output. Capture
                 // checks the launch extent before any allocation.
@@ -255,7 +312,11 @@ impl CudaDenseVectorReconstructor {
                 } else {
                     Arc::new(DeviceBuffer::zeroed(stream, columns)?)
                 };
-                Ok(Buffers { matrix, input })
+                Ok(Buffers {
+                    matrix,
+                    input,
+                    kernel: selected,
+                })
             },
         )
     }
@@ -333,7 +394,12 @@ impl CudaDenseVectorReconstructor {
             .replace(Coefficients::from(&next));
         current.faulted = matches!(update, Err(Error::Driver(_)));
         if !update? {
-            let replay = Self::prepare(self.device, &next, Some(current));
+            let replay = Self::prepare(
+                self.device,
+                &next,
+                Some(current),
+                current.prepared.buffers.kernel,
+            );
             current.faulted = matches!(replay, Err(Error::Driver(_)));
             self.replay.adopt(replay?);
         }

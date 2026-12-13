@@ -623,6 +623,10 @@ impl Boundary {
                 let kernel_count = step.kernels.len();
                 for (index, (kernel, grid, arguments)) in step.kernels.into_iter().enumerate() {
                     enqueue_products(index)?;
+                    #[cfg(feature = "cutile")]
+                    if let CudaGroupStage::Dense(dense) = &node.stage {
+                        dense.enqueue_group_tile(stream, &arguments)?;
+                    }
                     arguments.launch_grid(kernel, grid, stream)?;
                     // Whole-image normalization reads only the previous gain.
                     // Its second kernel never modifies the normalized pixels.

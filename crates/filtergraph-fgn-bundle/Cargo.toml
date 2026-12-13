@@ -8,6 +8,7 @@ description = "Production FGN bundle selected from portable FilterGraph declarat
 build = "build.rs"
 
 [features]
+cutile = ["cuda", "filtergraph-cuda/cutile"]
 cuda = ["dep:filtergraph-cuda", "dep:crossbeam-utils", "dep:cuda-bindings", "dep:libc"]
 default = ["blas"]
 blas = ["filtergraph-fgn/blas"]
