@@ -52,6 +52,14 @@ pub struct GroupExecution {
     pub destroy: unsafe extern "C" fn(*mut c_void),
 }
 
+/// Optional asynchronous callbacks for an admitted direct group.
+#[repr(C)]
+pub struct GroupAsync {
+    pub submit: unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> i32,
+    pub complete: unsafe extern "C" fn(*mut c_void, *const GroupOutput, u32, bool) -> i32,
+    pub reset: unsafe extern "C" fn(*mut c_void) -> i32,
+}
+
 /// Request the member callbacks on the same input without committing any candidate.
 pub const GROUP_RETRY: i32 = 1;
 

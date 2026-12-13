@@ -228,8 +228,8 @@ when the pupil is first or follows private calibration. They report rejection
 at the pupil callback. If calibration itself is visible, member callbacks
 replay sequentially to publish the earlier result. After in-place withdrawal
 the next exposure reuses the captured graph.
-Other numerical errors discard the candidate and trigger a retry of the
-same frame through the ordinary CUDA callbacks.
+In synchronous mode, other numerical errors discard the candidate and
+trigger a retry of the same frame through the ordinary CUDA callbacks.
 Whole-group publication returns a retry result before writing any payload.
 The host sees the first failing node and keeps earlier successful
 publications. Subsequent frames use ordinary callbacks until all members
@@ -241,9 +241,35 @@ group copies that publication to the other slot before replay. This
 preserves it if the first frame after reset also fails. A CUDA driver or
 context failure stops the group until reconstruction.
 
-**Experimental asynchronous publication.** The Rust library also offers
-`CudaGroupWorker` for a host with separate submission and completion callbacks.
-The current FGN callbacks remain synchronous. A single owner can submit a
+### Deferred publication on Linux
+
+A PipeWireAO build with the optional `spa_fgn_group_enable_async` extension
+can delegate a complete direct group to one CUDA worker. Set
+`pipewireao.completion-timeout-ns` and `pipewireao.publication-margin-ns`
+on the ndarray filter chain. Use the same completion-capable build for the
+driver and host. Select latest input, a non-polling data loop and a synchronous
+follower. An older host may ignore these properties. Verify worker admission
+before operating a controller. Keep synchronous execution by omitting both.
+
+The timeout starts when the filter receives the input. Reserve enough margin
+for output copies, metadata, queueing and downstream work. The worker takes
+a private input copy. The host releases the input loan and retains the output
+buffers. The worker signals an eventfd after CUDA completion. The data loop
+checks freshness and output ownership before accepting the complete set of
+commands and supervision data. Expiry or rejection keeps the previous history.
+The slot stays busy until completion drains, so new inputs are dropped while
+the worker is busy. Reset requires an idle slot. An incompatible graph or
+a worker fault fails closed. The data loop never retries through a synchronous
+CUDA call. Control-plane shutdown can still wait for the driver.
+
+The receiver must enforce its own acquisition deadline, coherent command
+set and hold limit. Filter ingress excludes upstream delay. The configured
+margin is a budget, with no guarantee of driver or operating system progress.
+
+### Direct worker API
+
+The FGN extension uses the Rust library's `CudaGroupWorker`.
+A single owner can submit a
 borrowed frame, release the loan and poll once per activation. The worker
 owns all CUDA calls during replay. A second submission and reset both return
 busy until the first result is consumed, including after `expire()`.
@@ -256,9 +282,8 @@ alive until the worker joins.
 
 Use `try_complete` with a bounded acceptance predicate that checks the
 deadline and downstream publication budget after observing completion.
-A discarded frame leaves the accepted device history in place. The receiver
-still needs an independent limit on how long it holds a previous command.
-The worker follows whole-group publication semantics. On `Retry`, copy
+A discarded frame leaves the accepted device history in place.
+Direct callers can handle `Retry` on the control plane. Copy
 `retry_input()` before extracting the group on the control plane. Compact
 ingress retains one full host frame for retry and packs only selected pixels
 for upload. Other inputs use the existing pinned buffer. The polling worker

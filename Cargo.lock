@@ -310,6 +310,7 @@ dependencies = [
  "filtergraph-algorithms",
  "filtergraph-cuda",
  "filtergraph-fgn",
+ "libc",
 ]
 
 [[package]]
