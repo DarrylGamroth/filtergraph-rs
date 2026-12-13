@@ -381,8 +381,8 @@ fn controller_feedback_handles_partial_warps_and_holds_the_last_valid_result() {
     use filtergraph_algorithms::schemas::{
         CONTROLLER_CONSTRAINT_FEEDBACK_V1, NATIVE_PDM_CONSTRAINT_FEEDBACK_V1,
     };
-    // More than eight rows per block, then more input coordinates than row lanes.
-    for (rows, columns) in [(13, 69), (2, 519)] {
+    // Cover partial warps and both sides of the four-pair loop boundary.
+    for (rows, columns) in [(13, 69), (4, 127), (4, 128), (4, 129), (2, 519)] {
         let prepared =
             DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
                 input_count: columns,

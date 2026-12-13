@@ -230,6 +230,74 @@ fn reentry_nodes() -> Vec<CudaGroupNode> {
 
 #[test]
 #[ignore = "requires a CUDA device"]
+fn feedback_group_covers_every_row_and_validates_the_input_tail() {
+    const ROWS: usize = 9;
+    const COLUMNS: usize = 385;
+    let mut matrix = vec![0.; ROWS * COLUMNS];
+    for (i, row) in matrix.chunks_exact_mut(COLUMNS).enumerate() {
+        // A reassociated sum in lane zero would change the answer.
+        row[0] = (1u64 << 60) as f32;
+        row[32] = 1.;
+        row[64] = -row[0];
+        row[96] = (i + 1) as f32;
+        row[COLUMNS - 1] = 2.;
+    }
+    let prepared = DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
+        input_count: COLUMNS,
+        output_count: ROWS,
+        initial_reconstructor: Some(matrix),
+        input_schema: schemas::NATIVE_PDM_CONSTRAINT_FEEDBACK_V1.into(),
+        output_schema: schemas::CONTROLLER_CONSTRAINT_FEEDBACK_V1.into(),
+        reconstructor_schema: "org.example.feedback/1".into(),
+        coefficient_storage: "fp32".into(),
+    })
+    .unwrap();
+    let feedback = CudaDenseVectorReconstructor::new(0, prepared.plan()).unwrap();
+    let mut group = CudaExecutionGroup::new(
+        0,
+        vec![
+            CudaGroupNode {
+                stage: copy(COLUMNS),
+                inputs: vec![External],
+                outputs: vec![false],
+            },
+            CudaGroupNode {
+                stage: CudaGroupStage::Dense(Box::new(feedback)),
+                inputs: vec![Link { node: 0, port: 0 }],
+                outputs: vec![true],
+            },
+        ],
+    )
+    .unwrap();
+    let mut input = [1.; COLUMNS];
+    let expected = |last| std::array::from_fn::<_, ROWS, _>(|i| (i + 1) as f32 + 2. * last);
+    for last in [1., 2., -1.] {
+        input[COLUMNS - 1] = last;
+        assert!(group.process_f32(&input).unwrap());
+        assert_eq!(group.output(1, 0).unwrap(), expected(last));
+    }
+    input[COLUMNS - 1] = f32::NAN;
+    assert!(!group.process_f32(&input).unwrap());
+    assert!(group.output(1, 0).is_none());
+    group.reset();
+    input[COLUMNS - 1] = 0.;
+    assert!(group.process_f32(&input).unwrap());
+    assert_eq!(group.output(1, 0).unwrap(), expected(0.));
+
+    input[COLUMNS - 1] = f32::MAX;
+    assert!(!group.process_f32(&input).unwrap());
+    let feedback = group
+        .standalone(1)
+        .unwrap()
+        .downcast_mut::<CudaDenseVectorReconstructor>()
+        .unwrap();
+    let mut retained = [0.; ROWS];
+    feedback.download_output(&mut retained).unwrap();
+    assert_eq!(retained, expected(0.));
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
 fn reentry_preserves_stateless_publication_on_cold_and_steady_rejection() {
     let plan = filtergraph_algorithms::VectorOffsetPlan::new(2)
         .unwrap()

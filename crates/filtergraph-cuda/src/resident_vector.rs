@@ -150,6 +150,23 @@ pub(crate) struct VectorBuffers {
     scales: Option<(f32, f32)>,
 }
 
+// Keep the block size paired with the grid it was computed for. Standalone
+// capture and execution groups must honor the same kernel launch contract.
+#[derive(Clone, Copy)]
+pub(crate) struct Grid {
+    blocks: u32,
+    threads: u32,
+}
+
+impl Grid {
+    pub(crate) fn standard(blocks: u32) -> Self {
+        Self {
+            blocks,
+            threads: THREADS,
+        }
+    }
+}
+
 // Every implementation pairs its argument order with one of the embedded kernel entries.
 // Slice packets precede the 32-bit scalar arguments. FP32 scalars retain their exact bits.
 pub(crate) struct Arguments {
@@ -162,6 +179,15 @@ impl Arguments {
         &self,
         kernel: &Function,
         blocks: u32,
+        stream: &Stream,
+    ) -> Result<(), Error> {
+        self.launch_grid(kernel, Grid::standard(blocks), stream)
+    }
+
+    pub(crate) fn launch_grid(
+        &self,
+        kernel: &Function,
+        grid: Grid,
         stream: &Stream,
     ) -> Result<(), Error> {
         let mut args: Vec<_> = self
@@ -177,8 +203,8 @@ impl Arguments {
         unsafe {
             launch_kernel_on_stream(
                 kernel,
-                (blocks, 1, 1),
-                (THREADS, 1, 1),
+                (grid.blocks, 1, 1),
+                (grid.threads, 1, 1),
                 0,
                 stream,
                 &mut args,
@@ -315,7 +341,7 @@ struct Prepared<B> {
     graphs: Vec<[Graph; 2]>,
     initial_graphs: Option<[Graph; 2]>,
     function: Function,
-    blocks: u32,
+    grid: Grid,
     companion: Option<Companion<Function>>,
     stream: Arc<Stream>,
     buffers: B,
@@ -481,7 +507,7 @@ impl<B> ResidentVector<B> {
             device,
             input_len,
             output_len,
-            kernel,
+            (kernel, THREADS),
             companion,
             None,
             prepare_buffers,
@@ -492,7 +518,7 @@ impl<B> ResidentVector<B> {
         device: usize,
         input_len: usize,
         output_len: usize,
-        kernel: &str,
+        (kernel, threads): (&str, u32),
         companion: Option<Companion<&str>>,
         stream: Option<Arc<Stream>>,
         prepare_buffers: impl FnOnce(&Arc<Stream>, &Arc<Module>) -> Result<B, Error>,
@@ -535,7 +561,10 @@ impl<B> ResidentVector<B> {
                 "kernel launch extent exceeds prepared geometry",
             ));
         }
-        let blocks = (launch_lanes as u32).div_ceil(THREADS);
+        let grid = Grid {
+            blocks: (launch_lanes as u32).div_ceil(threads),
+            threads,
+        };
         let mut capture_output = |mode, slot: usize, previous: Option<&DeviceBuffer<f32>>| {
             let mut args = buffers.arguments(slot, previous, &outputs[slot], &status);
             if let Some(mode) = mode {
@@ -559,7 +588,7 @@ impl<B> ResidentVector<B> {
                         .launch(prepass, buffers.companion_blocks(), &stream)?;
                 }
                 buffers.enqueue_before(mode, slot, &stream, &outputs[slot], &status)?;
-                args.launch(&function, blocks, &stream)?;
+                args.launch_grid(&function, grid, &stream)?;
                 buffers.enqueue_after(&stream, &outputs[slot], &status)?;
                 if let Some(Companion::After(reduction)) = &companion {
                     buffers
@@ -608,7 +637,7 @@ impl<B> ResidentVector<B> {
                     graphs,
                     initial_graphs,
                     function,
-                    blocks,
+                    grid,
                     companion,
                     stream,
                     buffers,
@@ -865,13 +894,13 @@ impl<B: Bindings> ResidentVector<B> {
             };
             step.kernels.push((
                 function,
-                b.companion_blocks(),
+                Grid::standard(b.companion_blocks()),
                 b.companion_arguments(slot, previous, output, &p.status),
             ));
         }
         step.kernels.push((
             &p.function,
-            p.blocks,
+            p.grid,
             b.arguments(slot, previous, output, &p.status),
         ));
         Ok(step)

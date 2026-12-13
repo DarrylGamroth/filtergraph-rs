@@ -26,7 +26,7 @@ use crate::{
     },
     gpu::{GraphResources, lock_lifecycle},
     graph::operations::THREADS,
-    resident_vector::Arguments,
+    resident_vector::{Arguments, Grid},
 };
 
 use dependencies::CaptureDependencies;
@@ -220,7 +220,7 @@ pub(crate) struct Step<'a> {
     pub(crate) auxiliary_publication: Option<PublicationSpan>,
     pub(crate) status: Option<Slice>,
     gemvs: Vec<Gemv<'a>>,
-    pub(crate) kernels: Vec<(&'a Function, u32, Arguments)>,
+    pub(crate) kernels: Vec<(&'a Function, Grid, Arguments)>,
 }
 
 impl<'a> Step<'a> {
@@ -321,7 +321,7 @@ impl CudaGroupStage {
                             (step.input[1].max(step.outputs[0][1]) as u32).div_ceil(THREADS);
                         step.kernels.push((
                             &gemv.validate,
-                            blocks,
+                            Grid::standard(blocks),
                             Arguments {
                                 slices: vec![
                                     step.input,
@@ -621,9 +621,9 @@ impl Boundary {
                     Ok(())
                 };
                 let kernel_count = step.kernels.len();
-                for (index, (kernel, blocks, arguments)) in step.kernels.into_iter().enumerate() {
+                for (index, (kernel, grid, arguments)) in step.kernels.into_iter().enumerate() {
                     enqueue_products(index)?;
-                    arguments.launch(kernel, blocks, stream)?;
+                    arguments.launch_grid(kernel, grid, stream)?;
                     // Whole-image normalization reads only the previous gain.
                     // Its second kernel never modifies the normalized pixels.
                     if index == 0

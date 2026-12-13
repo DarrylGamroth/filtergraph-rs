@@ -5,7 +5,7 @@ use crate::{
     cublas::Blas,
     driver::{DeviceBuffer, Stream, parameter_buffer, write_parameter},
     gpu::DeviceMatrix,
-    graph::byte_extent,
+    graph::{byte_extent, operations::THREADS},
 };
 use filtergraph_algorithms::{
     AlgorithmProcessResult, DenseVectorReconstructorPlan, GemvError, SampleMetadata,
@@ -208,6 +208,7 @@ impl CudaDenseVectorReconstructor {
         let coefficients = Coefficients::from(plan);
         let (rows, columns) = (plan.rows(), plan.columns());
         let mut lanes = columns;
+        let mut threads = THREADS;
         let kernel = match coefficients {
             Coefficients::F32(matrix) => {
                 byte_extent::<f32>(matrix.len())?;
@@ -217,7 +218,10 @@ impl CudaDenseVectorReconstructor {
             Coefficients::WideF32(_) => {
                 // Cover every input as well as one warp per output. Capture
                 // checks the launch extent before any allocation.
-                lanes = columns.max(rows.saturating_mul(32));
+                // One warp per block lets the GPU distribute short output
+                // vectors across SMs while preserving the 32-lane sum.
+                threads = 32;
+                lanes = columns.max(rows.saturating_mul(threads as usize));
                 "controller_feedback_f32"
             }
             Coefficients::ScaledHalf(_) => "dense_reconstruction_scaled_f16",
@@ -227,7 +231,7 @@ impl CudaDenseVectorReconstructor {
             device,
             lanes,
             rows,
-            kernel,
+            (kernel, threads),
             None,
             previous.map(|p| Arc::clone(&p.prepared.stream)),
             |stream, _| {

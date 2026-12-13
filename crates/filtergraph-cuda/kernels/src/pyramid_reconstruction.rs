@@ -42,8 +42,8 @@ pub fn pyramid_reconstruction_f32(
     finish(reconstructed, sum.finish(), status);
 }
 
-/// One warp per output, matching the 32 partial sums in the CPU plan.
-#[launch_contract(domain = 1, block = (256, 1, 1))]
+/// One block per row, matching the 32 partial sums in the CPU plan.
+#[launch_contract(domain = 1, block = (32, 1, 1))]
 #[kernel]
 pub fn controller_feedback_f32(
     input: &[f32],
@@ -62,9 +62,23 @@ pub fn controller_feedback_f32(
     }
     let mut column = index % 32;
     let mut sum = 0.0;
+    // Issue four independent load pairs before the dependent FMAs. The
+    // fixed-size loop over these pairs was not unrolled by CUDA Oxide.
+    let pair = |i: usize| (matrix[row * input.len() + i], input[i]);
+    let accumulate = |sum, (a, x): (f32, f32)| fma_rn_f64(f64::from(a), f64::from(x), sum);
+    while column + 3 * 32 < input.len() {
+        let a = pair(column);
+        let b = pair(column + 32);
+        let c = pair(column + 64);
+        let d = pair(column + 96);
+        sum = accumulate(sum, a);
+        sum = accumulate(sum, b);
+        sum = accumulate(sum, c);
+        sum = accumulate(sum, d);
+        column += 4 * 32;
+    }
     while column < input.len() {
-        let a = matrix[row * input.len() + column];
-        sum = fma_rn_f64(f64::from(a), f64::from(input[column]), sum);
+        sum = accumulate(sum, pair(column));
         column += 32;
     }
     for stride in [16, 8, 4, 2, 1] {
