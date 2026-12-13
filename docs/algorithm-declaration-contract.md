@@ -39,6 +39,7 @@ for the particular algorithm and configuration.
 | Rust FGN | `exposure-match-f32` | A native adapter for matching asynchronously arriving frames. Julia exposes matching through its synchronized-inputs API. This adapter is outside the scientific declaration count. |
 | Rust | `vector-conditioning-f32` | Existing graphs may condition an arbitrary number of vector components with caller-selected schemas. The shared `tip-tilt-command-f32` uses the same limiter with two X/Y optical-path-difference coefficients in metres. |
 | Rust compatibility | `ml-llowfs-f32` | The original string preset `legacy-simplechains-llowfs-v1` can omit its schema bindings. Both graph runtimes accept the topology and explicit bindings described below. |
+| Julia | `welch-psd-f32` | Only Julia implements the streaming Welch spectrum. Its `pipewireao/welch-psd-f64/1` output carries Float64 values and cannot bind to a Rust Float32 port. |
 | Julia | `frame-delay-f32:metadata_mode` | Julia offers an opt-in `source-exposure` mode. Omit `metadata_mode` in shared graph configurations to use tick-aligned metadata on both backends. |
 
 Other shared scientific labels distinguish input layout, measurement order or
