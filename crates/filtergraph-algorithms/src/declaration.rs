@@ -1699,6 +1699,11 @@ pub trait AlgorithmDeclaration: Sized + 'static {
     /// A rejection withdraws every output from this call. Native callers still
     /// receive the original processing error.
     const SAMPLE_REJECTION: Option<fn(&Self::ProcessError) -> bool> = None;
+    /// Translate a specialized dense executor failure before applying the
+    /// same sample policy as ordinary processing. Without this translation
+    /// a rejecting declaration must use its ordinary implementation.
+    #[doc(hidden)]
+    const DENSE_ERROR: Option<fn(crate::GemvError) -> Self::ProcessError> = None;
     /// Whether `reset` may run on the data loop. Opted-in resets must perform
     /// bounded work with prepared storage and must not allocate, deallocate,
     /// block, or unwind.
@@ -2073,6 +2078,7 @@ macro_rules! filtergraph_algorithm {
             const NAME: &'static str = $label;
             const OPERATION: $crate::AlgorithmOperation =
                 $crate::filtergraph_algorithm!(@operation $($operation)?);
+            $crate::filtergraph_algorithm!(@dense_error $($operation)? ; $($rejection_error)?);
             const CONFIGURATION: &'static [$crate::AlgorithmConfiguration] = &[
                 $(
                     $crate::filtergraph_algorithm!(@configuration
@@ -2329,6 +2335,12 @@ macro_rules! filtergraph_algorithm {
     (@property_type runtime) => { $crate::RuntimeDeclaredProperties };
     (@workspace $plan:ty) => { <$plan as $crate::AlgorithmPlan>::Workspace };
 
+    // Only a rejecting dense operation needs to translate executor errors.
+    (@dense_error DenseF32 ; $predicate:ident) => {
+        const DENSE_ERROR: Option<fn($crate::GemvError) -> Self::ProcessError> =
+            Some($crate::DeclarationProcessError::Algorithm);
+    };
+    (@dense_error $($other:ident)? ; $($predicate:ident)?) => {};
     (@operation) => { $crate::AlgorithmOperation::General };
     (@operation DenseF32) => { $crate::AlgorithmOperation::DenseF32 };
     (@operation ShackHartmannImageF32) => {

@@ -10,7 +10,7 @@ use filtergraph_algorithms::{
     AlgorithmDeclaration, AlgorithmFormat, AlgorithmInput, AlgorithmInputs, AlgorithmOperation,
     AlgorithmOperationPlan, AlgorithmOperationWorkspace, AlgorithmOutput, AlgorithmOutputs,
     AlgorithmProcessResult, AlgorithmProperties, ArrayLayout, DeclarationParameterPolicy,
-    DeclaredParameters, ElementType, IncrementalDenseReconstructionExecutionError,
+    DeclaredParameters, ElementType, GemvError, IncrementalDenseReconstructionExecutionError,
     IncrementalDenseReconstructorF32Plan, NoDeclaredParameters, NoDeclaredProperties,
     PYRAMID_PUPIL_COUNT, PortDirection, PortPublication, PortRole,
     PyramidRowReconstructionExecutionError, PyramidRowReconstructionOutput,
@@ -93,7 +93,12 @@ where
     {
         return Err(abi::EINVAL);
     }
-    if D::SAMPLE_REJECTION.is_some() && D::OPERATION != AlgorithmOperation::General {
+    if D::SAMPLE_REJECTION.is_some()
+        && !matches!(
+            D::OPERATION,
+            AlgorithmOperation::General | AlgorithmOperation::DenseF32
+        )
+    {
         return Err(abi::EINVAL);
     }
     let mut produced_sample_metadata = None;
@@ -608,6 +613,20 @@ where
     Ok(bound)
 }
 
+fn dense_error_status<E>(
+    reason: GemvError,
+    translate: Option<fn(GemvError) -> E>,
+    reject: Option<fn(&E) -> bool>,
+) -> i32 {
+    if let (Some(translate), Some(reject)) = (translate, reject)
+        && reject(&translate(reason))
+    {
+        abi::ENODATA
+    } else {
+        abi::EINVAL
+    }
+}
+
 fn invoke_dense_f32<D>(
     executor: &abi::Executor,
     plan: &D::Plan,
@@ -645,7 +664,11 @@ where
         return Err(abi::EINVAL);
     };
     if input.iter().any(|value| !value.is_finite()) {
-        return Err(abi::EINVAL);
+        return Err(dense_error_status(
+            GemvError::NonFiniteInput,
+            D::DENSE_ERROR,
+            D::SAMPLE_REJECTION,
+        ));
     }
     let output_buffer = outputs.buffers.get_mut(output_index).ok_or(abi::EINVAL)?;
     // SAFETY: the process callback owns this distinct admitted mutable output.
@@ -672,7 +695,11 @@ where
         return Err(result);
     }
     if output.iter().any(|value| !value.is_finite()) {
-        return Err(abi::EINVAL);
+        return Err(dense_error_status(
+            GemvError::NonFiniteOutput,
+            D::DENSE_ERROR,
+            D::SAMPLE_REJECTION,
+        ));
     }
     Ok(AlgorithmProcessResult::complete())
 }
@@ -1779,6 +1806,7 @@ where
             (AlgorithmOperation::DenseF32, Some(executor))
                 if !cfg!(feature = "blas")
                     && executor.run_dense_f32.is_some()
+                    && (D::SAMPLE_REJECTION.is_none() || D::DENSE_ERROR.is_some())
                     && matches!(
                         D::operation_plan(self.plans.active_plan()),
                         AlgorithmOperationPlan::DenseF32(_)
@@ -2766,6 +2794,32 @@ macro_rules! export_algorithm_declarations {
 mod tests {
     use super::{Bool8, NdarrayFormat, abi, bool8_input, checked_partition_range};
     use core::ptr;
+
+    #[test]
+    fn dense_executor_obeys_the_actual_rejection_predicate() {
+        use super::dense_error_status;
+        use filtergraph_algorithms::{
+            AlgorithmDeclaration, DenseVectorReconstructorF32 as D, GemvError,
+        };
+
+        let input = GemvError::NonFiniteInput;
+        assert_eq!(
+            dense_error_status(input, D::DENSE_ERROR, Some(|_| false)),
+            abi::EINVAL
+        );
+        assert_eq!(
+            dense_error_status(input, D::DENSE_ERROR, D::SAMPLE_REJECTION),
+            abi::ENODATA
+        );
+        assert_eq!(
+            dense_error_status(
+                GemvError::NonFiniteOutput,
+                D::DENSE_ERROR,
+                D::SAMPLE_REJECTION
+            ),
+            abi::EINVAL
+        );
+    }
 
     #[cfg(feature = "preserve-acquisition-metadata")]
     #[test]

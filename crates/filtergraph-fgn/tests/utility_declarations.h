@@ -236,9 +236,21 @@ static void test_mirror_command_units(const char *plugin)
 			assert(fabsf(demanded[1] / conversions[i].second_command - 1.0f) < 1e-6f);
 			assert(fabsf(feedback[0] - 0.5f) < 1e-6f && feedback[1] == 0.0f);
 			requested[0] = INFINITY;
-			assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 2) < 0);
+			input.header.seq = 2;
+			res = spa_fgn_graph_process(graph, inputs, 1, outputs, 2);
+#ifdef SPA_FGN_SAMPLE_REJECTED
+			assert(res == SPA_FGN_PROCESS_RESULT_SAMPLE_REJECTED);
+			assert(command.chunk.size == 0 && constraint.chunk.size == 0);
+#else
+			assert(res < 0);
+#endif
 			assert(fabsf(demanded[0] / conversions[i].limit - 1.0f) < 1e-6f);
 			assert(fabsf(feedback[0] - 0.5f) < 1e-6f);
+			requested[0] = 0.0f;
+			input.header.seq = 3;
+			assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 2) == 0);
+			assert(command.header.seq == 3 && constraint.header.seq == 3);
+			assert(demanded[0] == 0.0f && feedback[0] == 0.0f);
 			assert(spa_fgn_graph_deactivate(graph) == 0);
 			spa_fgn_graph_free(graph);
 		}

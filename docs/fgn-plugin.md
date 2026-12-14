@@ -167,9 +167,11 @@ and tip/tilt command conditioning, and FP32 array copy.
 A selection that addresses every input element in order shares the input
 buffer. Other masks gather directly on the device. The leaky integrator
 uses its construction state after reset and its accepted state thereafter.
-A non-finite value selected for dense reconstruction remains a process
-error. The group requests ordinary replay before publishing any candidate.
-On a live filter chain this error can stop the stream.
+If a selected value is non-finite, dense reconstruction rejects the frame.
+Whole-group publication discards the candidate, including visible taps,
+and keeps the last accepted state for the next frame. Member callbacks
+can defer rejection to the dense node after a private, stateless selection,
+copy or calibration prefix. Other prefixes require ordinary replay.
 
 The plugin can publish fixed correction roles and current offsets from the
 adopted science plans. Input-dependent scheduling, priming, measurement sources
@@ -332,6 +334,14 @@ adoption requirements in CAL-DECL-007 and CAL-PROP-008. Verify end-to-end
 latency under the target load before considering instrument use.
 
 ## Sample rejection
+
+`dense-vector-reconstructor-f32` rejects NaN or infinity in its input
+vector on both CPU and CUDA. Pixels excluded by an upstream selection
+do not enter that vector. The host withdraws all outputs for that cycle,
+including any downstream command and feedback. Processing can resume on
+the next valid sample without a reset. Overflow from finite inputs and
+invalid layouts remain process errors. Direct Rust callers continue to
+receive the original `GemvError`.
 
 With `minimum_mean_pupil_intensity` configured, `pyramid-pupil-image-f32`
 rejects a mean at or below the floor. PipeWireAO 4.0.11 or later can

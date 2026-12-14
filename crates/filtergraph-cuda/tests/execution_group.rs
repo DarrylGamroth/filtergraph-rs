@@ -1582,3 +1582,95 @@ fn leaky_prefix_advances_once_on_retry_and_never_on_expiry() {
     prefix.download_output(&mut output).unwrap();
     assert_eq!(output, [f32::MAX, 4.]);
 }
+
+#[test]
+#[ignore = "requires a CUDA device and cuBLAS 13"]
+fn nonfinite_dense_sample_preserves_captured_history_and_replays() {
+    use filtergraph_algorithms::{
+        AlgorithmInput::F32, GemvError, LeakyIntegratorPlan, PixelSelectionPlan,
+    };
+    use filtergraph_cuda::CudaLeakyIntegrator;
+
+    let build = |tap| {
+        let mask = PixelSelectionPlan::new((1, 3), [true, false, true]).unwrap();
+        let plan = LeakyIntegratorPlan::new(1., 1.).unwrap();
+        CudaExecutionGroup::new(
+            0,
+            vec![
+                CudaGroupNode {
+                    stage: selection(&mask),
+                    inputs: vec![External],
+                    outputs: vec![tap],
+                },
+                CudaGroupNode {
+                    stage: CudaGroupStage::Dense(Box::new(dense())),
+                    inputs: vec![Link { node: 0, port: 0 }],
+                    outputs: vec![true],
+                },
+                CudaGroupNode {
+                    stage: CudaGroupStage::Leaky(Box::new(
+                        CudaLeakyIntegrator::new(0, &plan, 2, 0.).unwrap(),
+                    )),
+                    inputs: vec![Link { node: 1, port: 0 }],
+                    outputs: vec![true],
+                },
+            ],
+        )
+        .unwrap()
+    };
+    let good = [1., f32::NAN, 4.];
+    let mut group = build(false);
+    for (i, bad) in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY]
+        .into_iter()
+        .enumerate()
+    {
+        let invalid = [bad, 2., 1.];
+        for publish in [
+            CudaExecutionGroup::process_publication,
+            CudaExecutionGroup::process_members,
+        ] {
+            assert!(matches!(
+                publish(&mut group, F32(&invalid)),
+                Err(Error::Reconstruction(GemvError::NonFiniteInput))
+            ));
+            assert_eq!(group.rejected_member(), Some(1));
+            assert!(!group.uses_standalone());
+            assert_eq!(group.output(1, 0), None);
+            assert_eq!(group.output(2, 0), None);
+        }
+        assert!(group.process_publication(F32(&good)).unwrap());
+        assert_eq!(group.rejected_member(), None);
+        let n = (i + 1) as f32;
+        assert_eq!(group.output(2, 0).unwrap(), [2. * n, 4. * n]);
+    }
+    // A finite input with an overflowing matrix product remains a process error.
+    assert!(
+        !group
+            .process_publication(F32(&[f32::MAX, 1., f32::MAX]))
+            .unwrap()
+    );
+    assert!(group.uses_standalone());
+    assert_eq!(group.rejected_member(), None);
+
+    // Atomic publication withdraws the visible selection tap as well.
+    // Sequential members need ordinary replay for this visible prefix.
+    let mut members = build(true);
+    assert!(!members.process_members(F32(&[1., 2., f32::NAN])).unwrap());
+    assert!(members.uses_standalone());
+    let mut worker = CudaGroupWorker::new(build(true)).unwrap();
+    for i in 1..=2 {
+        assert!(worker.try_submit(F32(&good)).unwrap());
+        assert_eq!(
+            await_group(&mut worker).unwrap(),
+            GroupCompletion::Published
+        );
+        assert_eq!(worker.output(2, 0).unwrap(), [2. * i as f32, 4. * i as f32]);
+        assert!(worker.try_submit(F32(&[1., 2., f32::NAN])).unwrap());
+        assert!(matches!(
+            await_group(&mut worker),
+            Err(Error::Reconstruction(GemvError::NonFiniteInput))
+        ));
+        assert_eq!(worker.output(0, 0), None);
+        assert_eq!(worker.output(1, 0), None);
+    }
+}

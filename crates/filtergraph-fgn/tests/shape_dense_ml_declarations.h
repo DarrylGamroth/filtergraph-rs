@@ -33,7 +33,12 @@ static void test_dense_structured_declaration(const char *plugin)
 
 	values[2] = NAN;
 	input.header.seq = 242;
-	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) < 0);
+	res = spa_fgn_graph_process(graph, inputs, 2, outputs, 1);
+#ifdef SPA_FGN_SAMPLE_REJECTED
+	assert(res == SPA_FGN_PROCESS_RESULT_SAMPLE_REJECTED);
+#else
+	assert(res < 0);
+#endif
 	assert(result[0] == 3.0f && signbit(result[1]) && output.header.seq == 0);
 	values[2] = 4.0f;
 
@@ -141,7 +146,12 @@ static void test_shape_dense_ml_declarations(const char *plugin)
 	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 1) == 0);
 	assert(result[0] == 17 && result[1] == 1 && output.header.seq == 201);
 	values[2] = NAN; input.header.seq = 202;
-	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 1) < 0);
+	res = spa_fgn_graph_process(graph, inputs, 1, outputs, 1);
+#ifdef SPA_FGN_SAMPLE_REJECTED
+	assert(res == SPA_FGN_PROCESS_RESULT_SAMPLE_REJECTED);
+#else
+	assert(res < 0);
+#endif
 	assert(result[0] == 17 && output.header.seq == 0);
 	values[2] = 3.4028234663852886e38f;
 	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 1) < 0);

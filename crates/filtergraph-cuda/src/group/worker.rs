@@ -194,7 +194,7 @@ impl CudaGroupWorker {
         if self.expired || !accept() {
             return Ok(Some(GroupCompletion::Discarded));
         }
-        self.published = slot.group.complete_staged(true)?;
+        self.published = slot.group.complete_staged(super::Publication::Whole)?;
         Ok(Some(if self.published {
             GroupCompletion::Published
         } else {

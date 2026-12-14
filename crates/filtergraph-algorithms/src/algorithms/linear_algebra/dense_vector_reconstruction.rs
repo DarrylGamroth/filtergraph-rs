@@ -533,6 +533,7 @@ crate::filtergraph_algorithm! {
         prepare_error=PreparedGemvError;
         process|plan,workspace|{workspace.multiply(plan,output,ordered_input)}
         process_error=GemvError;
+        sample_rejection |error| { matches!(error, GemvError::NonFiniteInput) }
     }
 }
 

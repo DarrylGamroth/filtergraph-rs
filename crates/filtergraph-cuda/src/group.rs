@@ -12,7 +12,7 @@ pub use worker::{CudaGroupWorker, GroupCompletion};
 use std::{any::Any, sync::Arc};
 
 use cuda_core::{DriverError, bytemuck::cast_slice};
-use filtergraph_algorithms::{AlgorithmInput, PyramidPixelError};
+use filtergraph_algorithms::{AlgorithmInput, GemvError, PyramidPixelError};
 
 use crate::{
     CudaBiquadCascade, CudaClosedLoopIntegrator, CudaCommandConditioning,
@@ -751,6 +751,13 @@ impl Prepared {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Publication {
+    Sequential,
+    Members,
+    Whole,
+}
+
 /// A CUDA Graph for connected complete-frame operations on one device.
 ///
 /// Capture prepares cold and alternating history slots. Each replay submits
@@ -761,7 +768,7 @@ pub struct CudaExecutionGroup {
     phase: usize,
     faulted: bool,
     fallback: bool,
-    withdrawn: bool,
+    rejection: Option<usize>,
     standalone_exposed: bool,
     reset_members: Vec<bool>,
     n_reset_members: usize,
@@ -867,7 +874,7 @@ impl CudaExecutionGroup {
             phase: 0,
             faulted: false,
             fallback: false,
-            withdrawn: false,
+            rejection: None,
             standalone_exposed: false,
             reset_members,
             n_reset_members: 0,
@@ -883,26 +890,45 @@ impl CudaExecutionGroup {
     /// Run one raw detector frame. False requests a sequential retry with
     /// the retained devices, starting at the first operation of this frame.
     pub fn process_u16(&mut self, input: &[u16]) -> Result<bool, Error> {
-        self.process(true, cast_slice(input), false)
+        self.process(true, cast_slice(input), Publication::Sequential)
     }
 
     /// Run an FP32 frame with the same completion and retry contract as raw input.
     pub fn process_f32(&mut self, input: &[f32]) -> Result<bool, Error> {
-        self.process(false, cast_slice(input), false)
+        self.process(false, cast_slice(input), Publication::Sequential)
     }
 
-    /// Withdraw a low-flux frame in place. Grouped callbacks must attribute
-    /// the rejection to the pupil even when private calibration runs first.
+    /// Withdraw an invalid sample without advancing history. Member callbacks
+    /// report the rejection at the operation that detected it.
     #[doc(hidden)]
     pub fn process_publication(&mut self, input: AlgorithmInput<'_>) -> Result<bool, Error> {
+        self.publish(input, Publication::Whole)
+    }
+
+    /// Member callbacks must preserve any visible prefix on rejection.
+    #[doc(hidden)]
+    pub fn process_members(&mut self, input: AlgorithmInput<'_>) -> Result<bool, Error> {
+        self.publish(input, Publication::Members)
+    }
+
+    fn publish(
+        &mut self,
+        input: AlgorithmInput<'_>,
+        publication: Publication,
+    ) -> Result<bool, Error> {
         match input {
-            AlgorithmInput::U16(values) => self.process(true, cast_slice(values), true),
-            AlgorithmInput::F32(values) => self.process(false, cast_slice(values), true),
+            AlgorithmInput::U16(values) => self.process(true, cast_slice(values), publication),
+            AlgorithmInput::F32(values) => self.process(false, cast_slice(values), publication),
             _ => Err(Error::Invalid("unsupported group publication input")),
         }
     }
 
-    fn process(&mut self, raw: bool, input: &[u8], publication: bool) -> Result<bool, Error> {
+    fn process(
+        &mut self,
+        raw: bool,
+        input: &[u8],
+        publication: Publication,
+    ) -> Result<bool, Error> {
         if !self.stage(raw, input)? {
             return Ok(false);
         }
@@ -959,7 +985,7 @@ impl CudaExecutionGroup {
         Ok(())
     }
 
-    fn complete_staged(&mut self, publication: bool) -> Result<bool, Error> {
+    fn complete_staged(&mut self, publication: Publication) -> Result<bool, Error> {
         let p = self.prepared.as_mut().unwrap();
         let slot = PHASES[self.phase].slot;
         if let Some((index, &rank)) = p
@@ -975,14 +1001,34 @@ impl CudaExecutionGroup {
             // Calibration has no history. With no other prefix, discarding
             // the candidate slot is equivalent to stopping at the pupil.
             // Keep the same phase so the next replay reads the accepted slot.
-            if publication
+            if publication != Publication::Sequential
                 && let CudaGroupStage::Pupils(pupil) = &p.nodes[index].stage
                 && pupil.is_flux_rejection(rank)
                 && (index == 0
                     || (index == 1 && matches!(p.nodes[0].stage, CudaGroupStage::Calibration(_))))
             {
-                self.withdrawn = true;
+                self.rejection = Some(index);
                 return Err(PyramidPixelError::InsufficientFlux.into());
+            }
+            // Only nonfinite input is recoverable. Finite input overflowing
+            // the projection still requires the ordinary error path. Whole
+            // publication discards every candidate together. Member callbacks
+            // can skip replay only for a private, stateless prefix.
+            if publication != Publication::Sequential
+                && matches!(p.nodes[index].stage, CudaGroupStage::Dense(_))
+                && rank == 1
+                && (publication == Publication::Whole
+                    || p.nodes[..index].iter().all(|node| {
+                        matches!(
+                            node.stage,
+                            CudaGroupStage::Selection(_)
+                                | CudaGroupStage::Copy(_)
+                                | CudaGroupStage::Calibration(_)
+                        ) && !node.outputs.contains(&true)
+                    }))
+            {
+                self.rejection = Some(index);
+                return Err(GemvError::NonFiniteInput.into());
             }
             // A failed candidate cannot replace history. Sequential replay
             // reproduces the exact first error and any earlier publications.
@@ -993,15 +1039,24 @@ impl CudaExecutionGroup {
             node.stage.accept_group_slot(slot);
         }
         self.phase = 2 + (1 - slot);
-        self.withdrawn = false;
+        self.rejection = None;
         Ok(true)
     }
 
-    /// A private calibration prefix can defer reporting a withdrawn sample
-    /// to the immediately following pupil callback without replaying it.
+    /// Index of the member that must report the withdrawn sample.
+    #[doc(hidden)]
+    pub fn rejected_member(&self) -> Option<usize> {
+        self.rejection.filter(|_| !self.fallback && !self.faulted)
+    }
+
     #[doc(hidden)]
     pub fn pupil_rejected(&self) -> bool {
-        self.withdrawn && !self.fallback && !self.faulted
+        self.rejected_member().is_some_and(|index| {
+            matches!(
+                self.prepared.as_ref().unwrap().nodes[index].stage,
+                CudaGroupStage::Pupils(_)
+            )
+        })
     }
 
     /// Whether this group can no longer execute after a terminal device fault.
@@ -1023,7 +1078,7 @@ impl CudaExecutionGroup {
 
     /// Return a requested FP32 boundary value only after successful publication.
     pub fn output(&self, node: usize, port: usize) -> Option<&[f32]> {
-        if self.faulted || self.fallback || self.withdrawn || PHASES[self.phase].initial {
+        if self.faulted || self.fallback || self.rejection.is_some() || PHASES[self.phase].initial {
             return None;
         }
         let io = &self.prepared.as_ref()?.boundary;
@@ -1075,7 +1130,7 @@ impl CudaExecutionGroup {
         self.phase = PHASES[self.phase].slot;
         self.reentry |= self.fallback;
         self.fallback = false;
-        self.withdrawn = false;
+        self.rejection = None;
         self.forget_member_resets();
     }
 
