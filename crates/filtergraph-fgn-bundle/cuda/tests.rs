@@ -98,3 +98,53 @@ fn replacing_selection_preserves_formats_and_rejects_a_changed_extent() {
         .unwrap();
     assert_eq!(flags, [true, false, false]);
 }
+
+#[test]
+#[ignore = "requires CUDA"]
+fn progressive_fgn_defers_rejects_and_recovers() {
+    type Rows = Cuda<PyramidRowReconstructorF32>;
+    let mut gpu = Rows::prepare(PyramidRowReconstructorF32Configuration {
+        image_size: (2, 2),
+        row_block_rows: 1,
+        pupil_size: (1, 1),
+        pupil_origins: vec![[0, 0], [0, 1], [1, 0], [1, 1]],
+        pupil_mask: None,
+        reconstructed_count: 1,
+        initial_reconstructor: Some(vec![1.; 4]),
+        reconstructed_schema: schemas::CONTROLLER_RESIDUAL_ERROR_V1.into(),
+    })
+    .unwrap();
+    let mut pixels = [99.; 4];
+    let mut mean = [99.];
+    let mut result = [99.];
+    let mut send = |frame, offset, block: &[f32]| {
+        let sample = SampleMetadata::new(frame, offset).with_terminal(offset == 1);
+        let outcome = gpu.process_with_metadata(
+            &[AlgorithmInput::F32(block)],
+            &[Some(sample)],
+            &mut [
+                AlgorithmOutput::F32(Some(&mut pixels)),
+                AlgorithmOutput::F32(Some(&mut mean)),
+                AlgorithmOutput::F32(Some(&mut result)),
+            ],
+        );
+        (outcome, pixels, mean, result)
+    };
+    let (first, p, m, r) = send(1, 0, &[f32::NAN, 1.]);
+    assert!(!first.unwrap().is_complete());
+    assert_eq!((p, m, r), ([99.; 4], [99.], [99.]));
+    let (rejected, p, m, r) = send(1, 1, &[1.; 2]);
+    let Err(NativeProcessError::Process(failure)) = rejected else {
+        panic!("expected numerical rejection")
+    };
+    assert!(Rows::SAMPLE_REJECTION.unwrap()(&failure));
+    assert_eq!((p, m, r), ([99.; 4], [99.], [99.]));
+    assert!(!send(2, 0, &[1.; 2]).0.unwrap().is_complete());
+    let (ok, p, m, r) = send(2, 1, &[1.; 2]);
+    assert!(ok.unwrap().metadata().unwrap().is_discontinuous());
+    assert_eq!((p, m, r), ([0.; 4], [1.], [0.]));
+    assert!(!send(3, 0, &[2.; 2]).0.unwrap().is_complete());
+    let (ok, p, m, r) = send(3, 1, &[2.; 2]);
+    assert!(ok.unwrap().is_complete());
+    assert_eq!((p, m, r), ([2.; 4], [2.], [8.]));
+}

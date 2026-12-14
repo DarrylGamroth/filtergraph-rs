@@ -688,6 +688,13 @@ crate::filtergraph_algorithm! {
             })
         }
         process_error = PyramidRowReconstructionProcessError;
+        sample_rejection |error| {
+            matches!(error, PyramidRowReconstructionProcessError::Algorithm(
+                PyramidRowReconstructionError::Pixels(PyramidPixelRowError::Pyramid(reason))
+            ) if reason.rejects_sample()) || matches!(error, PyramidRowReconstructionProcessError::Algorithm(
+                PyramidRowReconstructionError::NonFiniteReconstruction
+            ))
+        }
         reset |_plan, workspace| {
             workspace.reset();
         }

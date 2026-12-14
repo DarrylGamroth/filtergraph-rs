@@ -35,6 +35,10 @@ impl FrameInput {
         })
     }
 
+    pub(crate) fn block_elements(&self) -> usize {
+        self.block_elements
+    }
+
     pub(crate) fn buffer(&self) -> &DeviceBuffer<f32> {
         &self.device
     }

@@ -662,6 +662,12 @@ crate::filtergraph_algorithm! {
             })
         }
         process_error = PyramidReadoutReconstructionError;
+        sample_rejection |error| {
+            matches!(error, PyramidReadoutReconstructionError::Pixels(reason) if reason.rejects_sample()) ||
+                matches!(error, PyramidReadoutReconstructionError::Reconstruction(
+                    ProgressiveGemvError::NonFiniteInput { .. } | ProgressiveGemvError::NonFiniteOutput
+                ))
+        }
         reset |_plan, workspace| { workspace.reset(); }
         plan_adopted |_plan, workspace| { workspace.plan_adopted(); }
     }

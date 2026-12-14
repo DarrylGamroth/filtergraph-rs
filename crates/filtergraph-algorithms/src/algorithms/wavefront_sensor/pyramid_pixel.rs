@@ -145,6 +145,19 @@ pub enum PyramidPixelError {
     },
 }
 
+impl PyramidPixelError {
+    pub(crate) fn rejects_sample(&self) -> bool {
+        matches!(
+            self,
+            Self::NonFiniteInput { .. }
+                | Self::NonFiniteMean
+                | Self::InsufficientFlux
+                | Self::NonFiniteNormalizationGain
+                | Self::NonFiniteOutput { .. }
+        )
+    }
+}
+
 impl fmt::Display for PyramidPixelError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

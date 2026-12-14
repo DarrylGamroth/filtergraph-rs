@@ -916,7 +916,7 @@ impl SampleMetadata {
 
     /// Compare the physical identity and exposure facts shared by blocks of one acquisition.
     /// Without a physical identity, the publication sequence identifies the sample.
-    pub(crate) fn same_acquisition(self, other: Self) -> bool {
+    pub fn same_acquisition(self, other: Self) -> bool {
         self.acquisition_identity == other.acquisition_identity
             && (self.acquisition_identity.is_some() || self.sequence == other.sequence)
             && self.exposure_duration_nanoseconds == other.exposure_duration_nanoseconds
@@ -1704,6 +1704,12 @@ pub trait AlgorithmDeclaration: Sized + 'static {
     /// a rejecting declaration must use its ordinary implementation.
     #[doc(hidden)]
     const DENSE_ERROR: Option<fn(crate::GemvError) -> Self::ProcessError> = None;
+    /// Translate a specialized pyramid row failure for the same rejection
+    /// policy as ordinary processing. Executor faults are never sample errors.
+    #[doc(hidden)]
+    const PYRAMID_ROW_ERROR: Option<
+        fn(crate::PyramidRowReconstructionError) -> Self::ProcessError,
+    > = None;
     /// Whether `reset` may run on the data loop. Opted-in resets must perform
     /// bounded work with prepared storage and must not allocate, deallocate,
     /// block, or unwind.
@@ -2078,7 +2084,7 @@ macro_rules! filtergraph_algorithm {
             const NAME: &'static str = $label;
             const OPERATION: $crate::AlgorithmOperation =
                 $crate::filtergraph_algorithm!(@operation $($operation)?);
-            $crate::filtergraph_algorithm!(@dense_error $($operation)? ; $($rejection_error)?);
+            $crate::filtergraph_algorithm!(@executor_error $($operation)? ; $($rejection_error)?);
             const CONFIGURATION: &'static [$crate::AlgorithmConfiguration] = &[
                 $(
                     $crate::filtergraph_algorithm!(@configuration
@@ -2335,12 +2341,16 @@ macro_rules! filtergraph_algorithm {
     (@property_type runtime) => { $crate::RuntimeDeclaredProperties };
     (@workspace $plan:ty) => { <$plan as $crate::AlgorithmPlan>::Workspace };
 
-    // Only a rejecting dense operation needs to translate executor errors.
-    (@dense_error DenseF32 ; $predicate:ident) => {
+    // Only rejecting declarations need to translate specialized operation errors.
+    (@executor_error DenseF32 ; $predicate:ident) => {
         const DENSE_ERROR: Option<fn($crate::GemvError) -> Self::ProcessError> =
             Some($crate::DeclarationProcessError::Algorithm);
     };
-    (@dense_error $($other:ident)? ; $($predicate:ident)?) => {};
+    (@executor_error PyramidRowReconstructionF32 ; $predicate:ident) => {
+        const PYRAMID_ROW_ERROR: Option<fn($crate::PyramidRowReconstructionError) -> Self::ProcessError> =
+            Some(|error| $crate::DeclarationProcessError::Algorithm(error.into()));
+    };
+    (@executor_error $($other:ident)? ; $($predicate:ident)?) => {};
     (@operation) => { $crate::AlgorithmOperation::General };
     (@operation DenseF32) => { $crate::AlgorithmOperation::DenseF32 };
     (@operation ShackHartmannImageF32) => {

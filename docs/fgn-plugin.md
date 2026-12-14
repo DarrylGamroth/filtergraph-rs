@@ -121,6 +121,7 @@ real-time control loop.
 | Detector and array operations | `pixel-calibration-u16-f32`, `pixel-selection-f32`, `pixel-validity-f32`, `ndarray-copy-f32` |
 | Sensing | `pyramid-pupil-image-f32`, `shack-hartmann-image-f32`, `chopped-image-difference-f32`, `scc-pixel-residual-f32` |
 | Reconstruction | `pwfs-pupil-reconstructor-f32`, `shwfs-reconstructor-f32`, `dense-vector-reconstructor-f32` |
+| Progressive reconstruction | `pwfs-row-reconstructor-f32`, `pwfs-readout-reconstructor-f32`, `shwfs-row-reconstructor-f32`, `shwfs-readout-reconstructor-f32` |
 | Control | `leaky-integrator-f32`, `closed-loop-correction-f32`, `closed-loop-integrator-f32`, `biquad-cascade-f32`, `vector-linear-combination-f32`, `vector-offset-f32` |
 | Mirror projection and feedback | `controller-to-vdm-f32`, `vdm-shape-offset-f32`, `vdm-to-pdm-f32`, `pdm-feedback-to-vdm-f32`, `vdm-feedback-to-controller-f32` |
 | Command | `pdm-system-flat-f32`, `pdm-engineering-offset-f32`, `pdm-command-f32`, `tip-tilt-command-f32` |
@@ -136,6 +137,39 @@ By default each instance replays its own CUDA Graph. Each data link passes
 through host memory. Detector and array operations capture the upload,
 device work and download together with `CudaGraphBuilder::build_host`.
 Other instances may submit transfers separately.
+
+### Progressive detector blocks
+
+Select the CUDA plugin on the reconstruction node. Set the rate of a
+complete exposure on each node and enable FIFO delivery on the host.
+For example, at 500 exposures per second with two blocks per exposure,
+the input carries 1,000 blocks per second.
+
+```text
+pipewireao.fifo-inputs = true
+graph.rate = "500/1"
+```
+
+Inside each node configuration set `rate = [ 500 1 ]`. Use the existing
+CPU declaration's geometry, calibration and ports. Send calibrated FP32
+blocks with a common acquisition identity and consistent exposure facts.
+In the absence of physical identity, keep the same publication sequence
+throughout the exposure. Use the first row as offset for row declarations
+and the zero-based packet ordinal for readout declarations. Mark only the
+final block with the SPA header marker.
+
+The CUDA reconstruction node copies each borrowed input into its own
+pinned slot. It defers publication until the last block. Missing, reordered
+or corrupt blocks abandon the partial exposure. Numerical rejection
+withdraws every output and preserves the previous successful normalization.
+Start again at offset zero. The next complete result marks discontinuity.
+A device fault requires replacing the owner.
+
+These conditional nodes run individually. Their sensing and accumulation
+stay on the GPU between blocks. Terminal results return to the host,
+including both pupil diagnostics for the pyramid declarations. A separate
+CUDA controller node uploads its input again. Leave execution groups off
+for a chain using this path.
 
 ### Connected CUDA replay
 

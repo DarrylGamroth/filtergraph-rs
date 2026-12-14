@@ -372,6 +372,23 @@ kernel for incidence-flux normalization and two for mean-valid-flux
 normalization. They read back a four-byte status for conditional publication
 while both scientific outputs stay on the device.
 
+Use [`CudaProgressiveReadout`](crates/filtergraph-cuda/src/progressive.rs)
+to pipeline calibrated FP32 pyramid or Shack–Hartmann blocks within
+one exposure. Prepare `pyramid_rows`, `pyramid_readout`, `shack_hartmann_rows`
+or `shack_hartmann_readout` with the corresponding CPU plan. Call `process`
+for a reconstruction alone or `process_pyramid` for all three pyramid ports.
+Each input is staged before the call returns. Transfer, sensing and ordered
+accumulation run on three event-linked streams. In a complete exposure only
+the terminal call waits for results. A reset or restart drains abandoned work.
+See [PipeWire configuration](docs/fgn-plugin.md#progressive-detector-blocks).
+
+This path uses the default Julia CUDA readout reduction order. Each packet
+uses 128 lanes per output, with FP32 FMA followed by a fixed halving tree.
+Pyramid normalization uses 256 lanes. Rounding and finite-overflow boundaries
+can differ from the serial CPU and eager CUDA paths described below.
+The last accepted gain survives rejected frames and compatible parameter
+replacement. An explicit reset clears it.
+
 For progressive Shack–Hartmann sensing, producers can write each detector
 block directly to its acquisition slot and call `process_device` with the
 sample metadata. Rows publish the longest ready prefix in scientific order.

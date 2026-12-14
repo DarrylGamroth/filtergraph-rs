@@ -124,29 +124,72 @@ pub fn shack_hartmann_measurement_block_f32(
     calibration: &[[f32; 4]],
     weights: &[f32],
     active: &[u8],
-    mut measurements: DisjointSlice<[f32; 2]>,
+    measurements: &[[cuda_device::atomic::DeviceAtomicF32; 2]],
     rows: u32,
     columns: u32,
     row_stride: u32,
+    cooperative: u32,
 ) {
-    let lane = thread::index_1d();
-    let i = lane.get();
-    let Some(offset) = measurements.get_mut(lane) else {
+    use cuda_device::{atomic::AtomicOrdering::Relaxed, warp};
+    let lane = thread::index_1d().get();
+    let i = if cooperative != 0 { lane / 32 } else { lane };
+    let Some(offset) = measurements.get(i) else {
         return;
     };
     let region = regions[i] as usize;
-    *offset = measure_region(
-        frame,
-        origins[region],
-        acquisition_indices,
-        coordinates,
-        calibration[region],
-        weights,
-        region,
-        active[region] != 0,
-        [rows, columns, row_stride],
-    )
-    .0;
+    let origin = origins[region];
+    let parameters = calibration[region];
+    let enabled = active[region] != 0;
+    let xy = if cooperative != 0 {
+        // One warp per larger subaperture. Walk detector rows first as
+        // in Julia CUDA, preserving row-major scientific coordinates.
+        let mut moments = Moments::default();
+        let mut pixel = lane % 32;
+        while pixel < coordinates.len() {
+            let row = pixel % rows as usize;
+            let col = pixel / rows as usize;
+            let coord = row * columns as usize + col;
+            let index = origin as usize + row * row_stride as usize + col;
+            let value = frame[if acquisition_indices.is_empty() {
+                index
+            } else {
+                acquisition_indices[index] as usize
+            }];
+            if !value.is_finite() || value >= parameters[2] {
+                moments.accumulate(
+                    value,
+                    coordinates[coord],
+                    weights,
+                    region * coordinates.len() + coord,
+                );
+            }
+            pixel += 32;
+        }
+        for stride in [16, 8, 4, 2, 1] {
+            moments.x = add_rn_f32(moments.x, warp::shuffle_down_f32(moments.x, stride));
+            moments.y = add_rn_f32(moments.y, warp::shuffle_down_f32(moments.y, stride));
+            moments.flux = add_rn_f32(moments.flux, warp::shuffle_down_f32(moments.flux, stride));
+        }
+        if lane % 32 != 0 {
+            return;
+        }
+        moments.offset(parameters, enabled).0
+    } else {
+        measure_region(
+            frame,
+            origin,
+            acquisition_indices,
+            coordinates,
+            parameters,
+            weights,
+            region,
+            enabled,
+            [rows, columns, row_stride],
+        )
+        .0
+    };
+    offset[0].store(xy[0], Relaxed);
+    offset[1].store(xy[1], Relaxed);
 }
 
 /// Add the slopes completed by one acquisition group in their scientific order.
@@ -155,23 +198,46 @@ pub fn shack_hartmann_measurement_block_f32(
 pub fn accumulate_shack_hartmann_f32(
     slopes: &[f32],
     coefficients: &[f32],
-    mut candidate: DisjointSlice<f32>,
+    candidate: &[cuda_device::atomic::DeviceAtomicF32],
     status: &[cuda_device::atomic::DeviceAtomicU32],
     first: u32,
+    parallel: u32,
 ) {
-    let index = thread::index_1d();
-    let row = index.get();
+    use cuda_device::atomic::AtomicOrdering::Relaxed;
     let rows = candidate.len();
-    let Some(output) = candidate.get_mut(index) else {
+    let row = if parallel != 0 {
+        thread::blockIdx_x() as usize
+    } else {
+        thread::index_1d().get()
+    };
+    let Some(output) = candidate.get(row) else {
         return;
     };
-    let mut sum = if first != 0 { 0.0 } else { *output };
-    for (column, &slope) in slopes.iter().enumerate() {
-        let coefficient = coefficients[column * rows + row];
-        sum = fma_rn_f32(coefficient, slope, sum);
-    }
+    let initial = if first != 0 {
+        0.0
+    } else {
+        output.load(Relaxed)
+    };
+    let sum = if parallel != 0 {
+        let partial =
+            crate::progressive::dot(slopes.len(), |i| (coefficients[i * rows + row], slopes[i]));
+        if thread::threadIdx_x() != 0 {
+            return;
+        }
+        if first != 0 {
+            partial
+        } else {
+            cuda_device::float::add_rn_f32(initial, partial)
+        }
+    } else {
+        let mut value = initial;
+        for (column, &slope) in slopes.iter().enumerate() {
+            value = fma_rn_f32(coefficients[column * rows + row], slope, value);
+        }
+        value
+    };
     if sum.is_finite() {
-        *output = sum;
+        output.store(sum, Relaxed);
     } else {
         status[0].store(1, cuda_device::atomic::AtomicOrdering::Relaxed);
     }

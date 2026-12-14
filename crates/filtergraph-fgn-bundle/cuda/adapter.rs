@@ -17,6 +17,7 @@ pub(super) trait Execution:
     AlgorithmDeclaration<Configuration: Clone + Send + Sync>
 {
     type Device: Send + 'static;
+    const RECOVERABLE: bool = Self::SAMPLE_REJECTION.is_some();
     fn initial(_: &Self::Configuration) -> Option<Self::Configuration> {
         None
     }
@@ -122,7 +123,7 @@ impl<D: Execution> AlgorithmDeclaration for Cuda<D> {
     const PLAN_TRANSITION: Option<fn(&Self::Plan, &mut Self::Workspace) -> Result<(), Failure>> =
         Some(Self::inherit);
 
-    const SAMPLE_REJECTION: Option<fn(&Failure) -> bool> = if D::SAMPLE_REJECTION.is_some() {
+    const SAMPLE_REJECTION: Option<fn(&Failure) -> bool> = if D::RECOVERABLE {
         Some(|error| matches!(error, Failure::Rejected))
     } else {
         None

@@ -382,6 +382,7 @@ impl Buffers {
         full_count: u32,
         plan: &PyramidPixelImagePlan<f32>,
         mode: u32,
+        status: [u64; 2],
     ) -> [Arguments; 2] {
         let normalize_slices = vec![
             slice(self.frame.buffer()),
@@ -393,7 +394,7 @@ impl Buffers {
             slice(&output.measurements),
             slice(&output.columns),
             slice(&output.count),
-            slice(&self.status),
+            status,
             slice(&self.ordered_image),
         ];
         let complete_slices = vec![
@@ -408,7 +409,7 @@ impl Buffers {
             slice(&output.mean),
             slice(&self.reconstructor),
             slice(&output.reconstructed),
-            slice(&self.status),
+            status,
             slice(&self.ordered_image),
         ];
         [
@@ -491,8 +492,14 @@ impl Prepared {
         stream.synchronize()?;
         let mut capture_slot = |slot: usize| {
             let output = &outputs[slot];
-            let [normalize_args, complete_args] =
-                buffers.arguments(output, &buffers.execution, full_count, plan, mode);
+            let [normalize_args, complete_args] = buffers.arguments(
+                output,
+                &buffers.execution,
+                full_count,
+                plan,
+                mode,
+                slice(&buffers.status),
+            );
             capture(&stream, || {
                 // SAFETY: Each slice covers its checked allocation and matches
                 // the CUDA entry's ABI. The two device stages use disjoint slots,
@@ -663,6 +670,68 @@ impl CudaPyramidPupils {
             committed_gain: None,
             faulted: false,
         })
+    }
+
+    pub(crate) fn pipeline(&self) -> Result<crate::progressive::Pipeline, Error> {
+        let p = &self.prepared;
+        let result = &p.outputs[0].reconstructed;
+        let lanes = (self.coordinates.launch_lanes as u32).div_ceil(THREADS);
+        // This private owner is never replayed via the eager entry point.
+        // Neighboring lanes consume adjacent columns of a canonical row.
+        write_parameter(
+            &p.buffers.reconstructor,
+            self.reconstructor.as_ref().unwrap().matrix(),
+        )?;
+        let rows = result.len() as u32;
+        crate::progressive::Pipeline::capture(
+            &p.stream,
+            &p.buffers.frame,
+            self.coordinates.blocks.len(),
+            result,
+            Some((&p.outputs[0].pixels, &p.outputs[0].mean)),
+            |ordinal, execution, status, wfs, mvm| {
+                let [mut measure, mut accumulate] = p.buffers.arguments(
+                    &p.outputs[0],
+                    execution.unwrap(),
+                    self.coordinates.full.len() as u32,
+                    &self.plan,
+                    self.acquisition.mode(),
+                    status,
+                );
+                const PIPELINED: u32 = 3;
+                measure.scalars[1] = PIPELINED;
+                accumulate.scalars[1] = PIPELINED;
+                let rows = rows + u32::from(ordinal + 1 == self.coordinates.blocks.len());
+                // Distinct ordinals normalize disjoint selected pixels. Only
+                // the ordered stream writes the running sum and candidate gain.
+                Ok((
+                    Some(capture(wfs, || measure.launch(&p.normalize, lanes, wfs))?),
+                    Some(capture(mvm, || accumulate.launch(&p.complete, rows, mvm))?),
+                ))
+            },
+        )
+    }
+
+    pub(crate) fn inherit_readout_gain(&mut self, previous: &Self, slot: u32) -> Result<(), Error> {
+        let p = &mut *self.prepared;
+        let prev = &*previous.prepared;
+        let start = slot as usize;
+        copy_device_history(
+            &p.stream,
+            &prev.stream,
+            &mut [(&mut p.buffers.gain, &prev.buffers.gain, start..start + 1)],
+        )
+    }
+
+    pub(crate) fn pipeline_error(&self, rank: u32) -> Error {
+        if rank == u32::MAX - 1 {
+            return Error::NonFiniteReconstruction;
+        }
+        self.coordinates.failure(
+            rank,
+            2, // terminal full-pupil mean follows the readout failure order
+            self.plan.normalization().pupil_pixel_count(),
+        )
     }
 
     fn ensure_healthy(&self) -> Result<(), Error> {
@@ -1060,6 +1129,7 @@ impl CudaPyramidPupils {
             self.coordinates.full.len() as u32,
             &self.plan,
             self.acquisition.mode(),
+            slice(&p.buffers.status),
         );
         if let Some((image, work)) = compact {
             normalize.slices[0] = slice(image);

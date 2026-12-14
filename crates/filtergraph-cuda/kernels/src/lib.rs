@@ -24,6 +24,7 @@ mod modal_correction;
 mod modal_lqg;
 mod optical_gain;
 mod pdm_limits;
+mod progressive;
 mod pseudo_open_loop;
 mod pyramid;
 mod pyramid_blocks;

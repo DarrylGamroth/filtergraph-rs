@@ -558,6 +558,11 @@ crate::filtergraph_algorithm! {
         }
 
         process_error = ShackHartmannRowReconstructionProcessError;
+        sample_rejection |error| {
+            matches!(error, ShackHartmannRowReconstructionProcessError::Algorithm(
+                ShackHartmannRowReconstructionError::NonFiniteReconstruction
+            ))
+        }
         reset |_plan, workspace| { workspace.reset(); }
         plan_adopted |_plan, workspace| { workspace.abandon(); }
     }

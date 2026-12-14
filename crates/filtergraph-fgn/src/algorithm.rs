@@ -96,7 +96,9 @@ where
     if D::SAMPLE_REJECTION.is_some()
         && !matches!(
             D::OPERATION,
-            AlgorithmOperation::General | AlgorithmOperation::DenseF32
+            AlgorithmOperation::General
+                | AlgorithmOperation::DenseF32
+                | AlgorithmOperation::PyramidRowReconstructionF32
         )
     {
         return Err(abi::EINVAL);
@@ -1458,7 +1460,12 @@ where
     );
     match result {
         Ok(result) => Ok(row_block_process_result(result, sample)),
-        Err(PyramidRowReconstructionExecutionError::Algorithm(_)) => Err(abi::EINVAL),
+        Err(PyramidRowReconstructionExecutionError::Algorithm(error)) => {
+            match (D::PYRAMID_ROW_ERROR, D::SAMPLE_REJECTION) {
+                (Some(convert), Some(rejects)) if rejects(&convert(error)) => Err(abi::ENODATA),
+                _ => Err(abi::EINVAL),
+            }
+        }
         Err(PyramidRowReconstructionExecutionError::Executor(error)) => Err(error),
     }
 }
@@ -1845,7 +1852,9 @@ where
             }
 
             (AlgorithmOperation::PyramidRowReconstructionF32, Some(executor))
-                if executor.n_lanes > 1 && executor.run_lanes.is_some() =>
+                if executor.n_lanes > 1
+                    && executor.run_lanes.is_some()
+                    && (D::SAMPLE_REJECTION.is_none() || D::PYRAMID_ROW_ERROR.is_some()) =>
             {
                 invoke_pyramid_row_reconstruction_f32::<D>(
                     executor,

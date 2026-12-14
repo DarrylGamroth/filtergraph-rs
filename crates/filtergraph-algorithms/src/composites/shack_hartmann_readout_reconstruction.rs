@@ -557,6 +557,11 @@ crate::filtergraph_algorithm! {
             })
         }
         process_error = ShackHartmannReadoutReconstructionError;
+        sample_rejection |error| {
+            matches!(error, ShackHartmannReadoutReconstructionError::Reconstruction(
+                ProgressiveGemvError::NonFiniteInput { .. } | ProgressiveGemvError::NonFiniteOutput
+            ))
+        }
         reset |_plan, workspace| { workspace.reset(); }
         plan_adopted |_plan, workspace| { workspace.reset(); }
     }

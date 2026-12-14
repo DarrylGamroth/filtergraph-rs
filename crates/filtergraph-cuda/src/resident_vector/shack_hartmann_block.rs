@@ -224,7 +224,6 @@ impl Generation {
         let image = plan.image();
         let regions = image.regions();
         let measurement = image.measurement();
-        let (height, width) = regions.region_size();
         let n = regions.len();
         let inverse: Vec<u32> = match &plan {
             Plan::Readout(p) => acquisition_indices(p.readout())
@@ -266,31 +265,25 @@ impl Generation {
             Some(MeasurementPacket::new(stream, order, &ranges)?)
         };
 
-        let mut graphs = Vec::with_capacity(ranges.len());
-        for group in &ranges {
+        let mut generation = Self {
+            graphs: Vec::with_capacity(ranges.len()),
+            packet,
+            _region_order: region_order,
+            _origins: origins,
+            _acquisition_indices: acquisition_indices,
+            coordinates: coords,
+            calibration,
+            weights,
+            active,
+            ranges,
+            plan,
+        };
+        for group in &generation.ranges {
             if group.is_empty() {
-                graphs.push(Vec::new());
+                generation.graphs.push(Vec::new());
                 continue;
             }
-            let args = [
-                slice(frame.buffer()),
-                kernel_slice::<u32>(
-                    region_order.cu_deviceptr() + 4 * group.start as u64,
-                    group.len() as u64,
-                ),
-                slice(&origins),
-                slice(&acquisition_indices),
-                slice(&coords),
-                slice(&calibration),
-                slice(&weights),
-                slice(&active),
-                kernel_slice::<[f32; 2]>(output.cu_deviceptr(), group.len() as u64),
-            ];
-            let geometry = [height as u32, width as u32, regions.row_stride() as u32];
-            let arguments = Arguments {
-                slices: args.to_vec(),
-                scalars: geometry.to_vec(),
-            };
+            let arguments = generation.measurement_arguments(frame, output.cu_deviceptr(), group);
             let mut variants = Vec::new();
             let slots = if reconstruction.is_some() { 2 } else { 1 };
             for slot in 0..slots {
@@ -304,22 +297,39 @@ impl Generation {
                 graph.upload()?;
                 variants.push(graph);
             }
-            graphs.push(variants);
+            generation.graphs.push(variants);
         }
         stream.synchronize()?;
-        Ok(Self {
-            graphs,
-            packet,
-            _region_order: region_order,
-            _origins: origins,
-            _acquisition_indices: acquisition_indices,
-            coordinates: coords,
-            calibration,
-            weights,
-            active,
-            ranges,
-            plan,
-        })
+        Ok(generation)
+    }
+
+    fn measurement_arguments(
+        &self,
+        frame: &FrameInput,
+        dest: u64,
+        group: &Range<usize>,
+    ) -> Arguments {
+        let regions = self.plan.image().regions();
+        let (height, width) = regions.region_size();
+        let args = [
+            slice(frame.buffer()),
+            kernel_slice::<u32>(
+                self._region_order.cu_deviceptr() + 4 * group.start as u64,
+                group.len() as u64,
+            ),
+            slice(&self._origins),
+            slice(&self._acquisition_indices),
+            slice(&self.coordinates),
+            slice(&self.calibration),
+            slice(&self.weights),
+            slice(&self.active),
+            kernel_slice::<[f32; 2]>(dest, group.len() as u64),
+        ];
+        let geometry = [height as u32, width as u32, regions.row_stride() as u32, 0];
+        Arguments {
+            slices: args.to_vec(),
+            scalars: geometry.to_vec(),
+        }
     }
 }
 
