@@ -33,8 +33,17 @@ The 20 × 20 SimpleChains preset uses the first warp for statistics. It
 preserves the historical order of each of the four FP32 reductions, including
 the two initial pixels, four groups of eight accumulators and the scalar tail.
 All 32 lanes vote on input validity before any flux check. Lane zero publishes
-the result. Other image sizes and structured models retain compensated sums
-and FP64 variance accumulation.
+the result.
+
+Structured models use a full warp for FP64 statistics, including on 20 × 20
+crops. The warp first sums the pixels, then the FP32 flux fractions. Each
+pass may use contiguous detector order when the FP32 magnitudes prove that
+every FP64 partial sum is exact. Otherwise lane zero replays the compensated
+sum in column order. The sample deviation uses explicit FP64 FMA. If its
+rounding bounds disagree in FP32, lane zero replays the ordered FMA chain.
+The separate normalization kernel keeps the original FP32 centering and
+division boundaries. Both kernels use the existing statistics and status
+buffers.
 
 Dense layers overlap independent weight loads while accumulating each
 neuron in the original FMA order. The last incomplete group of weights
