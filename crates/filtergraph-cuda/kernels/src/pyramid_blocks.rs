@@ -8,6 +8,7 @@ use crate::pyramid::{
 
 const IMAGE: u32 = 0;
 const READOUT: u32 = 2;
+const PIPELINED: u32 = 3;
 const UNSELECTED: u32 = u32::MAX;
 
 #[launch_contract(domain = 1, block = (256, 1, 1))]
@@ -48,7 +49,8 @@ pub fn normalize_pyramid_block_f32(
     // The CPU row/readout paths report the first error in this block's
     // scientific order. The image path first checks the ordered full sum.
     if !value.is_finite() {
-        if mode != IMAGE {
+        // Masked samples participate only in terminal mean validation.
+        if mode != IMAGE && (mode != PIPELINED || selected != UNSELECTED) {
             status[0].fetch_min(2 * full, Relaxed);
         }
         return;
@@ -110,6 +112,61 @@ pub fn complete_pyramid_block_f32(
     let status = &status[0];
     let last = ordinal + 1 == blocks.len();
     let base = 2 * full.len() as u32;
+    if mode == PIPELINED {
+        // One block per coordinate. The final block reduces the mean
+        // independently. Both write only candidates until host admission.
+        let row = thread::blockIdx_x() as usize;
+        let leader = thread::threadIdx_x() == 0;
+        if row == reconstructed.len() {
+            let total = crate::progressive::sum(full.len(), |i| {
+                let sample = input[full[i] as usize];
+                if !sample.is_finite() {
+                    status.fetch_min(base + 4 + i as u32, Relaxed);
+                }
+                sample
+            });
+            if leader {
+                let value = mul_rn_f32(total, mean_scale);
+                let next = if value > 0.0 {
+                    div_rn_f32(1.0, value)
+                } else {
+                    0.0
+                };
+                if !value.is_finite() {
+                    status.fetch_min(base + 4 + full.len() as u32, Relaxed);
+                } else if !next.is_finite() {
+                    status.fetch_min(base + 5 + full.len() as u32, Relaxed);
+                } else {
+                    mean[0].store(value, Relaxed);
+                    gain[execution[2] as usize].store(next, Relaxed);
+                }
+            }
+        } else {
+            let partial =
+                crate::progressive::dot((end_selected - first_selected) as usize, |entry| {
+                    let column = selected[first_selected as usize + entry] as usize;
+                    (
+                        reconstructor[row * selected.len() + column],
+                        pixels[column].load(Relaxed),
+                    )
+                });
+            if leader {
+                let output = &reconstructed[row];
+                let value = if ordinal == 0 {
+                    partial
+                } else {
+                    add_rn_f32(output.load(Relaxed), partial)
+                };
+                if value.is_finite() {
+                    output.store(value, Relaxed);
+                } else {
+                    // WFS and mean failures precede reconstruction failure.
+                    status.fetch_min(u32::MAX - 1, Relaxed);
+                }
+            }
+        }
+        return;
+    }
     if mode != IMAGE && status.load(Relaxed) < base {
         return;
     }

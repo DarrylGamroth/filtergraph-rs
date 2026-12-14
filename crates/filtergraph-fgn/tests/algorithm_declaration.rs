@@ -3158,6 +3158,27 @@ fn generated_pyramid_row_reconstructor_uses_workers_before_terminal_publication(
         let process = descriptor.process.unwrap();
         let lane_calls_before = LANE_CALLS.get();
 
+        // Reject a selected NaN through the worker path. Neither a result nor
+        // a new gain may be published. The following acquisition starts fresh.
+        assert_ne!(
+            descriptor.process_flags & abi::PROCESS_FLAG_SAMPLE_REJECTION,
+            0
+        );
+        row_block[0] = f32::NAN;
+        assert_eq!(
+            process(
+                instance,
+                inputs.as_ptr(),
+                inputs.len() as u32,
+                outputs.as_mut_ptr(),
+                outputs.len() as u32
+            ),
+            -abi::ENODATA
+        );
+        assert_eq!(actual_mean, [-7.0]);
+        assert_eq!(actual_pixels, [-7.0; SELECTED_PIXELS]);
+        assert_eq!(actual_reconstructed, [-7.0; RECONSTRUCTED]);
+
         for sequence in 1..=2 {
             let image = (0..ROWS * COLUMNS)
                 .map(|index| index as f32 + sequence as f32 * 0.25 + 1.0)

@@ -15,7 +15,9 @@ mod group;
 mod modal_correction;
 #[forbid(unsafe_code)]
 mod pdm_offset;
+mod progressive;
 mod pyramid;
+pub use progressive::CudaProgressiveReadout;
 mod pyramid_blocks;
 mod replay;
 mod resident_vector;

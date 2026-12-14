@@ -56,6 +56,32 @@ impl Reconstruction {
         self.published.map_or(0, |slot| 1 - slot)
     }
 
+    fn arguments(
+        &self,
+        measurement_address: u64,
+        group: &Range<usize>,
+        slot: usize,
+        status: [u64; 2],
+    ) -> Arguments {
+        let rows = self.outputs[slot].len();
+        let first_column = 2 * group.start;
+        let count = 2 * group.len();
+        let args = [
+            kernel_slice::<f32>(measurement_address, count as u64),
+            kernel_slice::<f32>(
+                self.coefficients.cu_deviceptr() + (first_column * rows * 4) as u64,
+                (count * rows) as u64,
+            ),
+            slice(&self.outputs[slot]),
+            status,
+        ];
+        let first = u32::from(first_column == 0);
+        Arguments {
+            slices: args.to_vec(),
+            scalars: vec![first, 0],
+        }
+    }
+
     pub(super) fn enqueue(
         &mut self,
         stream: &Stream,
@@ -64,22 +90,12 @@ impl Reconstruction {
         slot: usize,
     ) -> Result<(), Error> {
         let rows = self.outputs[slot].len();
-        let first_column = 2 * group.start;
-        let count = 2 * group.len();
-        let args = [
-            kernel_slice::<f32>(measurements.cu_deviceptr(), count as u64),
-            kernel_slice::<f32>(
-                self.coefficients.cu_deviceptr() + (first_column * rows * 4) as u64,
-                (count * rows) as u64,
-            ),
-            slice(&self.outputs[slot]),
+        let arguments = self.arguments(
+            measurements.cu_deviceptr(),
+            group,
+            slot,
             slice(&self.status),
-        ];
-        let first = u32::from(first_column == 0);
-        let arguments = Arguments {
-            slices: args.to_vec(),
-            scalars: vec![first],
-        };
+        );
         // SAFETY: The captured status allocation owns one u32 on this stream.
         unsafe {
             memset_d8_async(self.status.cu_deviceptr(), 0, 4, stream)?;
@@ -163,6 +179,48 @@ impl CudaShackHartmannReconstruction {
             Some((matrix.canonical().rows(), matrix.coefficients())),
         )?;
         Ok(Self { blocks })
+    }
+
+    pub(crate) fn pipeline(&self) -> Result<crate::progressive::Pipeline, Error> {
+        let p = &self.blocks.gpu;
+        let generation = p.generations.adopted();
+        let r = self.reconstruction();
+        let result = &r.outputs[0];
+        crate::progressive::Pipeline::capture(
+            &p.stream,
+            &p.input,
+            generation.ranges.len(),
+            result,
+            None,
+            |ordinal, _, status, wfs, mvm| {
+                let group = &generation.ranges[ordinal];
+                if group.is_empty() {
+                    return Ok((None, None));
+                }
+                // The next centroid launch must not overwrite slopes still
+                // being consumed by the reconstruction stream.
+                let dest = p.output.cu_deviceptr() + (group.start * size_of::<[f32; 2]>()) as u64;
+                let mut measure = generation.measurement_arguments(&p.input, dest, group);
+                let (rows, cols) = generation.plan.image().regions().region_size();
+                let cooperative = rows * cols > 32;
+                measure.scalars[3] = u32::from(cooperative);
+                let regions_per_block = if cooperative { THREADS / 32 } else { THREADS };
+                let mut accumulate = r.arguments(dest, group, 0, status);
+                accumulate.scalars[1] = 1;
+                Ok((
+                    Some(capture(wfs, || {
+                        measure.launch(
+                            &p.function,
+                            (group.len() as u32).div_ceil(regions_per_block),
+                            wfs,
+                        )
+                    })?),
+                    Some(capture(mvm, || {
+                        accumulate.launch(&r.function, result.len() as u32, mvm)
+                    })?),
+                ))
+            },
+        )
     }
 
     fn reconstruction(&self) -> &Reconstruction {

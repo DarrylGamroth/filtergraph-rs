@@ -27,6 +27,10 @@ filtergraph_fgn::export_algorithm_declarations!(
         Cuda<SccPixelResidualF32>,
         Cuda<LeakyIntegratorF32>,
         Cuda<PyramidPupilImageF32>,
+        Cuda<PyramidRowReconstructorF32>,
+        Cuda<PyramidReadoutReconstructorF32>,
+        Cuda<ShackHartmannRowReconstructorF32>,
+        Cuda<ShackHartmannReadoutReconstructorF32>,
         Cuda<PyramidPupilReconstructorF32>,
         Cuda<ClosedLoopCorrectionF32>,
         Cuda<ClosedLoopIntegratorF32>,
@@ -541,3 +545,62 @@ impl Execution for SccPixelResidualF32 {
         Ok(result)
     }
 }
+
+// Block declarations run as standalone FIFO nodes. They own a single
+// acquisition and publish only the terminal transaction.
+macro_rules! progressive {
+    ($declaration:ty, $prepare:ident, $method:ident $(, $port:ident)*) => {
+        impl Execution for $declaration {
+            type Device = CudaProgressiveReadout;
+            const RECOVERABLE: bool = true;
+
+            fn capture(plan: &Self::Plan, _: Option<Self::Configuration>) -> Result<Self::Device, Error> {
+                CudaProgressiveReadout::$prepare(DEVICE, plan)
+            }
+            fn execute(device: &mut Self::Device, mut inputs: AlgorithmInputs<'_, '_>,
+                mut outputs: AlgorithmOutputs<'_, '_>) -> Result<AlgorithmProcessResult, Failure> {
+                let (block, sample) = inputs.take_sample()?;
+                $(let $port = outputs.take()?;)*
+                let result = outputs.take()?;
+                inputs.finish()?;
+                outputs.finish()?;
+                device.$method(block, sample, $($port,)* result).map_err(|error| match error {
+                    Error::PyramidPixels(_) | Error::NonFiniteReconstruction => Failure::Rejected,
+                    other => Failure::from(other),
+                })
+            }
+            fn inherit(next: &mut Self::Device, previous: &Self::Device) -> Result<(), Error> {
+                next.inherit_history(previous)
+            }
+            fn clear(device: &mut Self::Device) {
+                // A failed reset permanently faults the owner. Its next call
+                // reports a device failure instead of admitting another block.
+                let _ = device.reset();
+            }
+        }
+    };
+}
+progressive!(
+    PyramidRowReconstructorF32,
+    pyramid_rows,
+    process_pyramid,
+    pixels,
+    mean
+);
+progressive!(
+    PyramidReadoutReconstructorF32,
+    pyramid_readout,
+    process_pyramid,
+    pixels,
+    mean
+);
+progressive!(
+    ShackHartmannRowReconstructorF32,
+    shack_hartmann_rows,
+    process
+);
+progressive!(
+    ShackHartmannReadoutReconstructorF32,
+    shack_hartmann_readout,
+    process
+);

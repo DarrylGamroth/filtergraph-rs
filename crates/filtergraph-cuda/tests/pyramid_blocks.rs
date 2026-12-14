@@ -569,6 +569,8 @@ fn reversed_readout_preserves_arrival_order_and_recovers_after_rejection() {
         },
     )
     .unwrap();
+    let mut pipeline =
+        filtergraph_cuda::CudaProgressiveReadout::pyramid_readout(0, cpu.plan()).unwrap();
     let mut gpu = CudaPyramidPupils::readout_reconstruction(0, cpu.plan()).unwrap();
     let mut sparse = CudaPyramidPupils::readout_measurements(0, sparse_cpu.plan()).unwrap();
     for sequence in 1..=4 {
@@ -598,6 +600,34 @@ fn reversed_readout_preserves_arrival_order_and_recovers_after_rejection() {
                 &mut mean,
                 &mut reconstructed,
             );
+            let (mut pp, mut pm, mut pr) = ([-1.; 12], [-1.], [-1.; 2]);
+            let queued = pipeline.process_pyramid(&block, metadata, &mut pp, &mut pm, &mut pr);
+            assert_eq!(queued.as_ref().ok(), expected.as_ref().ok());
+            if queued.as_ref().is_ok_and(|s| s.is_complete()) {
+                assert_eq!((pp, pm), (pixels, mean));
+                // The CPU folds columns serially. Check the GPU result against
+                // the independent 128-lane CUDA readout order, bit for bit.
+                let groups = cpu.plan().pixel_completion_ordinals();
+                for (row, &value) in pr.iter().enumerate() {
+                    let mut expected = 0f32;
+                    for ordinal in 0..3 {
+                        let mut lanes = [0f32; 128];
+                        for (i, col) in (0..12).filter(|&col| groups[col] == ordinal).enumerate() {
+                            lanes[i] = matrix()[row * 12 + col].mul_add(pp[col], 0.);
+                        }
+                        for stride in [64, 32, 16, 8, 4, 2, 1] {
+                            for i in 0..stride {
+                                lanes[i] += lanes[i + stride];
+                            }
+                        }
+                        expected += lanes[0];
+                    }
+                    assert_eq!(value.to_bits(), expected.to_bits());
+                    assert!((value - reconstructed[row]).abs() <= 2e-6);
+                }
+            } else {
+                assert_eq!((pp, pm, pr), ([-1.; 12], [-1.], [-1.; 2]));
+            }
             let actual = gpu.process_host(&block, metadata);
             let (mut values, mut columns, mut count) = ([-1.; 12], [99; 12], [99]);
             let expected_sparse = PyramidReadoutMeasurementBlockF32::process_with_metadata(
@@ -662,4 +692,139 @@ fn check_batch(gpu: &mut CudaPyramidPupils, values: [f32; 12], columns: [u32; 12
         count as usize
     );
     assert_eq!((actual, actual_columns), (values, columns));
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn progressive_rows_own_borrowed_inputs_and_reject_incomplete_exposures() {
+    use filtergraph_algorithms::SampleAcquisitionIdentity;
+    let cpu = PyramidRowReconstructorF32::prepare(PyramidRowReconstructorF32Configuration {
+        image_size: SHAPE,
+        row_block_rows: 3,
+        pupil_size: (2, 2),
+        pupil_origins: ORIGINS.to_vec(),
+        pupil_mask: Some(MASK.to_vec()),
+        reconstructed_count: 2,
+        initial_reconstructor: Some(matrix()),
+        reconstructed_schema: CONTROLLER_RESIDUAL_ERROR_V1.into(),
+    })
+    .unwrap();
+    let mut pipeline =
+        filtergraph_cuda::CudaProgressiveReadout::pyramid_rows(0, cpu.plan()).unwrap();
+    let mut out = [-1.; 2];
+    let piece = |frame, last| {
+        Some(
+            sample(2 * frame + u64::from(last), if last { 3 } else { 0 }, last)
+                .with_acquisition_identity(Some(
+                    SampleAcquisitionIdentity::new([1; 16], 1, frame).unwrap(),
+                )),
+        )
+    };
+    let mut block = [1.; 12];
+    assert!(
+        !pipeline
+            .process(&block, piece(1, false), &mut out)
+            .unwrap()
+            .is_complete()
+    );
+    block.fill(f32::NAN);
+    assert!(
+        pipeline
+            .process(&[1.; 12], piece(1, true), &mut out)
+            .unwrap()
+            .is_complete()
+    );
+    assert_eq!(out, [0.; 2]);
+    let mut invalid = [2.; 12];
+    invalid[8] = f32::NAN;
+    assert!(
+        !pipeline
+            .process(&invalid, piece(2, false), &mut out)
+            .unwrap()
+            .is_complete()
+    );
+    assert!(matches!(
+        pipeline.process(&[2.; 12], piece(2, true), &mut out),
+        Err(Error::PyramidPixels(_))
+    ));
+    assert_eq!(out, [0.; 2]);
+    pipeline
+        .process(&[1.; 12], piece(3, false), &mut out)
+        .unwrap();
+    let changed =
+        piece(3, true).map(|m| m.with_exposure_duration_nanoseconds(std::num::NonZeroU64::new(99)));
+    assert!(
+        !pipeline
+            .process(&[1.; 12], changed, &mut out)
+            .unwrap()
+            .is_complete()
+    );
+    pipeline
+        .process(&[1.; 12], piece(4, false), &mut out)
+        .unwrap();
+    let recovered = pipeline
+        .process(&[1.; 12], piece(4, true), &mut out)
+        .unwrap();
+    assert!(recovered.metadata().unwrap().is_discontinuous());
+    assert_eq!(
+        out,
+        matrix()
+            .chunks_exact(12)
+            .map(|row| row.iter().sum::<f32>())
+            .collect::<Vec<_>>()
+            .as_slice()
+    );
+    pipeline
+        .process(&[1.; 12], piece(5, false), &mut out)
+        .unwrap();
+    pipeline.reset().unwrap();
+    assert!(
+        !pipeline
+            .process(&[1.; 12], piece(5, true), &mut out)
+            .unwrap()
+            .is_complete()
+    );
+    pipeline
+        .process(&[1.; 12], piece(6, false), &mut out)
+        .unwrap();
+    // Drop with a live transfer also has to drain the ordered pipeline.
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn replacement_inherits_only_the_committed_pyramid_gain() {
+    let prepare = |scale| {
+        PyramidRowReconstructorF32::prepare(PyramidRowReconstructorF32Configuration {
+            image_size: (2, 2),
+            row_block_rows: 1,
+            pupil_size: (1, 1),
+            pupil_origins: vec![[0, 0], [0, 1], [1, 0], [1, 1]],
+            pupil_mask: None,
+            reconstructed_count: 1,
+            initial_reconstructor: Some(vec![scale; 4]),
+            reconstructed_schema: CONTROLLER_RESIDUAL_ERROR_V1.into(),
+        })
+        .unwrap()
+    };
+    let mut old =
+        filtergraph_cuda::CudaProgressiveReadout::pyramid_rows(0, prepare(1.).plan()).unwrap();
+    let mut next =
+        filtergraph_cuda::CudaProgressiveReadout::pyramid_rows(0, prepare(2.).plan()).unwrap();
+    let mut out = [99.];
+    let first = |seq| Some(sample(seq, 0, false));
+    let last = |seq| Some(sample(seq, 1, true));
+    old.process(&[2.; 2], first(1), &mut out).unwrap();
+    old.process(&[2.; 2], last(1), &mut out).unwrap();
+    old.process(&[9.; 2], first(2), &mut out).unwrap();
+    next.inherit_history(&old).unwrap();
+    assert!(
+        !next
+            .process(&[9.; 2], last(2), &mut out)
+            .unwrap()
+            .is_complete()
+    );
+    next.process(&[3.; 2], first(3), &mut out).unwrap();
+    let published = next.process(&[3.; 2], last(3), &mut out).unwrap();
+    assert!(published.metadata().unwrap().is_discontinuous());
+    assert_eq!(out, [12.]);
 }
