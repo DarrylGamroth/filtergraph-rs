@@ -78,20 +78,20 @@ impl Member {
                 AlgorithmInput::F32(inputs.take::<f32>()?)
             };
             let result = context::preserve(|| {
-                if let AlgorithmInput::U16(values) = input {
-                    // A visible calibration must still publish its ordinary
-                    // result before the host reaches a rejecting pupil.
-                    if !matches!(self.outputs.as_slice(), [Output::Internal]) {
-                        return Ok(group.process_u16(values)?);
-                    }
-                    // Private calibration has no history or payload to commit.
-                    // Let the pupil callback report its own rejection below.
-                    return match group.process_publication(input) {
-                        Err(Error::PyramidPixels(PyramidPixelError::InsufficientFlux)) => Ok(true),
-                        result => Ok(result?),
-                    };
+                // A visible calibration must publish its ordinary result
+                // before a subsequent member can reject the sample.
+                if let AlgorithmInput::U16(values) = input
+                    && !matches!(self.outputs.as_slice(), [Output::Internal])
+                {
+                    return Ok(group.process_u16(values)?);
                 }
-                Ok(group.process_publication(input)?)
+                match group.process_members(input) {
+                    Err(
+                        Error::PyramidPixels(PyramidPixelError::InsufficientFlux)
+                        | Error::Reconstruction(GemvError::NonFiniteInput),
+                    ) if group.rejected_member().is_some_and(|index| index > 0) => Ok(true),
+                    result => Ok(result?),
+                }
             });
             if matches!(result, Err(Failure::Device)) {
                 group.fault();
@@ -122,7 +122,7 @@ impl Member {
         if group.uses_standalone() {
             return execute::<D>(group, self.index, inputs, outputs);
         }
-        if self.index == 1 && D::NAME == PyramidPupilImageF32::NAME && group.pupil_rejected() {
+        if group.rejected_member() == Some(self.index) {
             return Err(Failure::Rejected);
         }
         for (index, (port, source)) in D::PORTS
