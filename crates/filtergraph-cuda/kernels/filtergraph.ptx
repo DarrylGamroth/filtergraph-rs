@@ -40,1134 +40,1407 @@
 )
 .reqntid 256, 1, 1
 {
-	.reg .pred 	%p<114>;
-	.reg .b32 	%r<248>;
-	.reg .b64 	%rd<246>;
+	.reg .pred 	%p<135>;
+	.reg .b32 	%r<323>;
+	.reg .b64 	%rd<321>;
 
 // %bb.0:                               // %entry
-	ld.param.b32 	%r18, [ml_llowfs_statistics_f32_param_8];
-	ld.param.b64 	%rd55, [ml_llowfs_statistics_f32_param_0];
-	cvta.to.global.u64 	%rd1, %rd55;
-	ld.param.b64 	%rd56, [ml_llowfs_statistics_f32_param_2];
-	cvta.to.global.u64 	%rd2, %rd56;
-	mov.u32 	%r20, %ctaid.x;
-	mov.u32 	%r21, %ntid.x;
-	mov.u32 	%r22, %tid.x;
-	mul.wide.u32 	%rd57, %r20, %r21;
-	cvt.u64.u32 	%rd58, %r22;
-	add.s64 	%rd3, %rd57, %rd58;
-	setp.eq.b32 	%p1, %r18, 0;
-	selp.b64 	%rd59, 1, 32, %p1;
-	setp.ge.u64 	%p2, %rd3, %rd59;
-	@%p2 bra 	$L__BB0_174;
+	ld.param.b64 	%rd60, [ml_llowfs_statistics_f32_param_0];
+	cvta.to.global.u64 	%rd1, %rd60;
+	ld.param.b64 	%rd61, [ml_llowfs_statistics_f32_param_2];
+	cvta.to.global.u64 	%rd2, %rd61;
+	mov.u32 	%r21, %ctaid.x;
+	mov.u32 	%r22, %ntid.x;
+	mov.u32 	%r23, %tid.x;
+	mul.wide.u32 	%rd62, %r21, %r22;
+	cvt.u64.u32 	%rd63, %r23;
+	add.s64 	%rd3, %rd62, %rd63;
+	setp.gt.u64 	%p1, %rd3, 31;
+	@%p1 bra 	$L__BB0_189;
 	bra.uni 	$L__BB0_1;
-$L__BB0_1:                              // %bb8
-	ld.param.b32 	%r17, [ml_llowfs_statistics_f32_param_7];
-	ld.param.b64 	%rd52, [ml_llowfs_statistics_f32_param_1];
-	ld.param.b32 	%r19, [ml_llowfs_statistics_f32_param_6];
-	cvt.u64.u32 	%rd4, %r19;
-	cvt.u64.u32 	%rd5, %r17;
-	@%p1 bra 	$L__BB0_130;
+$L__BB0_1:                              // %bb5
+	ld.param.b32 	%r19, [ml_llowfs_statistics_f32_param_8];
+	ld.param.b32 	%r18, [ml_llowfs_statistics_f32_param_7];
+	ld.param.b64 	%rd57, [ml_llowfs_statistics_f32_param_1];
+	ld.param.b32 	%r20, [ml_llowfs_statistics_f32_param_6];
+	cvt.u64.u32 	%rd4, %r20;
+	cvt.u64.u32 	%rd5, %r18;
+	setp.eq.b32 	%p2, %r19, 0;
+	@%p2 bra 	$L__BB0_125;
 	bra.uni 	$L__BB0_2;
-$L__BB0_2:                              // %bb9
-	sub.s64 	%rd60, 431, %rd3;
-	shr.u64 	%rd6, %rd60, 5;
-	setp.eq.b64 	%p4, %rd6, 0;
-	mov.pred 	%p3, 0;
-	setp.eq.b32 	%p112, %r19, 0;
-	cvt.u32.u64 	%r238, %rd4;
-	mov.pred 	%p113, %p3;
-	@%p4 bra 	$L__BB0_12;
-	bra.uni 	$L__BB0_3;
-$L__BB0_3:                              // %bb12.i262.preheader
-	sub.s64 	%rd205, 1, %rd6;
-	mov.b64 	%rd206, %rd3;
-$L__BB0_4:                              // %bb12.i262
+$L__BB0_2:                              // %bb6
+	sub.s64 	%rd64, 431, %rd3;
+	shr.u64 	%rd65, %rd64, 5;
+	sub.s64 	%rd269, 1, %rd65;
+	setp.eq.b32 	%p3, %r20, 0;
+	cvt.u32.u64 	%r24, %rd4;
+	mov.b64 	%rd270, %rd3;
+$L__BB0_3:                              // %bb12.i
                                         // =>This Inner Loop Header: Depth=1
-	@%p112 bra 	$L__BB0_9;
+	@%p3 bra 	$L__BB0_8;
+	bra.uni 	$L__BB0_4;
+$L__BB0_4:                              // %bb4.i.i.i.i
+                                        //   in Loop: Header=BB0_3 Depth=1
+	and.b64 	%rd66, %rd270, -4294967296;
+	setp.ne.b64 	%p4, %rd66, 0;
+	@%p4 bra 	$L__BB0_6;
 	bra.uni 	$L__BB0_5;
-$L__BB0_5:                              // %bb4.i.i.i.i
-                                        //   in Loop: Header=BB0_4 Depth=1
-	and.b64 	%rd61, %rd206, -4294967296;
-	setp.ne.b64 	%p5, %rd61, 0;
-	@%p5 bra 	$L__BB0_7;
-	bra.uni 	$L__BB0_6;
-$L__BB0_6:                              //   in Loop: Header=BB0_4 Depth=1
-	cvt.u32.u64 	%r23, %rd206;
-	div.u32 	%r24, %r23, %r238;
-	cvt.u64.u32 	%rd207, %r24;
-	bra.uni 	$L__BB0_8;
-$L__BB0_7:                              //   in Loop: Header=BB0_4 Depth=1
-	div.u64 	%rd207, %rd206, %rd4;
-$L__BB0_8:                              // %bb4.i.i.i.i.split
-                                        //   in Loop: Header=BB0_4 Depth=1
-	mul.lo.s64 	%rd62, %rd207, %rd4;
-	sub.s64 	%rd63, %rd206, %rd62;
-	mad.lo.s64 	%rd7, %rd63, %rd5, %rd207;
-	setp.lt.u64 	%p6, %rd7, %rd52;
-	@%p6 bra 	$L__BB0_11;
-	bra.uni 	$L__BB0_10;
-$L__BB0_9:                              // %bb7.i.i.i.i
+$L__BB0_5:                              //   in Loop: Header=BB0_3 Depth=1
+	cvt.u32.u64 	%r25, %rd270;
+	div.u32 	%r26, %r25, %r24;
+	cvt.u64.u32 	%rd271, %r26;
+	bra.uni 	$L__BB0_7;
+$L__BB0_6:                              //   in Loop: Header=BB0_3 Depth=1
+	div.u64 	%rd271, %rd270, %rd4;
+$L__BB0_7:                              // %bb4.i.i.i.i.split
+                                        //   in Loop: Header=BB0_3 Depth=1
+	mul.lo.s64 	%rd67, %rd271, %rd4;
+	sub.s64 	%rd68, %rd270, %rd67;
+	mad.lo.s64 	%rd6, %rd68, %rd5, %rd271;
+	setp.lt.u64 	%p5, %rd6, %rd57;
+	@%p5 bra 	$L__BB0_10;
+	bra.uni 	$L__BB0_9;
+$L__BB0_8:                              // %bb7.i.i.i.i
 	trap; exit;
-$L__BB0_10:                             // %bb9.i.i.i.i
+$L__BB0_9:                              // %bb9.i.i.i.i
 	trap; exit;
-$L__BB0_11:                             // %_RNCINvNvNtNtNtNtCskADBYZwJmSU_4core4iter6traits8iterator8Iterator3any5checkjNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvB1h_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320E0E0B1j_.exit.i
-                                        //   in Loop: Header=BB0_4 Depth=1
-	shl.b64 	%rd64, %rd7, 2;
-	add.s64 	%rd65, %rd1, %rd64;
-	ld.global.nc.b32 	%r25, [%rd65];
-	shl.b32 	%r26, %r25, 1;
-	setp.gt.u32 	%p113, %r26, -16777217;
-	setp.lt.u32 	%p7, %r26, -16777216;
-	setp.ne.b64 	%p8, %rd205, 0;
-	add.s64 	%rd205, %rd205, 1;
-	add.s64 	%rd206, %rd206, 32;
-	and.pred 	%p9, %p7, %p8;
-	@%p9 bra 	$L__BB0_4;
+$L__BB0_10:                             // %_RNCINvNvNtNtNtNtCskADBYZwJmSU_4core4iter6traits8iterator8Iterator3any5checkjNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvB1h_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320E0E0B1j_.exit.i
+                                        //   in Loop: Header=BB0_3 Depth=1
+	shl.b64 	%rd69, %rd6, 2;
+	add.s64 	%rd70, %rd1, %rd69;
+	ld.global.nc.b32 	%r1, [%rd70];
+	shl.b32 	%r27, %r1, 1;
+	setp.lt.u32 	%p6, %r27, -16777216;
+	setp.ne.b64 	%p7, %rd269, 0;
+	add.s64 	%rd269, %rd269, 1;
+	add.s64 	%rd270, %rd270, 32;
+	and.pred 	%p8, %p6, %p7;
+	@%p8 bra 	$L__BB0_3;
+	bra.uni 	$L__BB0_11;
+$L__BB0_11:                             // %_RINvXs7_NtNtNtNtCskADBYZwJmSU_4core4iter8adapters7step_by12step_by_specINtB8_6StepByINtNtNtBe_3ops5range5RangejEEINtB8_10StepByImplB1k_E13spec_try_folduNCINvNvNtNtNtBc_6traits8iterator8Iterator3any5checkjNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvB3l_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320E0E0INtNtB1p_12control_flow11ControlFlowuEEB3n_.exit
+	setp.gt.u32 	%p10, %r27, -16777217;
+	vote.sync.any.pred 	%p11, %p10, -1;
+	mov.b32 	%r322, 1;
+	mov.pred 	%p9, 0;
+                                        // implicit-def: %rd318
+                                        // implicit-def: %rd319
+                                        // implicit-def: %rd320
+	@%p11 bra 	$L__BB0_184;
 	bra.uni 	$L__BB0_12;
-$L__BB0_12:                             // %_RINvXs7_NtNtNtNtCskADBYZwJmSU_4core4iter8adapters7step_by12step_by_specINtB8_6StepByINtNtNtBe_3ops5range5RangejEEINtB8_10StepByImplB1k_E13spec_try_folduNCINvNvNtNtNtBc_6traits8iterator8Iterator3any5checkjNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvB3l_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320E0E0INtNtB1p_12control_flow11ControlFlowuEEB3n_.exit
-	vote.sync.any.pred 	%p10, %p113, -1;
-	mov.b32 	%r247, 1;
-                                        // implicit-def: %rd243
-                                        // implicit-def: %rd244
-                                        // implicit-def: %rd245
-	@%p10 bra 	$L__BB0_169;
+$L__BB0_12:                             // %bb2.i
+	setp.ne.b64 	%p12, %rd3, 0;
+	mov.b32 	%r309, 0f80000000;
+	@%p12 bra 	$L__BB0_18;
 	bra.uni 	$L__BB0_13;
-$L__BB0_13:                             // %bb2.i
-	setp.ne.b64 	%p11, %rd3, 0;
-	mov.b32 	%r239, 0f80000000;
-	@%p11 bra 	$L__BB0_21;
+$L__BB0_13:                             // %bb4.i.i
+	setp.ne.b64 	%p13, %rd57, 0;
+	@%p13 bra 	$L__BB0_15;
 	bra.uni 	$L__BB0_14;
-$L__BB0_14:                             // %bb1.i
-	@%p112 bra 	$L__BB0_16;
-	bra.uni 	$L__BB0_15;
-$L__BB0_15:                             // %bb4.i.i
-	setp.eq.b64 	%p12, %rd52, 0;
-	@%p12 bra 	$L__BB0_17;
-	bra.uni 	$L__BB0_18;
-$L__BB0_16:                             // %bb7.i.i
+$L__BB0_14:                             // %bb9.i.i
 	trap; exit;
-$L__BB0_17:                             // %bb9.i.i
+$L__BB0_15:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCNvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320INtB4_2FnTjEE4callBR_.exit
+	setp.eq.b32 	%p14, %r20, 1;
+	selp.b64 	%rd7, 1, %rd5, %p14;
+	setp.lt.u64 	%p15, %rd7, %rd57;
+	@%p15 bra 	$L__BB0_17;
+	bra.uni 	$L__BB0_16;
+$L__BB0_16:                             // %bb9.i.i472
 	trap; exit;
-$L__BB0_18:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCNvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320INtB4_2FnTjEE4callBR_.exit
-	setp.eq.b32 	%p13, %r19, 1;
-	selp.b64 	%rd8, 1, %rd5, %p13;
-	setp.lt.u64 	%p14, %rd8, %rd52;
-	@%p14 bra 	$L__BB0_20;
-	bra.uni 	$L__BB0_19;
-$L__BB0_19:                             // %bb9.i.i281
-	trap; exit;
-$L__BB0_20:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCNvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320INtB4_2FnTjEE4callBR_.exit285
-	ld.global.nc.b32 	%r27, [%rd1];
-	shl.b64 	%rd66, %rd8, 2;
-	add.s64 	%rd67, %rd1, %rd66;
-	ld.global.nc.b32 	%r28, [%rd67];
-	add.rn.f32 	%r239, %r27, %r28;
-$L__BB0_21:                             // %bb5.i17
-	@%p112 bra 	$L__BB0_32;
-	bra.uni 	$L__BB0_22;
-$L__BB0_22:                             // %bb24.i.preheader
-	mov.b64 	%rd209, 2;
-	bra.uni 	$L__BB0_28;
-$L__BB0_23:                             // %bb9.i24
-	setp.eq.b64 	%p18, %rd3, 0;
-	shfl.sync.down.b32 	%r32, %r239, 8, 31, -1;
-	add.rn.f32 	%r33, %r239, %r32;
-	shfl.sync.down.b32 	%r34, %r239, 16, 31, -1;
-	add.rn.f32 	%r35, %r33, %r34;
-	shfl.sync.down.b32 	%r36, %r239, 24, 31, -1;
-	add.rn.f32 	%r37, %r35, %r36;
-	shfl.sync.down.b32 	%r38, %r37, 4, 31, -1;
-	add.rn.f32 	%r39, %r37, %r38;
-	shfl.sync.down.b32 	%r40, %r39, 2, 31, -1;
-	add.rn.f32 	%r41, %r39, %r40;
-	shfl.sync.down.b32 	%r42, %r41, 1, 31, -1;
-	add.rn.f32 	%r43, %r41, %r42;
-	selp.f32 	%r240, %r43, 0f80000000, %p18;
-	setp.gt.u64 	%p19, %rd3, 3;
-	@%p19 bra 	$L__BB0_45;
-	bra.uni 	$L__BB0_24;
-$L__BB0_24:                             // %bb35.i.preheader
-	add.s64 	%rd9, %rd3, 386;
-	and.b64 	%rd73, %rd9, -4294967296;
-	setp.ne.b64 	%p20, %rd73, 0;
-	@%p20 bra 	$L__BB0_26;
-	bra.uni 	$L__BB0_25;
-$L__BB0_25:
-	cvt.u32.u64 	%r44, %rd9;
-	div.u32 	%r45, %r44, %r238;
-	cvt.u64.u32 	%rd208, %r45;
-	bra.uni 	$L__BB0_27;
-$L__BB0_26:
-	div.u64 	%rd208, %rd9, %rd4;
-$L__BB0_27:                             // %bb35.i.preheader.split
-	mul.lo.s64 	%rd74, %rd208, %rd4;
-	sub.s64 	%rd75, %rd9, %rd74;
-	mad.lo.s64 	%rd10, %rd75, %rd5, %rd208;
-	setp.lt.u64 	%p21, %rd10, %rd52;
-	@%p21 bra 	$L__BB0_36;
-	bra.uni 	$L__BB0_35;
-$L__BB0_28:                             // %bb24.i
-                                        // =>This Inner Loop Header: Depth=1
-	add.s64 	%rd11, %rd3, %rd209;
-	and.b64 	%rd68, %rd11, -4294967296;
-	setp.ne.b64 	%p15, %rd68, 0;
-	@%p15 bra 	$L__BB0_30;
-	bra.uni 	$L__BB0_29;
-$L__BB0_29:                             //   in Loop: Header=BB0_28 Depth=1
-	cvt.u32.u64 	%r29, %rd11;
-	div.u32 	%r30, %r29, %r238;
-	cvt.u64.u32 	%rd210, %r30;
-	bra.uni 	$L__BB0_31;
-$L__BB0_30:                             //   in Loop: Header=BB0_28 Depth=1
-	div.u64 	%rd210, %rd11, %rd4;
-$L__BB0_31:                             // %bb24.i.split
-                                        //   in Loop: Header=BB0_28 Depth=1
-	mul.lo.s64 	%rd69, %rd210, %rd4;
-	sub.s64 	%rd70, %rd11, %rd69;
-	mad.lo.s64 	%rd12, %rd70, %rd5, %rd210;
-	setp.lt.u64 	%p16, %rd12, %rd52;
-	@%p16 bra 	$L__BB0_34;
-	bra.uni 	$L__BB0_33;
-$L__BB0_32:                             // %bb7.i.i309
-	trap; exit;
-$L__BB0_33:                             // %bb9.i.i305
-	trap; exit;
-$L__BB0_34:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCNvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320INtB4_2FnTjEE4callBR_.exit310
-                                        //   in Loop: Header=BB0_28 Depth=1
-	add.s64 	%rd209, %rd209, 32;
-	shl.b64 	%rd71, %rd12, 2;
+$L__BB0_17:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCNvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320INtB4_2FnTjEE4callBR_.exit476
+	ld.global.nc.b32 	%r28, [%rd1];
+	shl.b64 	%rd71, %rd7, 2;
 	add.s64 	%rd72, %rd1, %rd71;
-	ld.global.nc.b32 	%r31, [%rd72];
-	add.rn.f32 	%r239, %r239, %r31;
-	setp.eq.b64 	%p17, %rd209, 386;
-	@%p17 bra 	$L__BB0_23;
+	ld.global.nc.b32 	%r29, [%rd72];
+	add.rn.f32 	%r309, %r28, %r29;
+$L__BB0_18:                             // %bb24.i.preheader
+	mov.b64 	%rd273, 2;
+	bra.uni 	$L__BB0_24;
+$L__BB0_19:                             // %bb9.i
+	setp.eq.b64 	%p19, %rd3, 0;
+	shfl.sync.down.b32 	%r33, %r309, 8, 31, -1;
+	add.rn.f32 	%r34, %r309, %r33;
+	shfl.sync.down.b32 	%r35, %r309, 16, 31, -1;
+	add.rn.f32 	%r36, %r34, %r35;
+	shfl.sync.down.b32 	%r37, %r309, 24, 31, -1;
+	add.rn.f32 	%r38, %r36, %r37;
+	shfl.sync.down.b32 	%r39, %r38, 4, 31, -1;
+	add.rn.f32 	%r40, %r38, %r39;
+	shfl.sync.down.b32 	%r41, %r40, 2, 31, -1;
+	add.rn.f32 	%r42, %r40, %r41;
+	shfl.sync.down.b32 	%r43, %r42, 1, 31, -1;
+	add.rn.f32 	%r44, %r42, %r43;
+	selp.f32 	%r310, %r44, 0f80000000, %p19;
+	setp.gt.u64 	%p20, %rd3, 3;
+	@%p20 bra 	$L__BB0_40;
+	bra.uni 	$L__BB0_20;
+$L__BB0_20:                             // %bb35.i.preheader
+	add.s64 	%rd8, %rd3, 386;
+	and.b64 	%rd78, %rd8, -4294967296;
+	setp.ne.b64 	%p21, %rd78, 0;
+	@%p21 bra 	$L__BB0_22;
+	bra.uni 	$L__BB0_21;
+$L__BB0_21:
+	cvt.u32.u64 	%r45, %rd8;
+	div.u32 	%r46, %r45, %r24;
+	cvt.u64.u32 	%rd272, %r46;
+	bra.uni 	$L__BB0_23;
+$L__BB0_22:
+	div.u64 	%rd272, %rd8, %rd4;
+$L__BB0_23:                             // %bb35.i.preheader.split
+	mul.lo.s64 	%rd79, %rd272, %rd4;
+	sub.s64 	%rd80, %rd8, %rd79;
+	mad.lo.s64 	%rd9, %rd80, %rd5, %rd272;
+	setp.lt.u64 	%p22, %rd9, %rd57;
+	@%p22 bra 	$L__BB0_31;
+	bra.uni 	$L__BB0_30;
+$L__BB0_24:                             // %bb24.i
+                                        // =>This Inner Loop Header: Depth=1
+	add.s64 	%rd10, %rd3, %rd273;
+	and.b64 	%rd73, %rd10, -4294967296;
+	setp.ne.b64 	%p16, %rd73, 0;
+	@%p16 bra 	$L__BB0_26;
+	bra.uni 	$L__BB0_25;
+$L__BB0_25:                             //   in Loop: Header=BB0_24 Depth=1
+	cvt.u32.u64 	%r30, %rd10;
+	div.u32 	%r31, %r30, %r24;
+	cvt.u64.u32 	%rd274, %r31;
+	bra.uni 	$L__BB0_27;
+$L__BB0_26:                             //   in Loop: Header=BB0_24 Depth=1
+	div.u64 	%rd274, %rd10, %rd4;
+$L__BB0_27:                             // %bb24.i.split
+                                        //   in Loop: Header=BB0_24 Depth=1
+	mul.lo.s64 	%rd74, %rd274, %rd4;
+	sub.s64 	%rd75, %rd10, %rd74;
+	mad.lo.s64 	%rd11, %rd75, %rd5, %rd274;
+	setp.lt.u64 	%p17, %rd11, %rd57;
+	@%p17 bra 	$L__BB0_29;
 	bra.uni 	$L__BB0_28;
-$L__BB0_35:                             // %bb9.i.i328
+$L__BB0_28:                             // %bb9.i.i496
 	trap; exit;
-$L__BB0_36:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCNvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320INtB4_2FnTjEE4callBR_.exit333
-	add.s64 	%rd13, %rd3, 390;
-	and.b64 	%rd76, %rd13, -4294967296;
-	setp.ne.b64 	%p22, %rd76, 0;
-	@%p22 bra 	$L__BB0_38;
-	bra.uni 	$L__BB0_37;
+$L__BB0_29:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCNvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320INtB4_2FnTjEE4callBR_.exit501
+                                        //   in Loop: Header=BB0_24 Depth=1
+	add.s64 	%rd273, %rd273, 32;
+	shl.b64 	%rd76, %rd11, 2;
+	add.s64 	%rd77, %rd1, %rd76;
+	ld.global.nc.b32 	%r32, [%rd77];
+	add.rn.f32 	%r309, %r309, %r32;
+	setp.eq.b64 	%p18, %rd273, 386;
+	@%p18 bra 	$L__BB0_19;
+	bra.uni 	$L__BB0_24;
+$L__BB0_30:                             // %bb9.i.i519
+	trap; exit;
+$L__BB0_31:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCNvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320INtB4_2FnTjEE4callBR_.exit524
+	add.s64 	%rd12, %rd3, 390;
+	and.b64 	%rd81, %rd12, -4294967296;
+	setp.ne.b64 	%p23, %rd81, 0;
+	@%p23 bra 	$L__BB0_33;
+	bra.uni 	$L__BB0_32;
+$L__BB0_32:
+	cvt.u32.u64 	%r47, %rd12;
+	div.u32 	%r48, %r47, %r24;
+	cvt.u64.u32 	%rd275, %r48;
+	bra.uni 	$L__BB0_34;
+$L__BB0_33:
+	div.u64 	%rd275, %rd12, %rd4;
+$L__BB0_34:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCNvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320INtB4_2FnTjEE4callBR_.exit524.split
+	mul.lo.s64 	%rd82, %rd275, %rd4;
+	sub.s64 	%rd83, %rd12, %rd82;
+	mad.lo.s64 	%rd13, %rd83, %rd5, %rd275;
+	setp.ge.u64 	%p24, %rd13, %rd57;
+	@%p24 bra 	$L__BB0_30;
+	bra.uni 	$L__BB0_35;
+$L__BB0_35:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCNvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320INtB4_2FnTjEE4callBR_.exit524.1
+	add.s64 	%rd14, %rd3, 394;
+	and.b64 	%rd84, %rd14, -4294967296;
+	setp.ne.b64 	%p25, %rd84, 0;
+	@%p25 bra 	$L__BB0_37;
+	bra.uni 	$L__BB0_36;
+$L__BB0_36:
+	cvt.u32.u64 	%r49, %rd14;
+	div.u32 	%r50, %r49, %r24;
+	cvt.u64.u32 	%rd276, %r50;
+	bra.uni 	$L__BB0_38;
 $L__BB0_37:
-	cvt.u32.u64 	%r46, %rd13;
-	div.u32 	%r47, %r46, %r238;
-	cvt.u64.u32 	%rd211, %r47;
+	div.u64 	%rd276, %rd14, %rd4;
+$L__BB0_38:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCNvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320INtB4_2FnTjEE4callBR_.exit524.1.split
+	mul.lo.s64 	%rd85, %rd276, %rd4;
+	sub.s64 	%rd86, %rd14, %rd85;
+	mad.lo.s64 	%rd15, %rd86, %rd5, %rd276;
+	setp.ge.u64 	%p26, %rd15, %rd57;
+	@%p26 bra 	$L__BB0_30;
 	bra.uni 	$L__BB0_39;
-$L__BB0_38:
-	div.u64 	%rd211, %rd13, %rd4;
-$L__BB0_39:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCNvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320INtB4_2FnTjEE4callBR_.exit333.split
-	mul.lo.s64 	%rd77, %rd211, %rd4;
-	sub.s64 	%rd78, %rd13, %rd77;
-	mad.lo.s64 	%rd14, %rd78, %rd5, %rd211;
-	setp.ge.u64 	%p23, %rd14, %rd52;
-	@%p23 bra 	$L__BB0_35;
-	bra.uni 	$L__BB0_40;
-$L__BB0_40:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCNvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320INtB4_2FnTjEE4callBR_.exit333.1
-	add.s64 	%rd15, %rd3, 394;
-	and.b64 	%rd79, %rd15, -4294967296;
-	setp.ne.b64 	%p24, %rd79, 0;
-	@%p24 bra 	$L__BB0_42;
-	bra.uni 	$L__BB0_41;
-$L__BB0_41:
-	cvt.u32.u64 	%r48, %rd15;
-	div.u32 	%r49, %r48, %r238;
-	cvt.u64.u32 	%rd212, %r49;
-	bra.uni 	$L__BB0_43;
-$L__BB0_42:
-	div.u64 	%rd212, %rd15, %rd4;
-$L__BB0_43:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCNvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320INtB4_2FnTjEE4callBR_.exit333.1.split
-	mul.lo.s64 	%rd80, %rd212, %rd4;
-	sub.s64 	%rd81, %rd15, %rd80;
-	mad.lo.s64 	%rd16, %rd81, %rd5, %rd212;
-	setp.ge.u64 	%p25, %rd16, %rd52;
-	@%p25 bra 	$L__BB0_35;
-	bra.uni 	$L__BB0_44;
-$L__BB0_44:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCNvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320INtB4_2FnTjEE4callBR_.exit333.2
-	shl.b64 	%rd82, %rd10, 2;
-	add.s64 	%rd83, %rd1, %rd82;
-	ld.global.nc.b32 	%r50, [%rd83];
-	add.rn.f32 	%r51, %r240, %r50;
-	shl.b64 	%rd84, %rd14, 2;
-	add.s64 	%rd85, %rd1, %rd84;
-	ld.global.nc.b32 	%r52, [%rd85];
-	add.rn.f32 	%r53, %r51, %r52;
-	shl.b64 	%rd86, %rd16, 2;
-	add.s64 	%rd87, %rd1, %rd86;
-	ld.global.nc.b32 	%r54, [%rd87];
-	add.rn.f32 	%r240, %r53, %r54;
-$L__BB0_45:                             // %_RINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs10legacy_sumRNCNvB2_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320EB4_.exit
-	shfl.sync.down.b32 	%r55, %r240, 2, 31, -1;
-	add.rn.f32 	%r56, %r240, %r55;
-	shfl.sync.down.b32 	%r57, %r56, 1, 31, -1;
-	div.u32 	%r58, 398, %r238;
-	cvt.u64.u32 	%rd88, %r58;
-	mul.lo.s64 	%rd89, %rd88, %rd4;
-	sub.s64 	%rd90, 398, %rd89;
-	mad.lo.s64 	%rd17, %rd90, %rd5, %rd88;
-	setp.lt.u64 	%p26, %rd17, %rd52;
-	@%p26 bra 	$L__BB0_47;
-	bra.uni 	$L__BB0_46;
-$L__BB0_46:                             // %bb9.i.i350
-	trap; exit;
-$L__BB0_47:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCNvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320INtB4_2FnTjEE4callBR_.exit355
-	shl.b64 	%rd91, %rd17, 2;
+$L__BB0_39:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCNvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320INtB4_2FnTjEE4callBR_.exit524.2
+	shl.b64 	%rd87, %rd9, 2;
+	add.s64 	%rd88, %rd1, %rd87;
+	ld.global.nc.b32 	%r51, [%rd88];
+	add.rn.f32 	%r52, %r310, %r51;
+	shl.b64 	%rd89, %rd13, 2;
+	add.s64 	%rd90, %rd1, %rd89;
+	ld.global.nc.b32 	%r53, [%rd90];
+	add.rn.f32 	%r54, %r52, %r53;
+	shl.b64 	%rd91, %rd15, 2;
 	add.s64 	%rd92, %rd1, %rd91;
-	ld.global.nc.b32 	%r2, [%rd92];
-	div.u32 	%r59, 399, %r238;
+	ld.global.nc.b32 	%r55, [%rd92];
+	add.rn.f32 	%r310, %r54, %r55;
+$L__BB0_40:                             // %_RINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs10legacy_sumRNCNvB2_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320EB4_.exit
+	shfl.sync.down.b32 	%r56, %r310, 2, 31, -1;
+	add.rn.f32 	%r57, %r310, %r56;
+	shfl.sync.down.b32 	%r58, %r57, 1, 31, -1;
+	div.u32 	%r59, 398, %r24;
 	cvt.u64.u32 	%rd93, %r59;
 	mul.lo.s64 	%rd94, %rd93, %rd4;
-	sub.s64 	%rd95, 399, %rd94;
-	mad.lo.s64 	%rd18, %rd95, %rd5, %rd93;
-	setp.lt.u64 	%p27, %rd18, %rd52;
-	@%p27 bra 	$L__BB0_49;
-	bra.uni 	$L__BB0_48;
-$L__BB0_48:                             // %bb9.i.i372
+	sub.s64 	%rd95, 398, %rd94;
+	mad.lo.s64 	%rd16, %rd95, %rd5, %rd93;
+	setp.lt.u64 	%p27, %rd16, %rd57;
+	@%p27 bra 	$L__BB0_42;
+	bra.uni 	$L__BB0_41;
+$L__BB0_41:                             // %bb9.i.i541
 	trap; exit;
-$L__BB0_49:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCNvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320INtB4_2FnTjEE4callBR_.exit377
-	add.rn.f32 	%r1, %r56, %r57;
-	add.rn.f32 	%r60, %r1, %r2;
-	shl.b64 	%rd96, %rd18, 2;
+$L__BB0_42:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCNvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320INtB4_2FnTjEE4callBR_.exit546
+	shl.b64 	%rd96, %rd16, 2;
 	add.s64 	%rd97, %rd1, %rd96;
 	ld.global.nc.b32 	%r3, [%rd97];
-	add.rn.f32 	%r61, %r60, %r3;
-	shfl.sync.idx.b32 	%r4, %r61, 0, 31, -1;
-	setp.lt.s32 	%p28, %r4, 0;
-	and.b32 	%r62, %r4, 2147483647;
-	add.s32 	%r63, %r62, -8388608;
-	setp.lt.u32 	%p29, %r63, 2130706432;
-	and.pred 	%p30, %p29, %p28;
-	add.s32 	%r64, %r62, -1;
-	setp.lt.u32 	%p31, %r64, 8388607;
-	and.pred 	%p32, %p31, %p28;
-	setp.eq.b32 	%p33, %r62, 0;
-	or.pred 	%p34, %p33, %p32;
-	setp.eq.b32 	%p35, %r62, 2139095040;
-	or.pred 	%p36, %p34, %p35;
-	setp.gt.s32 	%p37, %r62, 2139095040;
-	or.pred 	%p38, %p36, %p37;
-	or.pred 	%p39, %p38, %p30;
-	mov.b32 	%r247, 2;
-                                        // implicit-def: %rd243
-                                        // implicit-def: %rd244
-                                        // implicit-def: %rd245
-	@%p39 bra 	$L__BB0_169;
-	bra.uni 	$L__BB0_50;
-$L__BB0_50:                             // %bb5.i
-	mov.b32 	%r241, 0f80000000;
-	@%p18 bra 	$L__BB0_52;
-	bra.uni 	$L__BB0_51;
-$L__BB0_51:                             // %bb24.i61.preheader
-	mov.b64 	%rd214, 2;
-	bra.uni 	$L__BB0_60;
-$L__BB0_52:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es_0INtB4_2FnTjEE4callBS_.exit
-	ld.global.nc.b32 	%r65, [%rd1];
-	setp.eq.b32 	%p40, %r19, 1;
-	selp.b64 	%rd19, 1, %rd5, %p40;
-	setp.lt.u64 	%p41, %rd19, %rd52;
-	@%p41 bra 	$L__BB0_54;
-	bra.uni 	$L__BB0_53;
-$L__BB0_53:                             // %bb9.i.i.i400
+	div.u32 	%r60, 399, %r24;
+	cvt.u64.u32 	%rd98, %r60;
+	mul.lo.s64 	%rd99, %rd98, %rd4;
+	sub.s64 	%rd100, 399, %rd99;
+	mad.lo.s64 	%rd17, %rd100, %rd5, %rd98;
+	setp.lt.u64 	%p28, %rd17, %rd57;
+	@%p28 bra 	$L__BB0_44;
+	bra.uni 	$L__BB0_43;
+$L__BB0_43:                             // %bb9.i.i563
 	trap; exit;
-$L__BB0_54:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es_0INtB4_2FnTjEE4callBS_.exit408
-	div.rn.f32 	%r5, %r65, %r4;
-	shl.b64 	%rd98, %rd19, 2;
-	add.s64 	%rd99, %rd1, %rd98;
-	ld.global.nc.b32 	%r66, [%rd99];
-	div.rn.f32 	%r67, %r66, %r4;
-	add.rn.f32 	%r241, %r5, %r67;
-	bra.uni 	$L__BB0_51;
-$L__BB0_55:                             // %bb9.i69
-	shfl.sync.down.b32 	%r72, %r241, 8, 31, -1;
-	add.rn.f32 	%r73, %r241, %r72;
-	shfl.sync.down.b32 	%r74, %r241, 16, 31, -1;
-	add.rn.f32 	%r75, %r73, %r74;
-	shfl.sync.down.b32 	%r76, %r241, 24, 31, -1;
-	add.rn.f32 	%r77, %r75, %r76;
-	shfl.sync.down.b32 	%r78, %r77, 4, 31, -1;
-	add.rn.f32 	%r79, %r77, %r78;
-	shfl.sync.down.b32 	%r80, %r79, 2, 31, -1;
-	add.rn.f32 	%r81, %r79, %r80;
-	shfl.sync.down.b32 	%r82, %r81, 1, 31, -1;
-	add.rn.f32 	%r83, %r81, %r82;
-	selp.f32 	%r242, %r83, 0f80000000, %p18;
-	@%p19 bra 	$L__BB0_76;
-	bra.uni 	$L__BB0_56;
-$L__BB0_56:                             // %bb35.i94.preheader
-	add.s64 	%rd20, %rd3, 386;
-	and.b64 	%rd105, %rd20, -4294967296;
-	setp.ne.b64 	%p45, %rd105, 0;
-	@%p45 bra 	$L__BB0_58;
-	bra.uni 	$L__BB0_57;
-$L__BB0_57:
-	cvt.u32.u64 	%r84, %rd20;
-	div.u32 	%r85, %r84, %r238;
-	cvt.u64.u32 	%rd213, %r85;
-	bra.uni 	$L__BB0_59;
-$L__BB0_58:
-	div.u64 	%rd213, %rd20, %rd4;
-$L__BB0_59:                             // %bb35.i94.preheader.split
-	mul.lo.s64 	%rd106, %rd213, %rd4;
-	sub.s64 	%rd107, %rd20, %rd106;
-	mad.lo.s64 	%rd21, %rd107, %rd5, %rd213;
-	setp.lt.u64 	%p46, %rd21, %rd52;
-	@%p46 bra 	$L__BB0_67;
-	bra.uni 	$L__BB0_66;
-$L__BB0_60:                             // %bb24.i61
-                                        // =>This Inner Loop Header: Depth=1
-	add.s64 	%rd22, %rd3, %rd214;
-	and.b64 	%rd100, %rd22, -4294967296;
-	setp.ne.b64 	%p42, %rd100, 0;
-	@%p42 bra 	$L__BB0_62;
-	bra.uni 	$L__BB0_61;
-$L__BB0_61:                             //   in Loop: Header=BB0_60 Depth=1
-	cvt.u32.u64 	%r68, %rd22;
-	div.u32 	%r69, %r68, %r238;
-	cvt.u64.u32 	%rd215, %r69;
-	bra.uni 	$L__BB0_63;
-$L__BB0_62:                             //   in Loop: Header=BB0_60 Depth=1
-	div.u64 	%rd215, %rd22, %rd4;
-$L__BB0_63:                             // %bb24.i61.split
-                                        //   in Loop: Header=BB0_60 Depth=1
-	mul.lo.s64 	%rd101, %rd215, %rd4;
-	sub.s64 	%rd102, %rd22, %rd101;
-	mad.lo.s64 	%rd23, %rd102, %rd5, %rd215;
-	setp.lt.u64 	%p43, %rd23, %rd52;
-	@%p43 bra 	$L__BB0_65;
-	bra.uni 	$L__BB0_64;
-$L__BB0_64:                             // %bb9.i.i.i429
+$L__BB0_44:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCNvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320INtB4_2FnTjEE4callBR_.exit568
+	add.rn.f32 	%r2, %r57, %r58;
+	add.rn.f32 	%r61, %r2, %r3;
+	shl.b64 	%rd101, %rd17, 2;
+	add.s64 	%rd102, %rd1, %rd101;
+	ld.global.nc.b32 	%r4, [%rd102];
+	add.rn.f32 	%r62, %r61, %r4;
+	shfl.sync.idx.b32 	%r5, %r62, 0, 31, -1;
+	setp.lt.s32 	%p29, %r5, 0;
+	and.b32 	%r63, %r5, 2147483647;
+	add.s32 	%r64, %r63, -8388608;
+	setp.lt.u32 	%p30, %r64, 2130706432;
+	and.pred 	%p31, %p30, %p29;
+	add.s32 	%r65, %r63, -1;
+	setp.lt.u32 	%p32, %r65, 8388607;
+	and.pred 	%p33, %p32, %p29;
+	setp.eq.b32 	%p34, %r63, 0;
+	or.pred 	%p35, %p34, %p33;
+	setp.eq.b32 	%p36, %r63, 2139095040;
+	or.pred 	%p37, %p35, %p36;
+	setp.gt.s32 	%p38, %r63, 2139095040;
+	or.pred 	%p39, %p37, %p38;
+	or.pred 	%p40, %p39, %p31;
+	mov.b32 	%r322, 2;
+                                        // implicit-def: %rd318
+                                        // implicit-def: %rd319
+                                        // implicit-def: %rd320
+	@%p40 bra 	$L__BB0_184;
+	bra.uni 	$L__BB0_45;
+$L__BB0_45:                             // %bb5.i
+	mov.b32 	%r311, 0f80000000;
+	@%p19 bra 	$L__BB0_47;
+	bra.uni 	$L__BB0_46;
+$L__BB0_46:                             // %bb24.i60.preheader
+	mov.b64 	%rd278, 2;
+	bra.uni 	$L__BB0_55;
+$L__BB0_47:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es_0INtB4_2FnTjEE4callBS_.exit
+	ld.global.nc.b32 	%r66, [%rd1];
+	setp.eq.b32 	%p41, %r20, 1;
+	selp.b64 	%rd18, 1, %rd5, %p41;
+	setp.lt.u64 	%p42, %rd18, %rd57;
+	@%p42 bra 	$L__BB0_49;
+	bra.uni 	$L__BB0_48;
+$L__BB0_48:                             // %bb9.i.i.i591
 	trap; exit;
-$L__BB0_65:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es_0INtB4_2FnTjEE4callBS_.exit438
-                                        //   in Loop: Header=BB0_60 Depth=1
-	add.s64 	%rd214, %rd214, 32;
-	shl.b64 	%rd103, %rd23, 2;
+$L__BB0_49:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es_0INtB4_2FnTjEE4callBS_.exit599
+	div.rn.f32 	%r6, %r66, %r5;
+	shl.b64 	%rd103, %rd18, 2;
 	add.s64 	%rd104, %rd1, %rd103;
-	ld.global.nc.b32 	%r70, [%rd104];
-	div.rn.f32 	%r71, %r70, %r4;
-	add.rn.f32 	%r241, %r241, %r71;
-	setp.eq.b64 	%p44, %rd214, 386;
-	@%p44 bra 	$L__BB0_55;
-	bra.uni 	$L__BB0_60;
-$L__BB0_66:                             // %bb9.i.i.i457
+	ld.global.nc.b32 	%r67, [%rd104];
+	div.rn.f32 	%r68, %r67, %r5;
+	add.rn.f32 	%r311, %r6, %r68;
+	bra.uni 	$L__BB0_46;
+$L__BB0_50:                             // %bb9.i68
+	shfl.sync.down.b32 	%r73, %r311, 8, 31, -1;
+	add.rn.f32 	%r74, %r311, %r73;
+	shfl.sync.down.b32 	%r75, %r311, 16, 31, -1;
+	add.rn.f32 	%r76, %r74, %r75;
+	shfl.sync.down.b32 	%r77, %r311, 24, 31, -1;
+	add.rn.f32 	%r78, %r76, %r77;
+	shfl.sync.down.b32 	%r79, %r78, 4, 31, -1;
+	add.rn.f32 	%r80, %r78, %r79;
+	shfl.sync.down.b32 	%r81, %r80, 2, 31, -1;
+	add.rn.f32 	%r82, %r80, %r81;
+	shfl.sync.down.b32 	%r83, %r82, 1, 31, -1;
+	add.rn.f32 	%r84, %r82, %r83;
+	selp.f32 	%r312, %r84, 0f80000000, %p19;
+	@%p20 bra 	$L__BB0_71;
+	bra.uni 	$L__BB0_51;
+$L__BB0_51:                             // %bb35.i93.preheader
+	add.s64 	%rd19, %rd3, 386;
+	and.b64 	%rd110, %rd19, -4294967296;
+	setp.ne.b64 	%p46, %rd110, 0;
+	@%p46 bra 	$L__BB0_53;
+	bra.uni 	$L__BB0_52;
+$L__BB0_52:
+	cvt.u32.u64 	%r85, %rd19;
+	div.u32 	%r86, %r85, %r24;
+	cvt.u64.u32 	%rd277, %r86;
+	bra.uni 	$L__BB0_54;
+$L__BB0_53:
+	div.u64 	%rd277, %rd19, %rd4;
+$L__BB0_54:                             // %bb35.i93.preheader.split
+	mul.lo.s64 	%rd111, %rd277, %rd4;
+	sub.s64 	%rd112, %rd19, %rd111;
+	mad.lo.s64 	%rd20, %rd112, %rd5, %rd277;
+	setp.lt.u64 	%p47, %rd20, %rd57;
+	@%p47 bra 	$L__BB0_62;
+	bra.uni 	$L__BB0_61;
+$L__BB0_55:                             // %bb24.i60
+                                        // =>This Inner Loop Header: Depth=1
+	add.s64 	%rd21, %rd3, %rd278;
+	and.b64 	%rd105, %rd21, -4294967296;
+	setp.ne.b64 	%p43, %rd105, 0;
+	@%p43 bra 	$L__BB0_57;
+	bra.uni 	$L__BB0_56;
+$L__BB0_56:                             //   in Loop: Header=BB0_55 Depth=1
+	cvt.u32.u64 	%r69, %rd21;
+	div.u32 	%r70, %r69, %r24;
+	cvt.u64.u32 	%rd279, %r70;
+	bra.uni 	$L__BB0_58;
+$L__BB0_57:                             //   in Loop: Header=BB0_55 Depth=1
+	div.u64 	%rd279, %rd21, %rd4;
+$L__BB0_58:                             // %bb24.i60.split
+                                        //   in Loop: Header=BB0_55 Depth=1
+	mul.lo.s64 	%rd106, %rd279, %rd4;
+	sub.s64 	%rd107, %rd21, %rd106;
+	mad.lo.s64 	%rd22, %rd107, %rd5, %rd279;
+	setp.lt.u64 	%p44, %rd22, %rd57;
+	@%p44 bra 	$L__BB0_60;
+	bra.uni 	$L__BB0_59;
+$L__BB0_59:                             // %bb9.i.i.i620
 	trap; exit;
-$L__BB0_67:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es_0INtB4_2FnTjEE4callBS_.exit466
-	shl.b64 	%rd108, %rd21, 2;
+$L__BB0_60:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es_0INtB4_2FnTjEE4callBS_.exit629
+                                        //   in Loop: Header=BB0_55 Depth=1
+	add.s64 	%rd278, %rd278, 32;
+	shl.b64 	%rd108, %rd22, 2;
 	add.s64 	%rd109, %rd1, %rd108;
-	ld.global.nc.b32 	%r86, [%rd109];
-	add.s64 	%rd24, %rd3, 390;
-	and.b64 	%rd110, %rd24, -4294967296;
-	setp.ne.b64 	%p47, %rd110, 0;
-	@%p47 bra 	$L__BB0_69;
-	bra.uni 	$L__BB0_68;
-$L__BB0_68:
-	cvt.u32.u64 	%r87, %rd24;
-	div.u32 	%r88, %r87, %r238;
-	cvt.u64.u32 	%rd216, %r88;
-	bra.uni 	$L__BB0_70;
-$L__BB0_69:
-	div.u64 	%rd216, %rd24, %rd4;
-$L__BB0_70:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es_0INtB4_2FnTjEE4callBS_.exit466.split
-	mul.lo.s64 	%rd111, %rd216, %rd4;
-	sub.s64 	%rd112, %rd24, %rd111;
-	mad.lo.s64 	%rd25, %rd112, %rd5, %rd216;
-	setp.ge.u64 	%p48, %rd25, %rd52;
-	@%p48 bra 	$L__BB0_66;
-	bra.uni 	$L__BB0_71;
-$L__BB0_71:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es_0INtB4_2FnTjEE4callBS_.exit466.1
-	shl.b64 	%rd113, %rd25, 2;
+	ld.global.nc.b32 	%r71, [%rd109];
+	div.rn.f32 	%r72, %r71, %r5;
+	add.rn.f32 	%r311, %r311, %r72;
+	setp.eq.b64 	%p45, %rd278, 386;
+	@%p45 bra 	$L__BB0_50;
+	bra.uni 	$L__BB0_55;
+$L__BB0_61:                             // %bb9.i.i.i648
+	trap; exit;
+$L__BB0_62:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es_0INtB4_2FnTjEE4callBS_.exit657
+	shl.b64 	%rd113, %rd20, 2;
 	add.s64 	%rd114, %rd1, %rd113;
-	ld.global.nc.b32 	%r89, [%rd114];
-	add.s64 	%rd26, %rd3, 394;
-	and.b64 	%rd115, %rd26, -4294967296;
-	setp.ne.b64 	%p49, %rd115, 0;
-	@%p49 bra 	$L__BB0_73;
-	bra.uni 	$L__BB0_72;
-$L__BB0_72:
-	cvt.u32.u64 	%r90, %rd26;
-	div.u32 	%r91, %r90, %r238;
-	cvt.u64.u32 	%rd217, %r91;
-	bra.uni 	$L__BB0_74;
-$L__BB0_73:
-	div.u64 	%rd217, %rd26, %rd4;
-$L__BB0_74:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es_0INtB4_2FnTjEE4callBS_.exit466.1.split
-	mul.lo.s64 	%rd116, %rd217, %rd4;
-	sub.s64 	%rd117, %rd26, %rd116;
-	mad.lo.s64 	%rd27, %rd117, %rd5, %rd217;
-	setp.ge.u64 	%p50, %rd27, %rd52;
-	@%p50 bra 	$L__BB0_66;
-	bra.uni 	$L__BB0_75;
-$L__BB0_75:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es_0INtB4_2FnTjEE4callBS_.exit466.2
-	div.rn.f32 	%r6, %r86, %r4;
-	div.rn.f32 	%r7, %r89, %r4;
-	add.rn.f32 	%r92, %r242, %r6;
-	add.rn.f32 	%r93, %r92, %r7;
-	shl.b64 	%rd118, %rd27, 2;
+	ld.global.nc.b32 	%r87, [%rd114];
+	add.s64 	%rd23, %rd3, 390;
+	and.b64 	%rd115, %rd23, -4294967296;
+	setp.ne.b64 	%p48, %rd115, 0;
+	@%p48 bra 	$L__BB0_64;
+	bra.uni 	$L__BB0_63;
+$L__BB0_63:
+	cvt.u32.u64 	%r88, %rd23;
+	div.u32 	%r89, %r88, %r24;
+	cvt.u64.u32 	%rd280, %r89;
+	bra.uni 	$L__BB0_65;
+$L__BB0_64:
+	div.u64 	%rd280, %rd23, %rd4;
+$L__BB0_65:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es_0INtB4_2FnTjEE4callBS_.exit657.split
+	mul.lo.s64 	%rd116, %rd280, %rd4;
+	sub.s64 	%rd117, %rd23, %rd116;
+	mad.lo.s64 	%rd24, %rd117, %rd5, %rd280;
+	setp.ge.u64 	%p49, %rd24, %rd57;
+	@%p49 bra 	$L__BB0_61;
+	bra.uni 	$L__BB0_66;
+$L__BB0_66:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es_0INtB4_2FnTjEE4callBS_.exit657.1
+	shl.b64 	%rd118, %rd24, 2;
 	add.s64 	%rd119, %rd1, %rd118;
-	ld.global.nc.b32 	%r94, [%rd119];
-	div.rn.f32 	%r95, %r94, %r4;
-	add.rn.f32 	%r242, %r93, %r95;
-$L__BB0_76:                             // %_RINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs10legacy_sumRNCINvB2_17legacy_statisticsNCNvB2_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es_0EB4_.exit
-	shfl.sync.down.b32 	%r96, %r242, 2, 31, -1;
-	add.rn.f32 	%r97, %r242, %r96;
-	shfl.sync.down.b32 	%r98, %r97, 1, 31, -1;
-	add.rn.f32 	%r99, %r97, %r98;
-	div.rn.f32 	%r100, %r2, %r4;
-	add.rn.f32 	%r101, %r99, %r100;
-	div.rn.f32 	%r102, %r3, %r4;
-	add.rn.f32 	%r103, %r101, %r102;
-	shfl.sync.idx.b32 	%r104, %r103, 0, 31, -1;
-	mov.b32 	%r105, 0f43C80000;
-	div.rn.f32 	%r8, %r104, %r105;
-	mov.b32 	%r243, 0f80000000;
-	@%p18 bra 	$L__BB0_78;
-	bra.uni 	$L__BB0_77;
-$L__BB0_77:                             // %bb24.i129.preheader
-	mov.b64 	%rd219, 2;
-	bra.uni 	$L__BB0_86;
-$L__BB0_78:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es0_0INtB4_2FnTjEE4callBS_.exit
-	ld.global.nc.b32 	%r106, [%rd1];
-	setp.eq.b32 	%p51, %r19, 1;
-	selp.b64 	%rd28, 1, %rd5, %p51;
-	setp.lt.u64 	%p52, %rd28, %rd52;
-	@%p52 bra 	$L__BB0_80;
-	bra.uni 	$L__BB0_79;
-$L__BB0_79:                             // %bb9.i.i.i564
+	ld.global.nc.b32 	%r90, [%rd119];
+	add.s64 	%rd25, %rd3, 394;
+	and.b64 	%rd120, %rd25, -4294967296;
+	setp.ne.b64 	%p50, %rd120, 0;
+	@%p50 bra 	$L__BB0_68;
+	bra.uni 	$L__BB0_67;
+$L__BB0_67:
+	cvt.u32.u64 	%r91, %rd25;
+	div.u32 	%r92, %r91, %r24;
+	cvt.u64.u32 	%rd281, %r92;
+	bra.uni 	$L__BB0_69;
+$L__BB0_68:
+	div.u64 	%rd281, %rd25, %rd4;
+$L__BB0_69:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es_0INtB4_2FnTjEE4callBS_.exit657.1.split
+	mul.lo.s64 	%rd121, %rd281, %rd4;
+	sub.s64 	%rd122, %rd25, %rd121;
+	mad.lo.s64 	%rd26, %rd122, %rd5, %rd281;
+	setp.ge.u64 	%p51, %rd26, %rd57;
+	@%p51 bra 	$L__BB0_61;
+	bra.uni 	$L__BB0_70;
+$L__BB0_70:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es_0INtB4_2FnTjEE4callBS_.exit657.2
+	div.rn.f32 	%r7, %r87, %r5;
+	div.rn.f32 	%r8, %r90, %r5;
+	add.rn.f32 	%r93, %r312, %r7;
+	add.rn.f32 	%r94, %r93, %r8;
+	shl.b64 	%rd123, %rd26, 2;
+	add.s64 	%rd124, %rd1, %rd123;
+	ld.global.nc.b32 	%r95, [%rd124];
+	div.rn.f32 	%r96, %r95, %r5;
+	add.rn.f32 	%r312, %r94, %r96;
+$L__BB0_71:                             // %_RINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs10legacy_sumRNCINvB2_17legacy_statisticsNCNvB2_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es_0EB4_.exit
+	shfl.sync.down.b32 	%r97, %r312, 2, 31, -1;
+	add.rn.f32 	%r98, %r312, %r97;
+	shfl.sync.down.b32 	%r99, %r98, 1, 31, -1;
+	add.rn.f32 	%r100, %r98, %r99;
+	div.rn.f32 	%r101, %r3, %r5;
+	add.rn.f32 	%r102, %r100, %r101;
+	div.rn.f32 	%r103, %r4, %r5;
+	add.rn.f32 	%r104, %r102, %r103;
+	shfl.sync.idx.b32 	%r105, %r104, 0, 31, -1;
+	mov.b32 	%r106, 0f43C80000;
+	div.rn.f32 	%r9, %r105, %r106;
+	mov.b32 	%r313, 0f80000000;
+	@%p19 bra 	$L__BB0_73;
+	bra.uni 	$L__BB0_72;
+$L__BB0_72:                             // %bb24.i128.preheader
+	mov.b64 	%rd283, 2;
+	bra.uni 	$L__BB0_81;
+$L__BB0_73:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es0_0INtB4_2FnTjEE4callBS_.exit
+	ld.global.nc.b32 	%r107, [%rd1];
+	setp.eq.b32 	%p52, %r20, 1;
+	selp.b64 	%rd27, 1, %rd5, %p52;
+	setp.lt.u64 	%p53, %rd27, %rd57;
+	@%p53 bra 	$L__BB0_75;
+	bra.uni 	$L__BB0_74;
+$L__BB0_74:                             // %bb9.i.i.i755
 	trap; exit;
-$L__BB0_80:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es0_0INtB4_2FnTjEE4callBS_.exit577
-	div.rn.f32 	%r9, %r106, %r4;
-	sub.rn.f32 	%r107, %r9, %r8;
-	shl.b64 	%rd120, %rd28, 2;
-	add.s64 	%rd121, %rd1, %rd120;
-	ld.global.nc.b32 	%r108, [%rd121];
-	div.rn.f32 	%r109, %r108, %r4;
-	sub.rn.f32 	%r110, %r109, %r8;
-	add.rn.f32 	%r243, %r107, %r110;
-	bra.uni 	$L__BB0_77;
-$L__BB0_81:                             // %bb9.i137
-	shfl.sync.down.b32 	%r116, %r243, 8, 31, -1;
-	add.rn.f32 	%r117, %r243, %r116;
-	shfl.sync.down.b32 	%r118, %r243, 16, 31, -1;
-	add.rn.f32 	%r119, %r117, %r118;
-	shfl.sync.down.b32 	%r120, %r243, 24, 31, -1;
-	add.rn.f32 	%r121, %r119, %r120;
-	shfl.sync.down.b32 	%r122, %r121, 4, 31, -1;
-	add.rn.f32 	%r123, %r121, %r122;
-	shfl.sync.down.b32 	%r124, %r123, 2, 31, -1;
-	add.rn.f32 	%r125, %r123, %r124;
-	shfl.sync.down.b32 	%r126, %r125, 1, 31, -1;
-	add.rn.f32 	%r127, %r125, %r126;
-	selp.f32 	%r244, %r127, 0f80000000, %p18;
-	@%p19 bra 	$L__BB0_102;
-	bra.uni 	$L__BB0_82;
-$L__BB0_82:                             // %bb35.i162.preheader
-	add.s64 	%rd29, %rd3, 386;
-	and.b64 	%rd127, %rd29, -4294967296;
-	setp.ne.b64 	%p56, %rd127, 0;
-	@%p56 bra 	$L__BB0_84;
-	bra.uni 	$L__BB0_83;
-$L__BB0_83:
-	cvt.u32.u64 	%r128, %rd29;
-	div.u32 	%r129, %r128, %r238;
-	cvt.u64.u32 	%rd218, %r129;
-	bra.uni 	$L__BB0_85;
-$L__BB0_84:
-	div.u64 	%rd218, %rd29, %rd4;
-$L__BB0_85:                             // %bb35.i162.preheader.split
-	mul.lo.s64 	%rd128, %rd218, %rd4;
-	sub.s64 	%rd129, %rd29, %rd128;
-	mad.lo.s64 	%rd30, %rd129, %rd5, %rd218;
-	setp.lt.u64 	%p57, %rd30, %rd52;
-	@%p57 bra 	$L__BB0_93;
-	bra.uni 	$L__BB0_92;
-$L__BB0_86:                             // %bb24.i129
-                                        // =>This Inner Loop Header: Depth=1
-	add.s64 	%rd31, %rd3, %rd219;
-	and.b64 	%rd122, %rd31, -4294967296;
-	setp.ne.b64 	%p53, %rd122, 0;
-	@%p53 bra 	$L__BB0_88;
-	bra.uni 	$L__BB0_87;
-$L__BB0_87:                             //   in Loop: Header=BB0_86 Depth=1
-	cvt.u32.u64 	%r111, %rd31;
-	div.u32 	%r112, %r111, %r238;
-	cvt.u64.u32 	%rd220, %r112;
-	bra.uni 	$L__BB0_89;
-$L__BB0_88:                             //   in Loop: Header=BB0_86 Depth=1
-	div.u64 	%rd220, %rd31, %rd4;
-$L__BB0_89:                             // %bb24.i129.split
-                                        //   in Loop: Header=BB0_86 Depth=1
-	mul.lo.s64 	%rd123, %rd220, %rd4;
-	sub.s64 	%rd124, %rd31, %rd123;
-	mad.lo.s64 	%rd32, %rd124, %rd5, %rd220;
-	setp.lt.u64 	%p54, %rd32, %rd52;
-	@%p54 bra 	$L__BB0_91;
-	bra.uni 	$L__BB0_90;
-$L__BB0_90:                             // %bb9.i.i.i599
-	trap; exit;
-$L__BB0_91:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es0_0INtB4_2FnTjEE4callBS_.exit612
-                                        //   in Loop: Header=BB0_86 Depth=1
-	add.s64 	%rd219, %rd219, 32;
-	shl.b64 	%rd125, %rd32, 2;
+$L__BB0_75:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es0_0INtB4_2FnTjEE4callBS_.exit768
+	div.rn.f32 	%r10, %r107, %r5;
+	sub.rn.f32 	%r108, %r10, %r9;
+	shl.b64 	%rd125, %rd27, 2;
 	add.s64 	%rd126, %rd1, %rd125;
-	ld.global.nc.b32 	%r113, [%rd126];
-	div.rn.f32 	%r114, %r113, %r4;
-	sub.rn.f32 	%r115, %r114, %r8;
-	add.rn.f32 	%r243, %r243, %r115;
-	setp.eq.b64 	%p55, %rd219, 386;
-	@%p55 bra 	$L__BB0_81;
-	bra.uni 	$L__BB0_86;
-$L__BB0_92:                             // %bb9.i.i.i632
+	ld.global.nc.b32 	%r109, [%rd126];
+	div.rn.f32 	%r110, %r109, %r5;
+	sub.rn.f32 	%r111, %r110, %r9;
+	add.rn.f32 	%r313, %r108, %r111;
+	bra.uni 	$L__BB0_72;
+$L__BB0_76:                             // %bb9.i136
+	shfl.sync.down.b32 	%r117, %r313, 8, 31, -1;
+	add.rn.f32 	%r118, %r313, %r117;
+	shfl.sync.down.b32 	%r119, %r313, 16, 31, -1;
+	add.rn.f32 	%r120, %r118, %r119;
+	shfl.sync.down.b32 	%r121, %r313, 24, 31, -1;
+	add.rn.f32 	%r122, %r120, %r121;
+	shfl.sync.down.b32 	%r123, %r122, 4, 31, -1;
+	add.rn.f32 	%r124, %r122, %r123;
+	shfl.sync.down.b32 	%r125, %r124, 2, 31, -1;
+	add.rn.f32 	%r126, %r124, %r125;
+	shfl.sync.down.b32 	%r127, %r126, 1, 31, -1;
+	add.rn.f32 	%r128, %r126, %r127;
+	selp.f32 	%r314, %r128, 0f80000000, %p19;
+	@%p20 bra 	$L__BB0_97;
+	bra.uni 	$L__BB0_77;
+$L__BB0_77:                             // %bb35.i161.preheader
+	add.s64 	%rd28, %rd3, 386;
+	and.b64 	%rd132, %rd28, -4294967296;
+	setp.ne.b64 	%p57, %rd132, 0;
+	@%p57 bra 	$L__BB0_79;
+	bra.uni 	$L__BB0_78;
+$L__BB0_78:
+	cvt.u32.u64 	%r129, %rd28;
+	div.u32 	%r130, %r129, %r24;
+	cvt.u64.u32 	%rd282, %r130;
+	bra.uni 	$L__BB0_80;
+$L__BB0_79:
+	div.u64 	%rd282, %rd28, %rd4;
+$L__BB0_80:                             // %bb35.i161.preheader.split
+	mul.lo.s64 	%rd133, %rd282, %rd4;
+	sub.s64 	%rd134, %rd28, %rd133;
+	mad.lo.s64 	%rd29, %rd134, %rd5, %rd282;
+	setp.lt.u64 	%p58, %rd29, %rd57;
+	@%p58 bra 	$L__BB0_88;
+	bra.uni 	$L__BB0_87;
+$L__BB0_81:                             // %bb24.i128
+                                        // =>This Inner Loop Header: Depth=1
+	add.s64 	%rd30, %rd3, %rd283;
+	and.b64 	%rd127, %rd30, -4294967296;
+	setp.ne.b64 	%p54, %rd127, 0;
+	@%p54 bra 	$L__BB0_83;
+	bra.uni 	$L__BB0_82;
+$L__BB0_82:                             //   in Loop: Header=BB0_81 Depth=1
+	cvt.u32.u64 	%r112, %rd30;
+	div.u32 	%r113, %r112, %r24;
+	cvt.u64.u32 	%rd284, %r113;
+	bra.uni 	$L__BB0_84;
+$L__BB0_83:                             //   in Loop: Header=BB0_81 Depth=1
+	div.u64 	%rd284, %rd30, %rd4;
+$L__BB0_84:                             // %bb24.i128.split
+                                        //   in Loop: Header=BB0_81 Depth=1
+	mul.lo.s64 	%rd128, %rd284, %rd4;
+	sub.s64 	%rd129, %rd30, %rd128;
+	mad.lo.s64 	%rd31, %rd129, %rd5, %rd284;
+	setp.lt.u64 	%p55, %rd31, %rd57;
+	@%p55 bra 	$L__BB0_86;
+	bra.uni 	$L__BB0_85;
+$L__BB0_85:                             // %bb9.i.i.i790
 	trap; exit;
-$L__BB0_93:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es0_0INtB4_2FnTjEE4callBS_.exit645
-	shl.b64 	%rd130, %rd30, 2;
+$L__BB0_86:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es0_0INtB4_2FnTjEE4callBS_.exit803
+                                        //   in Loop: Header=BB0_81 Depth=1
+	add.s64 	%rd283, %rd283, 32;
+	shl.b64 	%rd130, %rd31, 2;
 	add.s64 	%rd131, %rd1, %rd130;
-	ld.global.nc.b32 	%r130, [%rd131];
-	add.s64 	%rd33, %rd3, 390;
-	and.b64 	%rd132, %rd33, -4294967296;
-	setp.ne.b64 	%p58, %rd132, 0;
-	@%p58 bra 	$L__BB0_95;
-	bra.uni 	$L__BB0_94;
-$L__BB0_94:
-	cvt.u32.u64 	%r131, %rd33;
-	div.u32 	%r132, %r131, %r238;
-	cvt.u64.u32 	%rd221, %r132;
-	bra.uni 	$L__BB0_96;
-$L__BB0_95:
-	div.u64 	%rd221, %rd33, %rd4;
-$L__BB0_96:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es0_0INtB4_2FnTjEE4callBS_.exit645.split
-	mul.lo.s64 	%rd133, %rd221, %rd4;
-	sub.s64 	%rd134, %rd33, %rd133;
-	mad.lo.s64 	%rd34, %rd134, %rd5, %rd221;
-	setp.ge.u64 	%p59, %rd34, %rd52;
-	@%p59 bra 	$L__BB0_92;
-	bra.uni 	$L__BB0_97;
-$L__BB0_97:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es0_0INtB4_2FnTjEE4callBS_.exit645.1
-	shl.b64 	%rd135, %rd34, 2;
+	ld.global.nc.b32 	%r114, [%rd131];
+	div.rn.f32 	%r115, %r114, %r5;
+	sub.rn.f32 	%r116, %r115, %r9;
+	add.rn.f32 	%r313, %r313, %r116;
+	setp.eq.b64 	%p56, %rd283, 386;
+	@%p56 bra 	$L__BB0_76;
+	bra.uni 	$L__BB0_81;
+$L__BB0_87:                             // %bb9.i.i.i823
+	trap; exit;
+$L__BB0_88:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es0_0INtB4_2FnTjEE4callBS_.exit836
+	shl.b64 	%rd135, %rd29, 2;
 	add.s64 	%rd136, %rd1, %rd135;
-	ld.global.nc.b32 	%r133, [%rd136];
-	add.s64 	%rd35, %rd3, 394;
-	and.b64 	%rd137, %rd35, -4294967296;
-	setp.ne.b64 	%p60, %rd137, 0;
-	@%p60 bra 	$L__BB0_99;
-	bra.uni 	$L__BB0_98;
-$L__BB0_98:
-	cvt.u32.u64 	%r134, %rd35;
-	div.u32 	%r135, %r134, %r238;
-	cvt.u64.u32 	%rd222, %r135;
-	bra.uni 	$L__BB0_100;
-$L__BB0_99:
-	div.u64 	%rd222, %rd35, %rd4;
-$L__BB0_100:                            // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es0_0INtB4_2FnTjEE4callBS_.exit645.1.split
-	mul.lo.s64 	%rd138, %rd222, %rd4;
-	sub.s64 	%rd139, %rd35, %rd138;
-	mad.lo.s64 	%rd36, %rd139, %rd5, %rd222;
-	setp.ge.u64 	%p61, %rd36, %rd52;
-	@%p61 bra 	$L__BB0_92;
-	bra.uni 	$L__BB0_101;
-$L__BB0_101:                            // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es0_0INtB4_2FnTjEE4callBS_.exit645.2
-	div.rn.f32 	%r10, %r130, %r4;
-	div.rn.f32 	%r11, %r133, %r4;
-	sub.rn.f32 	%r136, %r10, %r8;
-	add.rn.f32 	%r137, %r244, %r136;
-	sub.rn.f32 	%r138, %r11, %r8;
-	add.rn.f32 	%r139, %r137, %r138;
-	shl.b64 	%rd140, %rd36, 2;
+	ld.global.nc.b32 	%r131, [%rd136];
+	add.s64 	%rd32, %rd3, 390;
+	and.b64 	%rd137, %rd32, -4294967296;
+	setp.ne.b64 	%p59, %rd137, 0;
+	@%p59 bra 	$L__BB0_90;
+	bra.uni 	$L__BB0_89;
+$L__BB0_89:
+	cvt.u32.u64 	%r132, %rd32;
+	div.u32 	%r133, %r132, %r24;
+	cvt.u64.u32 	%rd285, %r133;
+	bra.uni 	$L__BB0_91;
+$L__BB0_90:
+	div.u64 	%rd285, %rd32, %rd4;
+$L__BB0_91:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es0_0INtB4_2FnTjEE4callBS_.exit836.split
+	mul.lo.s64 	%rd138, %rd285, %rd4;
+	sub.s64 	%rd139, %rd32, %rd138;
+	mad.lo.s64 	%rd33, %rd139, %rd5, %rd285;
+	setp.ge.u64 	%p60, %rd33, %rd57;
+	@%p60 bra 	$L__BB0_87;
+	bra.uni 	$L__BB0_92;
+$L__BB0_92:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es0_0INtB4_2FnTjEE4callBS_.exit836.1
+	shl.b64 	%rd140, %rd33, 2;
 	add.s64 	%rd141, %rd1, %rd140;
-	ld.global.nc.b32 	%r140, [%rd141];
-	div.rn.f32 	%r141, %r140, %r4;
-	sub.rn.f32 	%r142, %r141, %r8;
-	add.rn.f32 	%r244, %r139, %r142;
-$L__BB0_102:                            // %_RINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs10legacy_sumRNCINvB2_17legacy_statisticsNCNvB2_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es0_0EB4_.exit
-	shfl.sync.down.b32 	%r143, %r244, 2, 31, -1;
-	add.rn.f32 	%r144, %r244, %r143;
-	shfl.sync.down.b32 	%r145, %r144, 1, 31, -1;
-	add.rn.f32 	%r146, %r144, %r145;
-	sub.rn.f32 	%r147, %r100, %r8;
-	add.rn.f32 	%r148, %r146, %r147;
-	sub.rn.f32 	%r149, %r102, %r8;
-	add.rn.f32 	%r150, %r148, %r149;
-	shfl.sync.idx.b32 	%r151, %r150, 0, 31, -1;
-	mov.b32 	%r152, 0f43C80000;
-	div.rn.f32 	%r12, %r151, %r152;
-	mov.b32 	%r245, 0f80000000;
-	@%p18 bra 	$L__BB0_104;
-	bra.uni 	$L__BB0_103;
-$L__BB0_103:                            // %bb24.i187.preheader
-	mov.b64 	%rd224, 2;
-	bra.uni 	$L__BB0_112;
-$L__BB0_104:                            // %_RNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvB4_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es1_0B6_.exit
-	ld.global.nc.b32 	%r153, [%rd1];
-	setp.eq.b32 	%p62, %r19, 1;
-	selp.b64 	%rd37, 1, %rd5, %p62;
-	setp.lt.u64 	%p63, %rd37, %rd52;
-	@%p63 bra 	$L__BB0_106;
-	bra.uni 	$L__BB0_105;
-$L__BB0_105:                            // %bb9.i.i761
+	ld.global.nc.b32 	%r134, [%rd141];
+	add.s64 	%rd34, %rd3, 394;
+	and.b64 	%rd142, %rd34, -4294967296;
+	setp.ne.b64 	%p61, %rd142, 0;
+	@%p61 bra 	$L__BB0_94;
+	bra.uni 	$L__BB0_93;
+$L__BB0_93:
+	cvt.u32.u64 	%r135, %rd34;
+	div.u32 	%r136, %r135, %r24;
+	cvt.u64.u32 	%rd286, %r136;
+	bra.uni 	$L__BB0_95;
+$L__BB0_94:
+	div.u64 	%rd286, %rd34, %rd4;
+$L__BB0_95:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es0_0INtB4_2FnTjEE4callBS_.exit836.1.split
+	mul.lo.s64 	%rd143, %rd286, %rd4;
+	sub.s64 	%rd144, %rd34, %rd143;
+	mad.lo.s64 	%rd35, %rd144, %rd5, %rd286;
+	setp.ge.u64 	%p62, %rd35, %rd57;
+	@%p62 bra 	$L__BB0_87;
+	bra.uni 	$L__BB0_96;
+$L__BB0_96:                             // %_RNvXNtNtNtCskADBYZwJmSU_4core3ops8function5implsRNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvBQ_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es0_0INtB4_2FnTjEE4callBS_.exit836.2
+	div.rn.f32 	%r11, %r131, %r5;
+	div.rn.f32 	%r12, %r134, %r5;
+	sub.rn.f32 	%r137, %r11, %r9;
+	add.rn.f32 	%r138, %r314, %r137;
+	sub.rn.f32 	%r139, %r12, %r9;
+	add.rn.f32 	%r140, %r138, %r139;
+	shl.b64 	%rd145, %rd35, 2;
+	add.s64 	%rd146, %rd1, %rd145;
+	ld.global.nc.b32 	%r141, [%rd146];
+	div.rn.f32 	%r142, %r141, %r5;
+	sub.rn.f32 	%r143, %r142, %r9;
+	add.rn.f32 	%r314, %r140, %r143;
+$L__BB0_97:                             // %_RINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs10legacy_sumRNCINvB2_17legacy_statisticsNCNvB2_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es0_0EB4_.exit
+	shfl.sync.down.b32 	%r144, %r314, 2, 31, -1;
+	add.rn.f32 	%r145, %r314, %r144;
+	shfl.sync.down.b32 	%r146, %r145, 1, 31, -1;
+	add.rn.f32 	%r147, %r145, %r146;
+	sub.rn.f32 	%r148, %r101, %r9;
+	add.rn.f32 	%r149, %r147, %r148;
+	sub.rn.f32 	%r150, %r103, %r9;
+	add.rn.f32 	%r151, %r149, %r150;
+	shfl.sync.idx.b32 	%r152, %r151, 0, 31, -1;
+	mov.b32 	%r153, 0f43C80000;
+	div.rn.f32 	%r13, %r152, %r153;
+	mov.b32 	%r315, 0f80000000;
+	@%p19 bra 	$L__BB0_99;
+	bra.uni 	$L__BB0_98;
+$L__BB0_98:                             // %bb24.i186.preheader
+	mov.b64 	%rd288, 2;
+	bra.uni 	$L__BB0_107;
+$L__BB0_99:                             // %_RNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvB4_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es1_0B6_.exit
+	ld.global.nc.b32 	%r154, [%rd1];
+	setp.eq.b32 	%p63, %r20, 1;
+	selp.b64 	%rd36, 1, %rd5, %p63;
+	setp.lt.u64 	%p64, %rd36, %rd57;
+	@%p64 bra 	$L__BB0_101;
+	bra.uni 	$L__BB0_100;
+$L__BB0_100:                            // %bb9.i.i953
 	trap; exit;
-$L__BB0_106:                            // %_RNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvB4_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es1_0B6_.exit779
-	div.rn.f32 	%r13, %r153, %r4;
-	sub.rn.f32 	%r154, %r13, %r8;
-	sub.rn.f32 	%r155, %r154, %r12;
-	mul.rn.f32 	%r156, %r155, %r155;
-	shl.b64 	%rd142, %rd37, 2;
-	add.s64 	%rd143, %rd1, %rd142;
-	ld.global.nc.b32 	%r157, [%rd143];
-	div.rn.f32 	%r158, %r157, %r4;
-	sub.rn.f32 	%r159, %r158, %r8;
-	sub.rn.f32 	%r160, %r159, %r12;
-	mul.rn.f32 	%r161, %r160, %r160;
-	add.rn.f32 	%r245, %r156, %r161;
-	bra.uni 	$L__BB0_103;
-$L__BB0_107:                            // %bb9.i192
-	shfl.sync.down.b32 	%r169, %r245, 8, 31, -1;
-	add.rn.f32 	%r170, %r245, %r169;
-	shfl.sync.down.b32 	%r171, %r245, 16, 31, -1;
-	add.rn.f32 	%r172, %r170, %r171;
-	shfl.sync.down.b32 	%r173, %r245, 24, 31, -1;
-	add.rn.f32 	%r174, %r172, %r173;
-	shfl.sync.down.b32 	%r175, %r174, 4, 31, -1;
-	add.rn.f32 	%r176, %r174, %r175;
-	shfl.sync.down.b32 	%r177, %r176, 2, 31, -1;
-	add.rn.f32 	%r178, %r176, %r177;
-	shfl.sync.down.b32 	%r179, %r178, 1, 31, -1;
-	add.rn.f32 	%r180, %r178, %r179;
-	selp.f32 	%r246, %r180, 0f80000000, %p18;
-	@%p19 bra 	$L__BB0_128;
-	bra.uni 	$L__BB0_108;
-$L__BB0_108:                            // %bb35.i208.preheader
-	add.s64 	%rd38, %rd3, 386;
-	and.b64 	%rd149, %rd38, -4294967296;
-	setp.ne.b64 	%p67, %rd149, 0;
-	@%p67 bra 	$L__BB0_110;
-	bra.uni 	$L__BB0_109;
-$L__BB0_109:
-	cvt.u32.u64 	%r181, %rd38;
-	div.u32 	%r182, %r181, %r238;
-	cvt.u64.u32 	%rd223, %r182;
-	bra.uni 	$L__BB0_111;
-$L__BB0_110:
-	div.u64 	%rd223, %rd38, %rd4;
-$L__BB0_111:                            // %bb35.i208.preheader.split
-	mul.lo.s64 	%rd150, %rd223, %rd4;
-	sub.s64 	%rd151, %rd38, %rd150;
-	mad.lo.s64 	%rd39, %rd151, %rd5, %rd223;
-	setp.lt.u64 	%p68, %rd39, %rd52;
-	@%p68 bra 	$L__BB0_119;
-	bra.uni 	$L__BB0_118;
-$L__BB0_112:                            // %bb24.i187
-                                        // =>This Inner Loop Header: Depth=1
-	add.s64 	%rd40, %rd3, %rd224;
-	and.b64 	%rd144, %rd40, -4294967296;
-	setp.ne.b64 	%p64, %rd144, 0;
-	@%p64 bra 	$L__BB0_114;
-	bra.uni 	$L__BB0_113;
-$L__BB0_113:                            //   in Loop: Header=BB0_112 Depth=1
-	cvt.u32.u64 	%r162, %rd40;
-	div.u32 	%r163, %r162, %r238;
-	cvt.u64.u32 	%rd225, %r163;
-	bra.uni 	$L__BB0_115;
-$L__BB0_114:                            //   in Loop: Header=BB0_112 Depth=1
-	div.u64 	%rd225, %rd40, %rd4;
-$L__BB0_115:                            // %bb24.i187.split
-                                        //   in Loop: Header=BB0_112 Depth=1
-	mul.lo.s64 	%rd145, %rd225, %rd4;
-	sub.s64 	%rd146, %rd40, %rd145;
-	mad.lo.s64 	%rd41, %rd146, %rd5, %rd225;
-	setp.lt.u64 	%p65, %rd41, %rd52;
-	@%p65 bra 	$L__BB0_117;
-	bra.uni 	$L__BB0_116;
-$L__BB0_116:                            // %bb9.i.i800
-	trap; exit;
-$L__BB0_117:                            // %_RNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvB4_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es1_0B6_.exit817
-                                        //   in Loop: Header=BB0_112 Depth=1
-	add.s64 	%rd224, %rd224, 32;
-	shl.b64 	%rd147, %rd41, 2;
+$L__BB0_101:                            // %_RNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvB4_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es1_0B6_.exit971
+	div.rn.f32 	%r14, %r154, %r5;
+	sub.rn.f32 	%r155, %r14, %r9;
+	sub.rn.f32 	%r156, %r155, %r13;
+	mul.rn.f32 	%r157, %r156, %r156;
+	shl.b64 	%rd147, %rd36, 2;
 	add.s64 	%rd148, %rd1, %rd147;
-	ld.global.nc.b32 	%r164, [%rd148];
-	div.rn.f32 	%r165, %r164, %r4;
-	sub.rn.f32 	%r166, %r165, %r8;
-	sub.rn.f32 	%r167, %r166, %r12;
-	mul.rn.f32 	%r168, %r167, %r167;
-	add.rn.f32 	%r245, %r245, %r168;
-	setp.eq.b64 	%p66, %rd224, 386;
-	@%p66 bra 	$L__BB0_107;
-	bra.uni 	$L__BB0_112;
-$L__BB0_118:                            // %bb9.i.i836
+	ld.global.nc.b32 	%r158, [%rd148];
+	div.rn.f32 	%r159, %r158, %r5;
+	sub.rn.f32 	%r160, %r159, %r9;
+	sub.rn.f32 	%r161, %r160, %r13;
+	mul.rn.f32 	%r162, %r161, %r161;
+	add.rn.f32 	%r315, %r157, %r162;
+	bra.uni 	$L__BB0_98;
+$L__BB0_102:                            // %bb9.i191
+	shfl.sync.down.b32 	%r170, %r315, 8, 31, -1;
+	add.rn.f32 	%r171, %r315, %r170;
+	shfl.sync.down.b32 	%r172, %r315, 16, 31, -1;
+	add.rn.f32 	%r173, %r171, %r172;
+	shfl.sync.down.b32 	%r174, %r315, 24, 31, -1;
+	add.rn.f32 	%r175, %r173, %r174;
+	shfl.sync.down.b32 	%r176, %r175, 4, 31, -1;
+	add.rn.f32 	%r177, %r175, %r176;
+	shfl.sync.down.b32 	%r178, %r177, 2, 31, -1;
+	add.rn.f32 	%r179, %r177, %r178;
+	shfl.sync.down.b32 	%r180, %r179, 1, 31, -1;
+	add.rn.f32 	%r181, %r179, %r180;
+	selp.f32 	%r316, %r181, 0f80000000, %p19;
+	@%p20 bra 	$L__BB0_123;
+	bra.uni 	$L__BB0_103;
+$L__BB0_103:                            // %bb35.i204.preheader
+	add.s64 	%rd37, %rd3, 386;
+	and.b64 	%rd154, %rd37, -4294967296;
+	setp.ne.b64 	%p68, %rd154, 0;
+	@%p68 bra 	$L__BB0_105;
+	bra.uni 	$L__BB0_104;
+$L__BB0_104:
+	cvt.u32.u64 	%r182, %rd37;
+	div.u32 	%r183, %r182, %r24;
+	cvt.u64.u32 	%rd287, %r183;
+	bra.uni 	$L__BB0_106;
+$L__BB0_105:
+	div.u64 	%rd287, %rd37, %rd4;
+$L__BB0_106:                            // %bb35.i204.preheader.split
+	mul.lo.s64 	%rd155, %rd287, %rd4;
+	sub.s64 	%rd156, %rd37, %rd155;
+	mad.lo.s64 	%rd38, %rd156, %rd5, %rd287;
+	setp.lt.u64 	%p69, %rd38, %rd57;
+	@%p69 bra 	$L__BB0_114;
+	bra.uni 	$L__BB0_113;
+$L__BB0_107:                            // %bb24.i186
+                                        // =>This Inner Loop Header: Depth=1
+	add.s64 	%rd39, %rd3, %rd288;
+	and.b64 	%rd149, %rd39, -4294967296;
+	setp.ne.b64 	%p65, %rd149, 0;
+	@%p65 bra 	$L__BB0_109;
+	bra.uni 	$L__BB0_108;
+$L__BB0_108:                            //   in Loop: Header=BB0_107 Depth=1
+	cvt.u32.u64 	%r163, %rd39;
+	div.u32 	%r164, %r163, %r24;
+	cvt.u64.u32 	%rd289, %r164;
+	bra.uni 	$L__BB0_110;
+$L__BB0_109:                            //   in Loop: Header=BB0_107 Depth=1
+	div.u64 	%rd289, %rd39, %rd4;
+$L__BB0_110:                            // %bb24.i186.split
+                                        //   in Loop: Header=BB0_107 Depth=1
+	mul.lo.s64 	%rd150, %rd289, %rd4;
+	sub.s64 	%rd151, %rd39, %rd150;
+	mad.lo.s64 	%rd40, %rd151, %rd5, %rd289;
+	setp.lt.u64 	%p66, %rd40, %rd57;
+	@%p66 bra 	$L__BB0_112;
+	bra.uni 	$L__BB0_111;
+$L__BB0_111:                            // %bb9.i.i992
 	trap; exit;
-$L__BB0_119:                            // %_RNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvB4_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es1_0B6_.exit854
-	shl.b64 	%rd152, %rd39, 2;
+$L__BB0_112:                            // %_RNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvB4_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es1_0B6_.exit1009
+                                        //   in Loop: Header=BB0_107 Depth=1
+	add.s64 	%rd288, %rd288, 32;
+	shl.b64 	%rd152, %rd40, 2;
 	add.s64 	%rd153, %rd1, %rd152;
-	ld.global.nc.b32 	%r183, [%rd153];
-	add.s64 	%rd42, %rd3, 390;
-	and.b64 	%rd154, %rd42, -4294967296;
-	setp.ne.b64 	%p69, %rd154, 0;
-	@%p69 bra 	$L__BB0_121;
-	bra.uni 	$L__BB0_120;
-$L__BB0_120:
-	cvt.u32.u64 	%r184, %rd42;
-	div.u32 	%r185, %r184, %r238;
-	cvt.u64.u32 	%rd226, %r185;
-	bra.uni 	$L__BB0_122;
-$L__BB0_121:
-	div.u64 	%rd226, %rd42, %rd4;
-$L__BB0_122:                            // %_RNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvB4_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es1_0B6_.exit854.split
-	mul.lo.s64 	%rd155, %rd226, %rd4;
-	sub.s64 	%rd156, %rd42, %rd155;
-	mad.lo.s64 	%rd43, %rd156, %rd5, %rd226;
-	setp.ge.u64 	%p70, %rd43, %rd52;
-	@%p70 bra 	$L__BB0_118;
-	bra.uni 	$L__BB0_123;
-$L__BB0_123:                            // %_RNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvB4_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es1_0B6_.exit854.1
-	shl.b64 	%rd157, %rd43, 2;
+	ld.global.nc.b32 	%r165, [%rd153];
+	div.rn.f32 	%r166, %r165, %r5;
+	sub.rn.f32 	%r167, %r166, %r9;
+	sub.rn.f32 	%r168, %r167, %r13;
+	mul.rn.f32 	%r169, %r168, %r168;
+	add.rn.f32 	%r315, %r315, %r169;
+	setp.eq.b64 	%p67, %rd288, 386;
+	@%p67 bra 	$L__BB0_102;
+	bra.uni 	$L__BB0_107;
+$L__BB0_113:                            // %bb9.i.i1028
+	trap; exit;
+$L__BB0_114:                            // %_RNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvB4_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es1_0B6_.exit1046
+	shl.b64 	%rd157, %rd38, 2;
 	add.s64 	%rd158, %rd1, %rd157;
-	ld.global.nc.b32 	%r186, [%rd158];
-	add.s64 	%rd44, %rd3, 394;
-	and.b64 	%rd159, %rd44, -4294967296;
-	setp.ne.b64 	%p71, %rd159, 0;
-	@%p71 bra 	$L__BB0_125;
-	bra.uni 	$L__BB0_124;
-$L__BB0_124:
-	cvt.u32.u64 	%r187, %rd44;
-	div.u32 	%r188, %r187, %r238;
-	cvt.u64.u32 	%rd227, %r188;
-	bra.uni 	$L__BB0_126;
-$L__BB0_125:
-	div.u64 	%rd227, %rd44, %rd4;
-$L__BB0_126:                            // %_RNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvB4_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es1_0B6_.exit854.1.split
-	mul.lo.s64 	%rd160, %rd227, %rd4;
-	sub.s64 	%rd161, %rd44, %rd160;
-	mad.lo.s64 	%rd45, %rd161, %rd5, %rd227;
-	setp.ge.u64 	%p72, %rd45, %rd52;
-	@%p72 bra 	$L__BB0_118;
-	bra.uni 	$L__BB0_127;
-$L__BB0_127:                            // %_RNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvB4_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es1_0B6_.exit854.2
-	div.rn.f32 	%r14, %r183, %r4;
-	div.rn.f32 	%r15, %r186, %r4;
-	sub.rn.f32 	%r189, %r14, %r8;
-	sub.rn.f32 	%r190, %r189, %r12;
-	mul.rn.f32 	%r191, %r190, %r190;
-	add.rn.f32 	%r192, %r246, %r191;
-	sub.rn.f32 	%r193, %r15, %r8;
-	sub.rn.f32 	%r194, %r193, %r12;
-	mul.rn.f32 	%r195, %r194, %r194;
-	add.rn.f32 	%r196, %r192, %r195;
-	shl.b64 	%rd162, %rd45, 2;
+	ld.global.nc.b32 	%r184, [%rd158];
+	add.s64 	%rd41, %rd3, 390;
+	and.b64 	%rd159, %rd41, -4294967296;
+	setp.ne.b64 	%p70, %rd159, 0;
+	@%p70 bra 	$L__BB0_116;
+	bra.uni 	$L__BB0_115;
+$L__BB0_115:
+	cvt.u32.u64 	%r185, %rd41;
+	div.u32 	%r186, %r185, %r24;
+	cvt.u64.u32 	%rd290, %r186;
+	bra.uni 	$L__BB0_117;
+$L__BB0_116:
+	div.u64 	%rd290, %rd41, %rd4;
+$L__BB0_117:                            // %_RNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvB4_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es1_0B6_.exit1046.split
+	mul.lo.s64 	%rd160, %rd290, %rd4;
+	sub.s64 	%rd161, %rd41, %rd160;
+	mad.lo.s64 	%rd42, %rd161, %rd5, %rd290;
+	setp.ge.u64 	%p71, %rd42, %rd57;
+	@%p71 bra 	$L__BB0_113;
+	bra.uni 	$L__BB0_118;
+$L__BB0_118:                            // %_RNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvB4_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es1_0B6_.exit1046.1
+	shl.b64 	%rd162, %rd42, 2;
 	add.s64 	%rd163, %rd1, %rd162;
-	ld.global.nc.b32 	%r197, [%rd163];
-	div.rn.f32 	%r198, %r197, %r4;
-	sub.rn.f32 	%r199, %r198, %r8;
-	sub.rn.f32 	%r200, %r199, %r12;
-	mul.rn.f32 	%r201, %r200, %r200;
-	add.rn.f32 	%r246, %r196, %r201;
-$L__BB0_128:                            // %_RINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs10legacy_sumNCINvB2_17legacy_statisticsNCNvB2_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es1_0EB4_.exit
-	shfl.sync.down.b32 	%r202, %r246, 2, 31, -1;
-	add.rn.f32 	%r203, %r246, %r202;
-	shfl.sync.down.b32 	%r204, %r203, 1, 31, -1;
-	add.rn.f32 	%r205, %r203, %r204;
-	sub.rn.f32 	%r206, %r147, %r12;
-	mul.rn.f32 	%r207, %r206, %r206;
-	add.rn.f32 	%r208, %r205, %r207;
-	sub.rn.f32 	%r209, %r149, %r12;
-	mul.rn.f32 	%r210, %r209, %r209;
-	add.rn.f32 	%r211, %r208, %r210;
-	shfl.sync.idx.b32 	%r212, %r211, 0, 31, -1;
-	mov.b32 	%r213, 0f43C78000;
-	div.rn.f32 	%r214, %r212, %r213;
-	sqrt.rn.f32 	%r215, %r214;
-	setp.lt.s32 	%p73, %r215, 0;
-	and.b32 	%r216, %r215, 2147483647;
-	add.s32 	%r217, %r216, -8388608;
-	setp.lt.u32 	%p74, %r217, 2130706432;
-	and.pred 	%p75, %p74, %p73;
-	add.s32 	%r218, %r216, -1;
-	setp.lt.u32 	%p76, %r218, 8388607;
-	and.pred 	%p77, %p76, %p73;
-	setp.eq.b32 	%p78, %r216, 0;
-	or.pred 	%p79, %p78, %p77;
-	setp.eq.b32 	%p80, %r216, 2139095040;
-	or.pred 	%p81, %p79, %p80;
-	setp.gt.s32 	%p82, %r216, 2139095040;
-	or.pred 	%p83, %p81, %p82;
-	or.pred 	%p84, %p83, %p75;
-	mov.b32 	%r247, 3;
-                                        // implicit-def: %rd243
-                                        // implicit-def: %rd244
-                                        // implicit-def: %rd245
-	@%p84 bra 	$L__BB0_169;
-	bra.uni 	$L__BB0_129;
-$L__BB0_129:                            // %bb23.i
-	cvt.f64.f32 	%rd245, %r215;
-	cvt.f64.f32 	%rd243, %r4;
-	cvt.f64.f32 	%rd244, %r8;
-	mov.pred 	%p3, -1;
-	bra.uni 	$L__BB0_169;
-$L__BB0_130:                            // %bb10
-	setp.eq.b64 	%p85, %rd52, 0;
-	@%p85 bra 	$L__BB0_133;
-// %bb.131:
-	shl.b64 	%rd228, %rd52, 2;
-	mov.b64 	%rd229, %rd1;
-	bra.uni 	$L__BB0_136;
-$L__BB0_132:                            // %bb1.i931
-                                        //   in Loop: Header=BB0_136 Depth=1
-	add.s64 	%rd229, %rd229, 4;
-	add.s64 	%rd228, %rd228, -4;
-	setp.ne.b64 	%p87, %rd228, 0;
-	@%p87 bra 	$L__BB0_136;
-	bra.uni 	$L__BB0_133;
-$L__BB0_133:                            // %bb1.i222.preheader
-	mov.b64 	%rd234, 0d0000000000000000;
-	@%p85 bra 	$L__BB0_145;
-	bra.uni 	$L__BB0_134;
-$L__BB0_134:                            // %bb13.i.lr.ph
-	setp.eq.b32 	%p88, %r19, 0;
-	@%p88 bra 	$L__BB0_141;
-	bra.uni 	$L__BB0_135;
-$L__BB0_135:                            // %bb13.i.preheader
-	mov.b64 	%rd232, 0d0000000000000000;
-	mov.b64 	%rd230, 0;
-	cvt.u32.u64 	%r221, %rd4;
-	mov.b64 	%rd231, %rd232;
-	bra.uni 	$L__BB0_137;
-$L__BB0_136:                            // %bb8.i
-                                        // =>This Inner Loop Header: Depth=1
-	ld.global.nc.b32 	%r219, [%rd229];
-	shl.b32 	%r220, %r219, 1;
-	setp.gt.u32 	%p86, %r220, -16777217;
-	mov.b32 	%r247, 1;
-	mov.pred 	%p3, 0;
-                                        // implicit-def: %rd243
-                                        // implicit-def: %rd244
-                                        // implicit-def: %rd245
-	@%p86 bra 	$L__BB0_169;
-	bra.uni 	$L__BB0_132;
-$L__BB0_137:                            // %bb13.i
-                                        // =>This Inner Loop Header: Depth=1
-	and.b64 	%rd164, %rd230, -4294967296;
-	setp.ne.b64 	%p89, %rd164, 0;
-	@%p89 bra 	$L__BB0_139;
-	bra.uni 	$L__BB0_138;
-$L__BB0_138:                            //   in Loop: Header=BB0_137 Depth=1
-	cvt.u32.u64 	%r222, %rd230;
-	div.u32 	%r223, %r222, %r221;
-	cvt.u64.u32 	%rd233, %r223;
-	bra.uni 	$L__BB0_140;
-$L__BB0_139:                            //   in Loop: Header=BB0_137 Depth=1
-	div.u64 	%rd233, %rd230, %rd4;
-$L__BB0_140:                            // %bb13.i.split
-                                        //   in Loop: Header=BB0_137 Depth=1
-	mul.lo.s64 	%rd165, %rd233, %rd4;
-	sub.s64 	%rd166, %rd230, %rd165;
-	mad.lo.s64 	%rd46, %rd166, %rd5, %rd233;
-	setp.lt.u64 	%p90, %rd46, %rd52;
-	@%p90 bra 	$L__BB0_143;
-	bra.uni 	$L__BB0_142;
-$L__BB0_141:                            // %bb7.i.i958
-	trap; exit;
-$L__BB0_142:                            // %bb9.i.i953
-	trap; exit;
-$L__BB0_143:                            // %_RNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs14statistics_f64NCNvB4_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es_0B6_.exit
-                                        //   in Loop: Header=BB0_137 Depth=1
-	shl.b64 	%rd167, %rd46, 2;
+	ld.global.nc.b32 	%r187, [%rd163];
+	add.s64 	%rd43, %rd3, 394;
+	and.b64 	%rd164, %rd43, -4294967296;
+	setp.ne.b64 	%p72, %rd164, 0;
+	@%p72 bra 	$L__BB0_120;
+	bra.uni 	$L__BB0_119;
+$L__BB0_119:
+	cvt.u32.u64 	%r188, %rd43;
+	div.u32 	%r189, %r188, %r24;
+	cvt.u64.u32 	%rd291, %r189;
+	bra.uni 	$L__BB0_121;
+$L__BB0_120:
+	div.u64 	%rd291, %rd43, %rd4;
+$L__BB0_121:                            // %_RNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvB4_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es1_0B6_.exit1046.1.split
+	mul.lo.s64 	%rd165, %rd291, %rd4;
+	sub.s64 	%rd166, %rd43, %rd165;
+	mad.lo.s64 	%rd44, %rd166, %rd5, %rd291;
+	setp.ge.u64 	%p73, %rd44, %rd57;
+	@%p73 bra 	$L__BB0_113;
+	bra.uni 	$L__BB0_122;
+$L__BB0_122:                            // %_RNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs17legacy_statisticsNCNvB4_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es1_0B6_.exit1046.2
+	div.rn.f32 	%r15, %r184, %r5;
+	div.rn.f32 	%r16, %r187, %r5;
+	sub.rn.f32 	%r190, %r15, %r9;
+	sub.rn.f32 	%r191, %r190, %r13;
+	mul.rn.f32 	%r192, %r191, %r191;
+	add.rn.f32 	%r193, %r316, %r192;
+	sub.rn.f32 	%r194, %r16, %r9;
+	sub.rn.f32 	%r195, %r194, %r13;
+	mul.rn.f32 	%r196, %r195, %r195;
+	add.rn.f32 	%r197, %r193, %r196;
+	shl.b64 	%rd167, %rd44, 2;
 	add.s64 	%rd168, %rd1, %rd167;
-	ld.global.nc.b32 	%r224, [%rd168];
-	cvt.f64.f32 	%rd169, %r224;
-	add.rn.f64 	%rd47, %rd232, %rd169;
-	abs.f64 	%rd170, %rd232;
-	abs.f64 	%rd171, %rd169;
-	setp.ltu.f64 	%p91, %rd170, %rd171;
-	sub.rn.f64 	%rd172, %rd232, %rd47;
-	add.rn.f64 	%rd173, %rd172, %rd169;
-	sub.rn.f64 	%rd174, %rd169, %rd47;
-	add.rn.f64 	%rd175, %rd232, %rd174;
-	selp.f64 	%rd176, %rd175, %rd173, %p91;
-	add.rn.f64 	%rd231, %rd231, %rd176;
-	add.s64 	%rd230, %rd230, 1;
-	setp.ne.b64 	%p92, %rd52, %rd230;
-	mov.b64 	%rd232, %rd47;
-	@%p92 bra 	$L__BB0_137;
-	bra.uni 	$L__BB0_144;
-$L__BB0_144:                            // %_RINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs15compensated_sumNCINvB2_14statistics_f64NCNvB2_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es_0EB4_.exit.loopexit
-	add.rn.f64 	%rd234, %rd47, %rd231;
-$L__BB0_145:                            // %_RINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs15compensated_sumNCINvB2_14statistics_f64NCNvB2_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es_0EB4_.exit
-	cvt.rn.f32.f64 	%r16, %rd234;
-	shl.b32 	%r225, %r16, 1;
-	setp.gt.u32 	%p93, %r225, -16777217;
-	setp.leu.f64 	%p94, %rd234, 0d3690000000000000;
-	or.pred 	%p95, %p93, %p94;
-	mov.b32 	%r247, 2;
-	mov.pred 	%p3, 0;
-                                        // implicit-def: %rd243
-                                        // implicit-def: %rd244
-                                        // implicit-def: %rd245
-	@%p95 bra 	$L__BB0_169;
-	bra.uni 	$L__BB0_146;
-$L__BB0_146:                            // %bb1.i237.preheader
-	mov.b64 	%rd241, 0d0000000000000000;
-	mov.b64 	%rd239, %rd241;
-	@%p85 bra 	$L__BB0_157;
-	bra.uni 	$L__BB0_147;
-$L__BB0_147:                            // %bb13.i245.lr.ph
-	setp.eq.b32 	%p96, %r19, 0;
-	@%p96 bra 	$L__BB0_153;
-	bra.uni 	$L__BB0_148;
-$L__BB0_148:                            // %bb13.i245.preheader
-	mov.b64 	%rd237, 0d0000000000000000;
-	mov.b64 	%rd235, 0;
-	cvt.u32.u64 	%r226, %rd4;
-	mov.b64 	%rd236, %rd237;
-$L__BB0_149:                            // %bb13.i245
-                                        // =>This Inner Loop Header: Depth=1
-	and.b64 	%rd177, %rd235, -4294967296;
-	setp.ne.b64 	%p97, %rd177, 0;
-	@%p97 bra 	$L__BB0_151;
-	bra.uni 	$L__BB0_150;
-$L__BB0_150:                            //   in Loop: Header=BB0_149 Depth=1
-	cvt.u32.u64 	%r227, %rd235;
-	div.u32 	%r228, %r227, %r226;
-	cvt.u64.u32 	%rd238, %r228;
-	bra.uni 	$L__BB0_152;
-$L__BB0_151:                            //   in Loop: Header=BB0_149 Depth=1
-	div.u64 	%rd238, %rd235, %rd4;
-$L__BB0_152:                            // %bb13.i245.split
-                                        //   in Loop: Header=BB0_149 Depth=1
-	mul.lo.s64 	%rd178, %rd238, %rd4;
-	sub.s64 	%rd179, %rd235, %rd178;
-	mad.lo.s64 	%rd48, %rd179, %rd5, %rd238;
-	setp.lt.u64 	%p98, %rd48, %rd52;
-	@%p98 bra 	$L__BB0_155;
-	bra.uni 	$L__BB0_154;
-$L__BB0_153:                            // %bb7.i.i984
-	trap; exit;
-$L__BB0_154:                            // %bb9.i.i976
-	trap; exit;
-$L__BB0_155:                            // %_RNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs14statistics_f64NCNvB4_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es1_0B6_.exit
-                                        //   in Loop: Header=BB0_149 Depth=1
-	shl.b64 	%rd180, %rd48, 2;
-	add.s64 	%rd181, %rd1, %rd180;
-	ld.global.nc.b32 	%r229, [%rd181];
-	div.rn.f32 	%r230, %r229, %r16;
-	cvt.f64.f32 	%rd182, %r230;
-	add.rn.f64 	%rd49, %rd237, %rd182;
-	abs.f64 	%rd183, %rd237;
-	abs.f64 	%rd184, %rd182;
-	setp.ltu.f64 	%p99, %rd183, %rd184;
-	sub.rn.f64 	%rd185, %rd237, %rd49;
-	add.rn.f64 	%rd186, %rd185, %rd182;
-	sub.rn.f64 	%rd187, %rd182, %rd49;
-	add.rn.f64 	%rd188, %rd237, %rd187;
-	selp.f64 	%rd189, %rd188, %rd186, %p99;
-	add.rn.f64 	%rd236, %rd236, %rd189;
-	add.s64 	%rd235, %rd235, 1;
-	setp.ne.b64 	%p100, %rd52, %rd235;
-	mov.b64 	%rd237, %rd49;
-	@%p100 bra 	$L__BB0_149;
-	bra.uni 	$L__BB0_156;
-$L__BB0_156:                            // %_RINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs15compensated_sumNCINvB2_14statistics_f64NCNvB2_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es1_0EB4_.exit.loopexit
-	add.rn.f64 	%rd239, %rd49, %rd236;
-$L__BB0_157:                            // %_RINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs15compensated_sumNCINvB2_14statistics_f64NCNvB2_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es1_0EB4_.exit
-	cvt.rn.f64.u64 	%rd190, %rd52;
-	div.rn.f64 	%rd244, %rd239, %rd190;
-	@%p85 bra 	$L__BB0_160;
-	bra.uni 	$L__BB0_158;
-$L__BB0_158:                            // %bb21.i.lr.ph
-	setp.eq.b32 	%p101, %r19, 0;
-	@%p101 bra 	$L__BB0_165;
-	bra.uni 	$L__BB0_159;
-$L__BB0_159:                            // %bb21.i.preheader
-	mov.b64 	%rd241, 0d0000000000000000;
-	mov.b64 	%rd240, 0;
-	cvt.u32.u64 	%r231, %rd4;
-	bra.uni 	$L__BB0_161;
-$L__BB0_160:                            // %bb12.i
-	add.s64 	%rd198, %rd52, -1;
-	cvt.rn.f64.u64 	%rd199, %rd198;
-	div.rn.f64 	%rd200, %rd241, %rd199;
-	sqrt.rn.f64 	%rd201, %rd200;
-	cvt.rn.f32.f64 	%r236, %rd201;
-	shl.b32 	%r237, %r236, 1;
-	setp.gt.u32 	%p105, %r237, -16777217;
-	setp.leu.f64 	%p106, %rd201, 0d3690000000000000;
-	or.pred 	%p107, %p105, %p106;
-	mov.b32 	%r247, 3;
-                                        // implicit-def: %rd243
-                                        // implicit-def: %rd245
-	@%p107 bra 	$L__BB0_169;
-	bra.uni 	$L__BB0_168;
-$L__BB0_161:                            // %bb21.i
-                                        // =>This Inner Loop Header: Depth=1
-	and.b64 	%rd191, %rd240, -4294967296;
-	setp.ne.b64 	%p102, %rd191, 0;
-	@%p102 bra 	$L__BB0_163;
-	bra.uni 	$L__BB0_162;
-$L__BB0_162:                            //   in Loop: Header=BB0_161 Depth=1
-	cvt.u32.u64 	%r232, %rd240;
-	div.u32 	%r233, %r232, %r231;
-	cvt.u64.u32 	%rd242, %r233;
-	bra.uni 	$L__BB0_164;
-$L__BB0_163:                            //   in Loop: Header=BB0_161 Depth=1
-	div.u64 	%rd242, %rd240, %rd4;
-$L__BB0_164:                            // %bb21.i.split
-                                        //   in Loop: Header=BB0_161 Depth=1
-	mul.lo.s64 	%rd192, %rd242, %rd4;
-	sub.s64 	%rd193, %rd240, %rd192;
-	mad.lo.s64 	%rd50, %rd193, %rd5, %rd242;
-	setp.lt.u64 	%p103, %rd50, %rd52;
-	@%p103 bra 	$L__BB0_167;
-	bra.uni 	$L__BB0_166;
-$L__BB0_165:                            // %bb7.i
-	trap; exit;
-$L__BB0_166:                            // %bb9.i996
-	trap; exit;
-$L__BB0_167:                            // %_RNCNvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320B5_.exit
-                                        //   in Loop: Header=BB0_161 Depth=1
-	shl.b64 	%rd194, %rd50, 2;
-	add.s64 	%rd195, %rd1, %rd194;
-	ld.global.nc.b32 	%r234, [%rd195];
-	div.rn.f32 	%r235, %r234, %r16;
-	cvt.f64.f32 	%rd196, %r235;
-	sub.rn.f64 	%rd197, %rd196, %rd244;
-	fma.rn.f64 	%rd241, %rd197, %rd197, %rd241;
-	add.s64 	%rd240, %rd240, 1;
-	setp.eq.b64 	%p104, %rd52, %rd240;
-	@%p104 bra 	$L__BB0_160;
-	bra.uni 	$L__BB0_161;
-$L__BB0_168:                            // %bb26.i
-	cvt.f64.f32 	%rd245, %r236;
-	cvt.f64.f32 	%rd243, %r16;
-	mov.pred 	%p3, -1;
-$L__BB0_169:                            // %bb11
-	ld.param.b64 	%rd53, [ml_llowfs_statistics_f32_param_3];
-	setp.ge.u64 	%p108, %rd3, %rd53;
-	mov.b64 	%rd202, 0;
-	cvta.to.global.u64 	%rd203, %rd202;
-	setp.eq.b64 	%p109, %rd2, %rd203;
-	or.pred 	%p110, %p108, %p109;
-	@%p110 bra 	$L__BB0_174;
-	bra.uni 	$L__BB0_170;
-$L__BB0_170:                            // %bb12
-	@%p3 bra 	$L__BB0_172;
-	bra.uni 	$L__BB0_171;
-$L__BB0_171:                            // %bb15
-	ld.param.b64 	%rd54, [ml_llowfs_statistics_f32_param_5];
-	setp.eq.b64 	%p111, %rd54, 0;
-	@%p111 bra 	$L__BB0_175;
-	bra.uni 	$L__BB0_173;
-$L__BB0_172:                            // %bb17
-	mad.lo.s64 	%rd51, %rd3, 24, %rd2;
-	st.global.b64 	[%rd51], %rd243;
-	st.global.b64 	[%rd51+8], %rd244;
-	st.global.b64 	[%rd51+16], %rd245;
-	bra.uni 	$L__BB0_174;
-$L__BB0_173:                            // %bb18
-	ld.param.b64 	%rd204, [ml_llowfs_statistics_f32_param_4];
+	ld.global.nc.b32 	%r198, [%rd168];
+	div.rn.f32 	%r199, %r198, %r5;
+	sub.rn.f32 	%r200, %r199, %r9;
+	sub.rn.f32 	%r201, %r200, %r13;
+	mul.rn.f32 	%r202, %r201, %r201;
+	add.rn.f32 	%r316, %r197, %r202;
+$L__BB0_123:                            // %_RINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs10legacy_sumNCINvB2_17legacy_statisticsNCNvB2_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320Es1_0EB4_.exit
+	shfl.sync.down.b32 	%r203, %r316, 2, 31, -1;
+	add.rn.f32 	%r204, %r316, %r203;
+	shfl.sync.down.b32 	%r205, %r204, 1, 31, -1;
+	add.rn.f32 	%r206, %r204, %r205;
+	sub.rn.f32 	%r207, %r148, %r13;
+	mul.rn.f32 	%r208, %r207, %r207;
+	add.rn.f32 	%r209, %r206, %r208;
+	sub.rn.f32 	%r210, %r150, %r13;
+	mul.rn.f32 	%r211, %r210, %r210;
+	add.rn.f32 	%r212, %r209, %r211;
+	shfl.sync.idx.b32 	%r213, %r212, 0, 31, -1;
+	mov.b32 	%r214, 0f43C78000;
+	div.rn.f32 	%r215, %r213, %r214;
+	sqrt.rn.f32 	%r216, %r215;
+	setp.lt.s32 	%p74, %r216, 0;
+	and.b32 	%r217, %r216, 2147483647;
+	add.s32 	%r218, %r217, -8388608;
+	setp.lt.u32 	%p75, %r218, 2130706432;
+	and.pred 	%p76, %p75, %p74;
+	add.s32 	%r219, %r217, -1;
+	setp.lt.u32 	%p77, %r219, 8388607;
+	and.pred 	%p78, %p77, %p74;
+	setp.eq.b32 	%p79, %r217, 0;
+	or.pred 	%p80, %p79, %p78;
+	setp.eq.b32 	%p81, %r217, 2139095040;
+	or.pred 	%p82, %p80, %p81;
+	setp.gt.s32 	%p83, %r217, 2139095040;
+	or.pred 	%p84, %p82, %p83;
+	or.pred 	%p85, %p84, %p76;
+	mov.b32 	%r322, 3;
+                                        // implicit-def: %rd318
+                                        // implicit-def: %rd319
+                                        // implicit-def: %rd320
+	@%p85 bra 	$L__BB0_184;
+	bra.uni 	$L__BB0_124;
+$L__BB0_124:                            // %bb23.i
+	cvt.f64.f32 	%rd320, %r216;
+	cvt.f64.f32 	%rd318, %r5;
+	cvt.f64.f32 	%rd319, %r9;
+	mov.pred 	%p9, -1;
+	bra.uni 	$L__BB0_184;
+$L__BB0_125:                            // %bb7
+	max.u64 	%rd169, %rd57, %rd3;
+	sub.s64 	%rd170, %rd169, %rd3;
+	shr.u64 	%rd171, %rd170, 5;
+	and.b64 	%rd172, %rd170, 31;
+	setp.ne.b64 	%p86, %rd172, 0;
+	selp.b64 	%rd173, 1, 0, %p86;
+	add.s64 	%rd45, %rd171, %rd173;
+	setp.le.u64 	%p87, %rd57, %rd3;
+	mov.b32 	%r317, 0f00000000;
+	mov.b32 	%r318, 0f7F800000;
+	mov.b64 	%rd300, 0d0000000000000000;
+	@%p87 bra 	$L__BB0_127;
+	bra.uni 	$L__BB0_126;
+$L__BB0_126:                            // %bb24.i227.preheader
+	shl.b64 	%rd174, %rd3, 2;
+	add.s64 	%rd298, %rd1, %rd174;
+	add.s64 	%rd297, %rd3, -32;
+	mov.b64 	%rd300, 0d0000000000000000;
+	mov.b32 	%r318, 0f7F800000;
+	mov.b32 	%r317, 0f00000000;
+	mov.b64 	%rd299, %rd45;
+	bra.uni 	$L__BB0_142;
+$L__BB0_127:                            // %bb5.i241
+	mov.b32 	%r223, 16;
+	mov.b32 	%r224, -1;
 	// begin inline asm
-	st.relaxed.gpu.b32 [%rd204], %r247;
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd300; shfl.sync.bfly.b32 lo, lo, %r223, 31, %r224; shfl.sync.bfly.b32 hi, hi, %r223, 31, %r224; mov.b64 %rd176, {lo, hi}; }
 	// end inline asm
-$L__BB0_174:                            // %bb26
+	add.rn.f64 	%rd178, %rd300, %rd176;
+	mov.b32 	%r225, 8;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd178; shfl.sync.bfly.b32 lo, lo, %r225, 31, %r224; shfl.sync.bfly.b32 hi, hi, %r225, 31, %r224; mov.b64 %rd177, {lo, hi}; }
+	// end inline asm
+	add.rn.f64 	%rd180, %rd178, %rd177;
+	mov.b32 	%r226, 4;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd180; shfl.sync.bfly.b32 lo, lo, %r226, 31, %r224; shfl.sync.bfly.b32 hi, hi, %r226, 31, %r224; mov.b64 %rd179, {lo, hi}; }
+	// end inline asm
+	add.rn.f64 	%rd182, %rd180, %rd179;
+	mov.b32 	%r227, 2;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd182; shfl.sync.bfly.b32 lo, lo, %r227, 31, %r224; shfl.sync.bfly.b32 hi, hi, %r227, 31, %r224; mov.b64 %rd181, {lo, hi}; }
+	// end inline asm
+	add.rn.f64 	%rd184, %rd182, %rd181;
+	mov.b32 	%r322, 1;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd184; shfl.sync.bfly.b32 lo, lo, %r322, 31, %r224; shfl.sync.bfly.b32 hi, hi, %r322, 31, %r224; mov.b64 %rd183, {lo, hi}; }
+	// end inline asm
+	add.rn.f64 	%rd301, %rd184, %rd183;
+	shl.b64 	%rd185, %rd301, 1;
+	setp.gt.u64 	%p91, %rd185, -9007199254740993;
+	mov.pred 	%p9, 0;
+                                        // implicit-def: %rd318
+                                        // implicit-def: %rd319
+                                        // implicit-def: %rd320
+	@%p91 bra 	$L__BB0_184;
+	bra.uni 	$L__BB0_129;
+$L__BB0_128:                            // %bb6.i232
+                                        //   in Loop: Header=BB0_142 Depth=1
+	add.s64 	%rd49, %rd298, 128;
+	add.s64 	%rd299, %rd299, -1;
+	ld.global.nc.b32 	%r220, [%rd298];
+	cvt.f64.f32 	%rd175, %r220;
+	add.rn.f64 	%rd300, %rd300, %rd175;
+	abs.f32 	%r221, %r220;
+	setp.eq.f32 	%p89, %r220, 0f00000000;
+	min.f32 	%r222, %r318, %r221;
+	selp.f32 	%r318, %r318, %r222, %p89;
+	max.f32 	%r317, %r317, %r221;
+	setp.eq.b64 	%p90, %rd299, 0;
+	mov.b64 	%rd298, %rd49;
+	@%p90 bra 	$L__BB0_127;
+	bra.uni 	$L__BB0_142;
+$L__BB0_129:                            // %bb11.i244
+	shfl.sync.bfly.b32 	%r228, %r318, 16, 31, -1;
+	min.f32 	%r229, %r318, %r228;
+	shfl.sync.bfly.b32 	%r230, %r229, 8, 31, -1;
+	min.f32 	%r231, %r229, %r230;
+	shfl.sync.bfly.b32 	%r232, %r231, 4, 31, -1;
+	min.f32 	%r233, %r231, %r232;
+	shfl.sync.bfly.b32 	%r234, %r233, 2, 31, -1;
+	min.f32 	%r235, %r233, %r234;
+	shfl.sync.bfly.b32 	%r236, %r235, 1, 31, -1;
+	min.f32 	%r237, %r235, %r236;
+	shfl.sync.bfly.b32 	%r238, %r317, 16, 31, -1;
+	max.f32 	%r239, %r317, %r238;
+	shfl.sync.bfly.b32 	%r240, %r239, 8, 31, -1;
+	max.f32 	%r241, %r239, %r240;
+	shfl.sync.bfly.b32 	%r242, %r241, 4, 31, -1;
+	max.f32 	%r243, %r241, %r242;
+	shfl.sync.bfly.b32 	%r244, %r243, 2, 31, -1;
+	max.f32 	%r245, %r243, %r244;
+	shfl.sync.bfly.b32 	%r246, %r245, 1, 31, -1;
+	max.f32 	%r247, %r245, %r246;
+	cvt.rn.f64.u64 	%rd46, %rd57;
+	cvt.f64.f32 	%rd186, %r247;
+	mul.rn.f64 	%rd187, %rd46, %rd186;
+	cvt.f64.f32 	%rd188, %r237;
+	mul.rn.f64 	%rd189, %rd188, 0d41C0000000000000;
+	setp.lt.f64 	%p92, %rd187, %rd189;
+	@%p92 bra 	$L__BB0_144;
+	bra.uni 	$L__BB0_130;
+$L__BB0_130:                            // %bb16.i252
+	setp.ne.b64 	%p93, %rd3, 0;
+	setp.eq.b64 	%p94, %rd57, 0;
+	or.pred 	%p95, %p93, %p94;
+	mov.b64 	%rd296, 0;
+	@%p95 bra 	$L__BB0_141;
+	bra.uni 	$L__BB0_131;
+$L__BB0_131:                            // %bb13.i410.lr.ph
+	setp.eq.b32 	%p96, %r20, 0;
+	@%p96 bra 	$L__BB0_137;
+	bra.uni 	$L__BB0_132;
+$L__BB0_132:                            // %bb13.i410.preheader
+	mov.b64 	%rd294, 0d0000000000000000;
+	mov.b64 	%rd292, 0;
+	cvt.u32.u64 	%r248, %rd4;
+	mov.b64 	%rd293, %rd294;
+$L__BB0_133:                            // %bb13.i410
+                                        // =>This Inner Loop Header: Depth=1
+	and.b64 	%rd190, %rd292, -4294967296;
+	setp.ne.b64 	%p97, %rd190, 0;
+	@%p97 bra 	$L__BB0_135;
+	bra.uni 	$L__BB0_134;
+$L__BB0_134:                            //   in Loop: Header=BB0_133 Depth=1
+	cvt.u32.u64 	%r249, %rd292;
+	div.u32 	%r250, %r249, %r248;
+	cvt.u64.u32 	%rd295, %r250;
+	bra.uni 	$L__BB0_136;
+$L__BB0_135:                            //   in Loop: Header=BB0_133 Depth=1
+	div.u64 	%rd295, %rd292, %rd4;
+$L__BB0_136:                            // %bb13.i410.split
+                                        //   in Loop: Header=BB0_133 Depth=1
+	mul.lo.s64 	%rd191, %rd295, %rd4;
+	sub.s64 	%rd192, %rd292, %rd191;
+	mad.lo.s64 	%rd47, %rd192, %rd5, %rd295;
+	setp.lt.u64 	%p98, %rd47, %rd57;
+	@%p98 bra 	$L__BB0_139;
+	bra.uni 	$L__BB0_138;
+$L__BB0_137:                            // %bb7.i.i1155
+	trap; exit;
+$L__BB0_138:                            // %bb9.i.i1150
+	trap; exit;
+$L__BB0_139:                            // %_RNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs8crop_sumNCNvB4_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320NCINvB4_14statistics_f64BY_E0E0B6_.exit
+                                        //   in Loop: Header=BB0_133 Depth=1
+	shl.b64 	%rd193, %rd47, 2;
+	add.s64 	%rd194, %rd1, %rd193;
+	ld.global.nc.b32 	%r251, [%rd194];
+	cvt.f64.f32 	%rd195, %r251;
+	add.rn.f64 	%rd48, %rd294, %rd195;
+	abs.f64 	%rd196, %rd294;
+	abs.f64 	%rd197, %rd195;
+	setp.ltu.f64 	%p99, %rd196, %rd197;
+	sub.rn.f64 	%rd198, %rd294, %rd48;
+	add.rn.f64 	%rd199, %rd198, %rd195;
+	sub.rn.f64 	%rd200, %rd195, %rd48;
+	add.rn.f64 	%rd201, %rd294, %rd200;
+	selp.f64 	%rd202, %rd201, %rd199, %p99;
+	add.rn.f64 	%rd293, %rd293, %rd202;
+	add.s64 	%rd292, %rd292, 1;
+	setp.ne.b64 	%p100, %rd57, %rd292;
+	mov.b64 	%rd294, %rd48;
+	@%p100 bra 	$L__BB0_133;
+	bra.uni 	$L__BB0_140;
+$L__BB0_140:                            // %_RINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs15compensated_sumNCINvB2_8crop_sumNCNvB2_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320NCINvB2_14statistics_f64B1l_E0E0EB4_.exit.loopexit
+	add.rn.f64 	%rd296, %rd48, %rd293;
+$L__BB0_141:                            // %bb20.i
+	mov.b32 	%r252, 0;
+	mov.b32 	%r253, -1;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd296; shfl.sync.idx.b32 lo, lo, %r252, 31, %r253; shfl.sync.idx.b32 hi, hi, %r252, 31, %r253; mov.b64 %rd301, {lo, hi}; }
+	// end inline asm
+	bra.uni 	$L__BB0_144;
+$L__BB0_142:                            // %bb24.i227
+                                        // =>This Inner Loop Header: Depth=1
+	add.s64 	%rd297, %rd297, 32;
+	setp.lt.u64 	%p88, %rd297, %rd57;
+	@%p88 bra 	$L__BB0_128;
+	bra.uni 	$L__BB0_143;
+$L__BB0_143:                            // %bb33.i
+	trap; exit;
+$L__BB0_144:                            // %_RINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs8crop_sumNCNvB2_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320NCINvB2_14statistics_f64BW_E0EB4_.exit
+	cvt.rn.f32.f64 	%r17, %rd301;
+	shl.b32 	%r254, %r17, 1;
+	setp.gt.u32 	%p101, %r254, -16777217;
+	setp.leu.f64 	%p102, %rd301, 0d3690000000000000;
+	or.pred 	%p103, %p101, %p102;
+	mov.b32 	%r322, 2;
+                                        // implicit-def: %rd318
+                                        // implicit-def: %rd319
+                                        // implicit-def: %rd320
+	@%p103 bra 	$L__BB0_184;
+	bra.uni 	$L__BB0_145;
+$L__BB0_145:                            // %bb1.i263.preheader
+	mov.b32 	%r319, 0f00000000;
+	mov.b32 	%r320, 0f7F800000;
+	mov.b64 	%rd310, 0d0000000000000000;
+	@%p87 bra 	$L__BB0_147;
+	bra.uni 	$L__BB0_146;
+$L__BB0_146:                            // %bb24.i269.preheader
+	shl.b64 	%rd203, %rd3, 2;
+	add.s64 	%rd308, %rd1, %rd203;
+	add.s64 	%rd307, %rd3, -32;
+	mov.b64 	%rd310, 0d0000000000000000;
+	mov.b32 	%r320, 0f7F800000;
+	mov.b32 	%r319, 0f00000000;
+	mov.b64 	%rd309, %rd45;
+	bra.uni 	$L__BB0_162;
+$L__BB0_147:                            // %bb5.i285
+	mov.b32 	%r259, 16;
+	mov.b32 	%r260, -1;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd310; shfl.sync.bfly.b32 lo, lo, %r259, 31, %r260; shfl.sync.bfly.b32 hi, hi, %r259, 31, %r260; mov.b64 %rd205, {lo, hi}; }
+	// end inline asm
+	add.rn.f64 	%rd207, %rd310, %rd205;
+	mov.b32 	%r261, 8;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd207; shfl.sync.bfly.b32 lo, lo, %r261, 31, %r260; shfl.sync.bfly.b32 hi, hi, %r261, 31, %r260; mov.b64 %rd206, {lo, hi}; }
+	// end inline asm
+	add.rn.f64 	%rd209, %rd207, %rd206;
+	mov.b32 	%r262, 4;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd209; shfl.sync.bfly.b32 lo, lo, %r262, 31, %r260; shfl.sync.bfly.b32 hi, hi, %r262, 31, %r260; mov.b64 %rd208, {lo, hi}; }
+	// end inline asm
+	add.rn.f64 	%rd211, %rd209, %rd208;
+	mov.b32 	%r263, 2;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd211; shfl.sync.bfly.b32 lo, lo, %r263, 31, %r260; shfl.sync.bfly.b32 hi, hi, %r263, 31, %r260; mov.b64 %rd210, {lo, hi}; }
+	// end inline asm
+	add.rn.f64 	%rd213, %rd211, %rd210;
+	mov.b32 	%r264, 1;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd213; shfl.sync.bfly.b32 lo, lo, %r264, 31, %r260; shfl.sync.bfly.b32 hi, hi, %r264, 31, %r260; mov.b64 %rd212, {lo, hi}; }
+	// end inline asm
+	add.rn.f64 	%rd311, %rd213, %rd212;
+	shl.b64 	%rd214, %rd311, 1;
+	setp.gt.u64 	%p107, %rd214, -9007199254740993;
+	mov.b32 	%r322, 3;
+                                        // implicit-def: %rd318
+                                        // implicit-def: %rd319
+                                        // implicit-def: %rd320
+	@%p107 bra 	$L__BB0_184;
+	bra.uni 	$L__BB0_149;
+$L__BB0_148:                            // %bb6.i275
+                                        //   in Loop: Header=BB0_162 Depth=1
+	add.s64 	%rd52, %rd308, 128;
+	add.s64 	%rd309, %rd309, -1;
+	ld.global.nc.b32 	%r255, [%rd308];
+	div.rn.f32 	%r256, %r255, %r17;
+	cvt.f64.f32 	%rd204, %r256;
+	add.rn.f64 	%rd310, %rd310, %rd204;
+	abs.f32 	%r257, %r256;
+	setp.eq.f32 	%p105, %r256, 0f00000000;
+	min.f32 	%r258, %r320, %r257;
+	selp.f32 	%r320, %r320, %r258, %p105;
+	max.f32 	%r319, %r319, %r257;
+	setp.eq.b64 	%p106, %rd309, 0;
+	mov.b64 	%rd308, %rd52;
+	@%p106 bra 	$L__BB0_147;
+	bra.uni 	$L__BB0_162;
+$L__BB0_149:                            // %bb11.i288
+	shfl.sync.bfly.b32 	%r265, %r320, 16, 31, -1;
+	min.f32 	%r266, %r320, %r265;
+	shfl.sync.bfly.b32 	%r267, %r266, 8, 31, -1;
+	min.f32 	%r268, %r266, %r267;
+	shfl.sync.bfly.b32 	%r269, %r268, 4, 31, -1;
+	min.f32 	%r270, %r268, %r269;
+	shfl.sync.bfly.b32 	%r271, %r270, 2, 31, -1;
+	min.f32 	%r272, %r270, %r271;
+	shfl.sync.bfly.b32 	%r273, %r272, 1, 31, -1;
+	min.f32 	%r274, %r272, %r273;
+	shfl.sync.bfly.b32 	%r275, %r319, 16, 31, -1;
+	max.f32 	%r276, %r319, %r275;
+	shfl.sync.bfly.b32 	%r277, %r276, 8, 31, -1;
+	max.f32 	%r278, %r276, %r277;
+	shfl.sync.bfly.b32 	%r279, %r278, 4, 31, -1;
+	max.f32 	%r280, %r278, %r279;
+	shfl.sync.bfly.b32 	%r281, %r280, 2, 31, -1;
+	max.f32 	%r282, %r280, %r281;
+	shfl.sync.bfly.b32 	%r283, %r282, 1, 31, -1;
+	max.f32 	%r284, %r282, %r283;
+	cvt.f64.f32 	%rd215, %r284;
+	mul.rn.f64 	%rd216, %rd46, %rd215;
+	cvt.f64.f32 	%rd217, %r274;
+	mul.rn.f64 	%rd218, %rd217, 0d41C0000000000000;
+	setp.lt.f64 	%p108, %rd216, %rd218;
+	setp.eq.b64 	%p134, %rd57, 0;
+	@%p108 bra 	$L__BB0_164;
+	bra.uni 	$L__BB0_150;
+$L__BB0_150:                            // %bb16.i300
+	setp.ne.b64 	%p109, %rd3, 0;
+	or.pred 	%p110, %p109, %p134;
+	mov.b64 	%rd306, 0;
+	@%p110 bra 	$L__BB0_161;
+	bra.uni 	$L__BB0_151;
+$L__BB0_151:                            // %bb13.i433.lr.ph
+	setp.eq.b32 	%p111, %r20, 0;
+	@%p111 bra 	$L__BB0_157;
+	bra.uni 	$L__BB0_152;
+$L__BB0_152:                            // %bb13.i433.preheader
+	mov.b64 	%rd304, 0d0000000000000000;
+	mov.b64 	%rd302, 0;
+	cvt.u32.u64 	%r285, %rd4;
+	mov.b64 	%rd303, %rd304;
+$L__BB0_153:                            // %bb13.i433
+                                        // =>This Inner Loop Header: Depth=1
+	and.b64 	%rd219, %rd302, -4294967296;
+	setp.ne.b64 	%p112, %rd219, 0;
+	@%p112 bra 	$L__BB0_155;
+	bra.uni 	$L__BB0_154;
+$L__BB0_154:                            //   in Loop: Header=BB0_153 Depth=1
+	cvt.u32.u64 	%r286, %rd302;
+	div.u32 	%r287, %r286, %r285;
+	cvt.u64.u32 	%rd305, %r287;
+	bra.uni 	$L__BB0_156;
+$L__BB0_155:                            //   in Loop: Header=BB0_153 Depth=1
+	div.u64 	%rd305, %rd302, %rd4;
+$L__BB0_156:                            // %bb13.i433.split
+                                        //   in Loop: Header=BB0_153 Depth=1
+	mul.lo.s64 	%rd220, %rd305, %rd4;
+	sub.s64 	%rd221, %rd302, %rd220;
+	mad.lo.s64 	%rd50, %rd221, %rd5, %rd305;
+	setp.lt.u64 	%p113, %rd50, %rd57;
+	@%p113 bra 	$L__BB0_159;
+	bra.uni 	$L__BB0_158;
+$L__BB0_157:                            // %bb7.i.i1195
+	trap; exit;
+$L__BB0_158:                            // %bb9.i.i1189
+	trap; exit;
+$L__BB0_159:                            // %_RNCINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs8crop_sumNCNvB4_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320NCINvB4_14statistics_f64BY_Es_0E0B6_.exit
+                                        //   in Loop: Header=BB0_153 Depth=1
+	shl.b64 	%rd222, %rd50, 2;
+	add.s64 	%rd223, %rd1, %rd222;
+	ld.global.nc.b32 	%r288, [%rd223];
+	div.rn.f32 	%r289, %r288, %r17;
+	cvt.f64.f32 	%rd224, %r289;
+	add.rn.f64 	%rd51, %rd304, %rd224;
+	abs.f64 	%rd225, %rd304;
+	abs.f64 	%rd226, %rd224;
+	setp.ltu.f64 	%p114, %rd225, %rd226;
+	sub.rn.f64 	%rd227, %rd304, %rd51;
+	add.rn.f64 	%rd228, %rd227, %rd224;
+	sub.rn.f64 	%rd229, %rd224, %rd51;
+	add.rn.f64 	%rd230, %rd304, %rd229;
+	selp.f64 	%rd231, %rd230, %rd228, %p114;
+	add.rn.f64 	%rd303, %rd303, %rd231;
+	add.s64 	%rd302, %rd302, 1;
+	setp.ne.b64 	%p115, %rd57, %rd302;
+	mov.b64 	%rd304, %rd51;
+	@%p115 bra 	$L__BB0_153;
+	bra.uni 	$L__BB0_160;
+$L__BB0_160:                            // %_RINvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs15compensated_sumNCINvB2_8crop_sumNCNvB2_73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320NCINvB2_14statistics_f64B1l_Es_0E0EB4_.exit.loopexit
+	add.rn.f64 	%rd306, %rd51, %rd303;
+$L__BB0_161:                            // %bb20.i302
+	mov.b32 	%r290, 0;
+	mov.b32 	%r291, -1;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd306; shfl.sync.idx.b32 lo, lo, %r290, 31, %r291; shfl.sync.idx.b32 hi, hi, %r290, 31, %r291; mov.b64 %rd311, {lo, hi}; }
+	// end inline asm
+	bra.uni 	$L__BB0_164;
+$L__BB0_162:                            // %bb24.i269
+                                        // =>This Inner Loop Header: Depth=1
+	add.s64 	%rd307, %rd307, 32;
+	setp.lt.u64 	%p104, %rd307, %rd57;
+	@%p104 bra 	$L__BB0_148;
+	bra.uni 	$L__BB0_163;
+$L__BB0_163:                            // %bb33.i274
+	trap; exit;
+$L__BB0_164:                            // %bb11.i
+	div.rn.f64 	%rd319, %rd311, %rd46;
+	mov.b64 	%rd314, 0d0000000000000000;
+	@%p87 bra 	$L__BB0_166;
+	bra.uni 	$L__BB0_165;
+$L__BB0_165:                            // %bb42.i.preheader
+	shl.b64 	%rd232, %rd3, 2;
+	add.s64 	%rd313, %rd1, %rd232;
+	add.s64 	%rd312, %rd3, -32;
+	mov.b64 	%rd314, 0d0000000000000000;
+	bra.uni 	$L__BB0_174;
+$L__BB0_166:                            // %bb16.i
+	mov.b32 	%r294, 16;
+	mov.b32 	%r295, -1;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd314; shfl.sync.bfly.b32 lo, lo, %r294, 31, %r295; shfl.sync.bfly.b32 hi, hi, %r294, 31, %r295; mov.b64 %rd235, {lo, hi}; }
+	// end inline asm
+	add.rn.f64 	%rd237, %rd314, %rd235;
+	mov.b32 	%r296, 8;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd237; shfl.sync.bfly.b32 lo, lo, %r296, 31, %r295; shfl.sync.bfly.b32 hi, hi, %r296, 31, %r295; mov.b64 %rd236, {lo, hi}; }
+	// end inline asm
+	add.rn.f64 	%rd239, %rd237, %rd236;
+	mov.b32 	%r297, 4;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd239; shfl.sync.bfly.b32 lo, lo, %r297, 31, %r295; shfl.sync.bfly.b32 hi, hi, %r297, 31, %r295; mov.b64 %rd238, {lo, hi}; }
+	// end inline asm
+	add.rn.f64 	%rd241, %rd239, %rd238;
+	mov.b32 	%r298, 2;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd241; shfl.sync.bfly.b32 lo, lo, %r298, 31, %r295; shfl.sync.bfly.b32 hi, hi, %r298, 31, %r295; mov.b64 %rd240, {lo, hi}; }
+	// end inline asm
+	add.rn.f64 	%rd243, %rd241, %rd240;
+	mov.b32 	%r299, 1;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd243; shfl.sync.bfly.b32 lo, lo, %r299, 31, %r295; shfl.sync.bfly.b32 hi, hi, %r299, 31, %r295; mov.b64 %rd242, {lo, hi}; }
+	// end inline asm
+	add.rn.f64 	%rd244, %rd243, %rd242;
+	mul.rn.f64 	%rd245, %rd46, 0d3CE0000000000000;
+	mov.b64 	%rd246, 0d3FF0000000000000;
+	sub.rn.f64 	%rd247, %rd246, %rd245;
+	mul.rn.f64 	%rd248, %rd247, %rd244;
+	add.s64 	%rd249, %rd57, -1;
+	cvt.rn.f64.u64 	%rd53, %rd249;
+	div.rn.f64 	%rd250, %rd248, %rd53;
+	sqrt.rn.f64 	%rd251, %rd250;
+	cvt.rn.f32.f64 	%r321, %rd251;
+	add.rn.f64 	%rd252, %rd245, 0d3FF0000000000000;
+	mul.rn.f64 	%rd253, %rd252, %rd244;
+	div.rn.f64 	%rd254, %rd253, %rd53;
+	sqrt.rn.f64 	%rd255, %rd254;
+	cvt.rn.f32.f64 	%r300, %rd255;
+	setp.neu.f32 	%p118, %r321, %r300;
+	@%p118 bra 	$L__BB0_168;
+	bra.uni 	$L__BB0_173;
+$L__BB0_167:                            // %bb17.i
+                                        //   in Loop: Header=BB0_174 Depth=1
+	add.s64 	%rd54, %rd313, 128;
+	add.s64 	%rd45, %rd45, -1;
+	ld.global.nc.b32 	%r292, [%rd313];
+	div.rn.f32 	%r293, %r292, %r17;
+	cvt.f64.f32 	%rd233, %r293;
+	sub.rn.f64 	%rd234, %rd233, %rd319;
+	fma.rn.f64 	%rd314, %rd234, %rd234, %rd314;
+	setp.eq.b64 	%p117, %rd45, 0;
+	mov.b64 	%rd313, %rd54;
+	@%p117 bra 	$L__BB0_166;
+	bra.uni 	$L__BB0_174;
+$L__BB0_168:                            // %bb21.i
+	setp.ne.b64 	%p119, %rd3, 0;
+	mov.b64 	%rd316, 0;
+	or.pred 	%p120, %p119, %p134;
+	@%p120 bra 	$L__BB0_172;
+	bra.uni 	$L__BB0_169;
+$L__BB0_169:                            // %bb52.i.lr.ph
+	setp.eq.b32 	%p121, %r20, 0;
+	@%p121 bra 	$L__BB0_179;
+	bra.uni 	$L__BB0_170;
+$L__BB0_170:                            // %bb52.i.preheader
+	mov.b64 	%rd316, 0d0000000000000000;
+	mov.b64 	%rd315, 0;
+	cvt.u32.u64 	%r301, %rd4;
+	bra.uni 	$L__BB0_175;
+$L__BB0_171:                            // %bb28.i.loopexit
+$L__BB0_172:                            // %bb28.i
+	mov.b32 	%r306, 0;
+	mov.b32 	%r307, -1;
+	// begin inline asm
+	{ .reg .b32 lo; .reg .b32 hi; mov.b64 {lo, hi}, %rd316; shfl.sync.idx.b32 lo, lo, %r306, 31, %r307; shfl.sync.idx.b32 hi, hi, %r306, 31, %r307; mov.b64 %rd263, {lo, hi}; }
+	// end inline asm
+	div.rn.f64 	%rd264, %rd263, %rd53;
+	sqrt.rn.f64 	%rd265, %rd264;
+	cvt.rn.f32.f64 	%r321, %rd265;
+$L__BB0_173:                            // %bb29.i
+	setp.eq.b32 	%p125, %r321, 2139095040;
+	and.b32 	%r308, %r321, 2147483647;
+	setp.eq.b32 	%p126, %r308, 0;
+	or.pred 	%p127, %p126, %p125;
+	setp.gt.s32 	%p128, %r308, 2139095040;
+	or.pred 	%p129, %p127, %p128;
+                                        // implicit-def: %rd318
+                                        // implicit-def: %rd320
+	@%p129 bra 	$L__BB0_184;
+	bra.uni 	$L__BB0_182;
+$L__BB0_174:                            // %bb42.i
+                                        // =>This Inner Loop Header: Depth=1
+	add.s64 	%rd312, %rd312, 32;
+	setp.lt.u64 	%p116, %rd312, %rd57;
+	@%p116 bra 	$L__BB0_167;
+	bra.uni 	$L__BB0_183;
+$L__BB0_175:                            // %bb52.i
+                                        // =>This Inner Loop Header: Depth=1
+	and.b64 	%rd256, %rd315, -4294967296;
+	setp.ne.b64 	%p122, %rd256, 0;
+	@%p122 bra 	$L__BB0_177;
+	bra.uni 	$L__BB0_176;
+$L__BB0_176:                            //   in Loop: Header=BB0_175 Depth=1
+	cvt.u32.u64 	%r302, %rd315;
+	div.u32 	%r303, %r302, %r301;
+	cvt.u64.u32 	%rd317, %r303;
+	bra.uni 	$L__BB0_178;
+$L__BB0_177:                            //   in Loop: Header=BB0_175 Depth=1
+	div.u64 	%rd317, %rd315, %rd4;
+$L__BB0_178:                            // %bb52.i.split
+                                        //   in Loop: Header=BB0_175 Depth=1
+	mul.lo.s64 	%rd257, %rd317, %rd4;
+	sub.s64 	%rd258, %rd315, %rd257;
+	mad.lo.s64 	%rd55, %rd258, %rd5, %rd317;
+	setp.lt.u64 	%p123, %rd55, %rd57;
+	@%p123 bra 	$L__BB0_181;
+	bra.uni 	$L__BB0_180;
+$L__BB0_179:                            // %bb7.i1223
+	trap; exit;
+$L__BB0_180:                            // %bb9.i1220
+	trap; exit;
+$L__BB0_181:                            // %_RNCNvNtCs1YakUeILQCg_19filtergraph_kernels9ml_llowfs73cuda_oxide_codegen_v1_cuda_oxide_kernel_246e25db_ml_llowfs_statistics_f320B5_.exit
+                                        //   in Loop: Header=BB0_175 Depth=1
+	shl.b64 	%rd259, %rd55, 2;
+	add.s64 	%rd260, %rd1, %rd259;
+	ld.global.nc.b32 	%r304, [%rd260];
+	div.rn.f32 	%r305, %r304, %r17;
+	cvt.f64.f32 	%rd261, %r305;
+	sub.rn.f64 	%rd262, %rd261, %rd319;
+	fma.rn.f64 	%rd316, %rd262, %rd262, %rd316;
+	add.s64 	%rd315, %rd315, 1;
+	setp.eq.b64 	%p124, %rd57, %rd315;
+	@%p124 bra 	$L__BB0_171;
+	bra.uni 	$L__BB0_175;
+$L__BB0_182:                            // %bb58.i
+	cvt.f64.f32 	%rd320, %r321;
+	cvt.f64.f32 	%rd318, %r17;
+	mov.pred 	%p9, -1;
+	bra.uni 	$L__BB0_184;
+$L__BB0_183:                            // %bb61.i
+	trap; exit;
+$L__BB0_184:                            // %bb8
+	ld.param.b64 	%rd58, [ml_llowfs_statistics_f32_param_3];
+	setp.ge.u64 	%p130, %rd3, %rd58;
+	mov.b64 	%rd266, 0;
+	cvta.to.global.u64 	%rd267, %rd266;
+	setp.eq.b64 	%p131, %rd2, %rd267;
+	or.pred 	%p132, %p130, %p131;
+	@%p132 bra 	$L__BB0_189;
+	bra.uni 	$L__BB0_185;
+$L__BB0_185:                            // %bb9
+	@%p9 bra 	$L__BB0_187;
+	bra.uni 	$L__BB0_186;
+$L__BB0_186:                            // %bb12
+	ld.param.b64 	%rd59, [ml_llowfs_statistics_f32_param_5];
+	setp.eq.b64 	%p133, %rd59, 0;
+	@%p133 bra 	$L__BB0_190;
+	bra.uni 	$L__BB0_188;
+$L__BB0_187:                            // %bb14
+	mad.lo.s64 	%rd56, %rd3, 24, %rd2;
+	st.global.b64 	[%rd56], %rd318;
+	st.global.b64 	[%rd56+8], %rd319;
+	st.global.b64 	[%rd56+16], %rd320;
+	bra.uni 	$L__BB0_189;
+$L__BB0_188:                            // %bb15
+	ld.param.b64 	%rd268, [ml_llowfs_statistics_f32_param_4];
+	// begin inline asm
+	st.relaxed.gpu.b32 [%rd268], %r322;
+	// end inline asm
+$L__BB0_189:                            // %bb23
 	ret;
-$L__BB0_175:                            // %bb33
+$L__BB0_190:                            // %bb30
 	trap; exit;
                                         // -- End function
 }

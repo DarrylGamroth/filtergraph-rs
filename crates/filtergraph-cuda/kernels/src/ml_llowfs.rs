@@ -22,8 +22,7 @@ pub fn ml_llowfs_statistics_f32(
 ) {
     let index = thread::index_1d();
     let lane = index.get();
-    let lanes = if legacy != 0 { 32 } else { 1 };
-    if lane >= lanes {
+    if lane >= 32 {
         return;
     }
     let rows = rows as usize;
@@ -32,7 +31,7 @@ pub fn ml_llowfs_statistics_f32(
     let result = if legacy != 0 {
         legacy_statistics(lane, pixel)
     } else {
-        statistics_f64(image, pixel)
+        statistics_f64(lane, image, pixel)
     };
     if let Some(output) = statistics.get_mut(index) {
         match result {
@@ -42,27 +41,87 @@ pub fn ml_llowfs_statistics_f32(
     }
 }
 
+// In the common case a warp can read the detector in contiguous order. Use
+// column order only for the reference fallbacks, where ordering matters.
 #[inline(always)]
-fn statistics_f64(image: &[f32], pixel: impl Fn(usize) -> f32) -> Result<[f64; 3], u32> {
-    if image.iter().any(|value| !value.is_finite()) {
-        return Err(NONFINITE_INPUT);
+fn crop_sum(
+    lane: usize,
+    image: &[f32],
+    pixel: &impl Fn(usize) -> f32,
+    transform: impl Fn(f32) -> f32,
+    nonfinite: u32,
+) -> Result<f64, u32> {
+    let mut total = 0.0;
+    let mut smallest = f32::INFINITY;
+    let mut largest = 0.0_f32;
+    for i in (lane..image.len()).step_by(32) {
+        let value = transform(image[i]);
+        total += f64::from(value);
+        let magnitude = value.abs();
+        if magnitude != 0.0 {
+            smallest = smallest.min(magnitude);
+        }
+        largest = largest.max(magnitude);
     }
-    let flux = compensated_sum(image.len(), |i| f64::from(pixel(i))) as f32;
+    let total = warp::reduce_sum_f64(total);
+    if !total.is_finite() {
+        return Err(nonfinite);
+    }
+    let smallest = warp::reduce_min_f32(smallest);
+    let largest = warp::reduce_max_f32(largest);
+    // Each nonzero FP32 term is a multiple of a common binary unit at
+    // least smallest / 2^24. FP64 has 53 bits, so this bound guarantees
+    // that every partial sum is exact, including for signed crops.
+    if image.len() as f64 * f64::from(largest) < f64::from(smallest) * (1 << 29) as f64 {
+        return Ok(total);
+    }
+    let ordered = if lane == 0 {
+        compensated_sum(image.len(), |i| f64::from(transform(pixel(i))))
+    } else {
+        0.0
+    };
+    Ok(warp::shuffle_f64(ordered, 0))
+}
+
+#[inline(always)]
+fn statistics_f64(
+    lane: usize,
+    image: &[f32],
+    pixel: impl Fn(usize) -> f32,
+) -> Result<[f64; 3], u32> {
+    let flux = crop_sum(lane, image, &pixel, |x| x, NONFINITE_INPUT)? as f32;
     if !(flux.is_finite() && flux > 0.0) {
         return Err(INVALID_FLUX);
     }
-    let normalized = |i| div_rn_f32(pixel(i), flux);
-    let mean = compensated_sum(image.len(), |i| f64::from(normalized(i))) / image.len() as f64;
+    let normalized = |x| div_rn_f32(x, flux);
+    let mean = crop_sum(lane, image, &pixel, normalized, INVALID_DEVIATION)? / image.len() as f64;
+    let delta = |x| f64::from(normalized(x)) - mean;
     let mut squares = 0.0;
-    for i in 0..image.len() {
-        let d = f64::from(normalized(i)) - mean;
+    for i in (lane..image.len()).step_by(32) {
+        let d = delta(image[i]);
         squares = fma_rn_f64(d, d, squares);
     }
-    statistics_result(
-        flux,
-        mean,
-        sqrt_rn_f64(squares / (image.len() - 1) as f64) as f32,
-    )
+    let squares = warp::reduce_sum_f64(squares);
+    // Both sums of nonnegative terms take at most n roundings along any
+    // path. Only use the parallel result if the enclosure rounds to one
+    // FP32 sample deviation. Otherwise replay the ordered FMA chain.
+    let margin = 8.0 * f64::EPSILON * image.len() as f64;
+    let deviation = |s| sqrt_rn_f64(s / (image.len() - 1) as f64) as f32;
+    let lower = deviation(squares * (1.0 - margin));
+    let upper = deviation(squares * (1.0 + margin));
+    let stddev = if lower == upper {
+        lower
+    } else {
+        let mut ordered = 0.0;
+        if lane == 0 {
+            for i in 0..image.len() {
+                let d = delta(pixel(i));
+                ordered = fma_rn_f64(d, d, ordered);
+            }
+        }
+        deviation(warp::shuffle_f64(ordered, 0))
+    };
+    statistics_result(flux, mean, stddev)
 }
 
 #[inline(always)]

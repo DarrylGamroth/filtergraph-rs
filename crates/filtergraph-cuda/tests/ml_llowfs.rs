@@ -61,6 +61,125 @@ fn legacy_and_structured_models_match_the_cpu_on_asymmetric_images() {
 
 #[test]
 #[ignore = "requires a CUDA device"]
+fn structured_normalization_preserves_rounding_rejections_and_recovery() {
+    use MlLlowfsError::{InvalidFlux, InvalidStandardDeviation, NonFiniteInput};
+
+    for [rows, columns] in [
+        [1, 2],
+        [2, 2],
+        [1, 31],
+        [4, 8],
+        [3, 11],
+        [7, 9],
+        [8, 8],
+        [5, 13],
+        [20, 20],
+        [19, 23],
+    ] {
+        let n = rows * columns;
+        // Read every normalized pixel through an identity layer, with no activation.
+        let model = MlLlowfsModel::new(
+            [rows, columns],
+            &[
+                MlLlowfsLayer::Flatten,
+                MlLlowfsLayer::Dense {
+                    outputs: n,
+                    activation: Activation::Identity,
+                },
+            ],
+        )
+        .unwrap();
+        let mut weights = vec![0.0; model.parameter_count()];
+        for i in 0..n {
+            weights[i * (n + 1)] = 1.0;
+        }
+        let plan = MlLlowfsPlan::from_model(model)
+            .with_parameters(&weights)
+            .unwrap();
+        let mut workspace = plan.workspace();
+        let mut gpu = CudaMlLlowfs::new(0, &plan).unwrap();
+        let mut expected = vec![0.0; n];
+        let mut actual = vec![0.0; n];
+        let mut check = |pixels: &[f32], failure: Option<MlLlowfsError>| {
+            // The reference fixtures are in column order, the detector is row-major.
+            let input: Vec<_> = (0..n)
+                .map(|i| pixels[i / columns + i % columns * rows])
+                .collect();
+            let published = gpu.output_device_address().ok();
+            assert_eq!(
+                plan.process(&mut expected, &mut workspace, &input).err(),
+                failure
+            );
+            gpu.upload_input(&input).unwrap();
+            if let Some(reason) = failure {
+                reject(gpu.process(), reason);
+                assert_eq!(gpu.output_device_address().ok(), published);
+            } else {
+                gpu.process().unwrap();
+            }
+            gpu.download_output(&mut actual).unwrap();
+            for (i, (&got, &want)) in actual.iter().zip(&expected).enumerate() {
+                assert_eq!(
+                    got.to_bits(),
+                    want.to_bits(),
+                    "n={n}, pixel {i}: {got} vs {want}"
+                );
+            }
+        };
+        let signed: Vec<_> = (1..=n).map(|i| (i * 19 % 31) as f32 - 8.0).collect();
+        check(&signed, None);
+        let mut pixels = vec![1.0; n];
+        check(&pixels, Some(InvalidStandardDeviation));
+        pixels[n - 1] = 1.0_f32.next_up();
+        check(&pixels, None);
+        pixels.fill(-1.0);
+        pixels[n - 1] = f32::INFINITY;
+        check(&pixels, Some(NonFiniteInput));
+        pixels[0] = f32::NAN;
+        check(&pixels, Some(NonFiniteInput));
+        pixels.fill(f32::MAX);
+        check(&pixels, Some(InvalidFlux));
+        if n == 4 {
+            // Sample deviation is at a Float32 rounding boundary.
+            check(&[1.0, 1.0, 1.0, (-1.0_f32).next_up()], None);
+        }
+        if n == 400 {
+            let tiny = f32::from_bits(1);
+            pixels.fill(tiny);
+            pixels[0] = -0.0;
+            pixels[32] = 0.0;
+            pixels[399] = -tiny;
+            check(&pixels, None);
+            pixels.fill(0.0);
+            pixels[1] = 33_554_432.0;
+            pixels[160] = 1.0;
+            pixels[399] = -33_554_432.0;
+            check(&pixels, None);
+            pixels.fill(0.0);
+            pixels[0] = 4.0;
+            pixels[128] = -4.0;
+            pixels[399] = tiny;
+            check(&pixels, Some(InvalidStandardDeviation));
+            // The ordered compensation loses the unit term when adding ±2^60.
+            pixels.fill(0.0);
+            let large = 2.0_f32.powi(120);
+            let small = 2.0_f32.powi(60);
+            for (i, value) in [large, -1.0, small, -small, -large, 0.5]
+                .into_iter()
+                .enumerate()
+            {
+                pixels[i * 32] = value;
+            }
+            check(&pixels, None);
+            pixels.iter_mut().for_each(|x| *x = -*x);
+            check(&pixels, Some(InvalidFlux));
+        }
+        check(&signed, None);
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
 fn legacy_statistics_preserve_cancellation_order_and_recover_after_rejection() {
     use MlLlowfsError::{InvalidFlux, InvalidStandardDeviation, NonFiniteInput};
 
