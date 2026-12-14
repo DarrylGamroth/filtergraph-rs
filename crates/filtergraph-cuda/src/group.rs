@@ -16,8 +16,9 @@ use filtergraph_algorithms::{AlgorithmInput, PyramidPixelError};
 
 use crate::{
     CudaBiquadCascade, CudaClosedLoopIntegrator, CudaCommandConditioning,
-    CudaDenseVectorReconstructor, CudaHostGraph, CudaMirrorProjection, CudaPdmOffsetGraph,
-    CudaPyramidPupils, CudaPyramidReconstructor, CudaVdmShapeOffset, CudaVectorGraph, Error,
+    CudaDenseVectorReconstructor, CudaHostGraph, CudaLeakyIntegrator, CudaMirrorProjection,
+    CudaPdmOffsetGraph, CudaPyramidPupils, CudaPyramidReconstructor, CudaVdmShapeOffset,
+    CudaVectorGraph, Error,
     cublas::Blas,
     driver::{
         DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_stream,
@@ -49,6 +50,8 @@ pub enum CudaGroupInput {
 pub enum CudaGroupStage {
     Calibration(Box<CudaHostGraph<u16, f32>>),
     Copy(Box<CudaHostGraph<f32, f32>>),
+    Selection(Box<CudaHostGraph<f32, f32>>),
+    Leaky(Box<CudaLeakyIntegrator>),
     Pupils(Box<CudaPyramidPupils>),
     Reconstructor(Box<CudaPyramidReconstructor>),
     Controller(Box<CudaClosedLoopIntegrator>),
@@ -302,6 +305,7 @@ impl CudaGroupStage {
                 Ok(step)
             }
             Self::Copy(d) => d.group_step(false),
+            Self::Selection(d) => d.selection_step(),
             Self::Pupils(d) => d.group_step(
                 phase,
                 execution,
@@ -336,6 +340,7 @@ impl CudaGroupStage {
                 Ok(step)
             }
             Self::Controller(d) => d.group_step(phase),
+            Self::Leaky(d) => d.group_step(phase),
             Self::Biquad(d) => d.group_step(phase),
             Self::Dense(d) => d.group_step(phase, gemv.is_some()),
             Self::Vector(d) => d.group_step(phase),
@@ -351,6 +356,7 @@ impl CudaGroupStage {
         match self {
             Self::Pupils(d) => d.reset(),
             Self::Controller(d) => d.reset(),
+            Self::Leaky(d) => d.reset(),
             Self::Biquad(d) => d.reset(),
             Self::Command(d) => d.reset(),
             _ => {}
@@ -362,6 +368,7 @@ impl CudaGroupStage {
             Self::Pupils(d) => d.group_publication_slot(),
             Self::Reconstructor(d) => d.group_publication_slot(),
             Self::Controller(d) => d.group_publication_slot(),
+            Self::Leaky(d) => d.group_publication_slot(),
             Self::Biquad(d) => d.group_publication_slot(),
             Self::Dense(d) => d.group_publication_slot(),
             Self::Vector(d) => d.group_publication_slot(),
@@ -369,7 +376,7 @@ impl CudaGroupStage {
             Self::Projection(d) => d.group_publication_slot(),
             Self::Offset(d) => d.group_publication_slot(),
             Self::Command(d) => d.replay.group_publication_slot(),
-            Self::Calibration(_) | Self::Copy(_) => None,
+            Self::Calibration(_) | Self::Copy(_) | Self::Selection(_) => None,
         }
     }
 
@@ -378,6 +385,7 @@ impl CudaGroupStage {
             Self::Pupils(d) => d.accept_group_slot(slot),
             Self::Reconstructor(d) => d.accept_group_slot(slot),
             Self::Controller(d) => d.accept_group_slot(slot),
+            Self::Leaky(d) => d.accept_group_slot(slot),
             Self::Biquad(d) => d.accept_group_slot(slot),
             Self::Dense(d) => d.accept_group_slot(slot),
             Self::Vector(d) => d.accept_group_slot(slot),
@@ -385,17 +393,18 @@ impl CudaGroupStage {
             Self::Projection(d) => d.accept_group_slot(slot),
             Self::Offset(d) => d.accept_group_slot(slot),
             Self::Command(d) => d.replay.accept_group_slot(slot),
-            Self::Calibration(_) | Self::Copy(_) => {}
+            Self::Calibration(_) | Self::Copy(_) | Self::Selection(_) => {}
         }
     }
 
     fn device(&mut self) -> &mut (dyn Any + Send) {
         match self {
             Self::Calibration(d) => d.as_mut(),
-            Self::Copy(d) => d.as_mut(),
+            Self::Copy(d) | Self::Selection(d) => d.as_mut(),
             Self::Pupils(d) => d.as_mut(),
             Self::Reconstructor(d) => d.as_mut(),
             Self::Controller(d) => d.as_mut(),
+            Self::Leaky(d) => d.as_mut(),
             Self::Biquad(d) => d.as_mut(),
             Self::Dense(d) => d.as_mut(),
             Self::Vector(d) => d.as_mut(),
@@ -448,7 +457,11 @@ impl Boundary {
         for (index, node) in nodes.iter().enumerate() {
             let (prior, current) = steps.split_at_mut(index);
             let step = &mut current[0];
-            let is_copy = matches!(node.stage, CudaGroupStage::Copy(_));
+            // An identity selection shares the same immutable port as a copy.
+            let is_copy = matches!(
+                node.stage,
+                CudaGroupStage::Copy(_) | CudaGroupStage::Selection(_)
+            ) && step.kernels.is_empty();
             if step.stream.context().cu_ctx() != self.status.stream().context().cu_ctx()
                 || (index != 0 && matches!(node.stage, CudaGroupStage::Calibration(_)))
                 || node.inputs.len()

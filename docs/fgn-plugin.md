@@ -157,11 +157,20 @@ connected nodes from the same library in processing order. The CUDA plugin
 accepts a fixed-shape, complete-frame chain with one external data input
 on the first node. Other data inputs must be earlier FP32 outputs or a
 one-frame controller feedback link from a projection or a vector combination
-in the same group. Supported operations are calibration from UInt16, pyramid
-pupil imaging and reconstruction, dense vector reconstruction, biquad cascades,
-vector offsets and linear combinations, closed-loop correction and integration,
-mirror projection in either direction, VDM shape offsets, system flat,
-engineering offsets, PDM and tip/tilt command conditioning, and FP32 array copy.
+in the same group. Supported operations are calibration from UInt16, FP32 pixel
+selection, leaky integration, pyramid pupil imaging and reconstruction,
+dense vector reconstruction, biquad cascades, vector offsets and linear
+combinations, closed-loop correction and integration, mirror projection in
+either direction, VDM shape offsets, system flat, engineering offsets, PDM
+and tip/tilt command conditioning, and FP32 array copy.
+
+A selection that addresses every input element in order shares the input
+buffer. Other masks gather directly on the device. The leaky integrator
+uses its construction state after reset and its accepted state thereafter.
+A non-finite value selected for dense reconstruction remains a process
+error. The group requests ordinary replay before publishing any candidate.
+On a live filter chain this error can stop the stream.
+
 The plugin can publish fixed correction roles and current offsets from the
 adopted science plans. Input-dependent scheduling, priming, measurement sources
 and acquisition-triggered resets require ordinary execution. Sample rejection

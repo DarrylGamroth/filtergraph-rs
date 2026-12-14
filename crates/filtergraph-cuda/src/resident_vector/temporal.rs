@@ -829,7 +829,19 @@ impl CudaClosedLoopIntegrator {
         step.outputs.push(slice(&controller.state[phase.slot]));
         Ok(step)
     }
+}
 
+impl CudaLeakyIntegrator {
+    pub(crate) fn group_step(
+        &self,
+        phase: crate::group::Phase,
+    ) -> Result<crate::group::Step<'_>, Error> {
+        self.replay
+            .group_step(phase, &self.replay.prepared.buffers.input)
+    }
+}
+
+impl<P> CudaIntegrator<P> {
     pub(crate) fn group_publication_slot(&mut self) -> Option<&mut usize> {
         self.replay.group_publication_slot()
     }
