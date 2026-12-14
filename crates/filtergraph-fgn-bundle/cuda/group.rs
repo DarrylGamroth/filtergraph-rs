@@ -307,6 +307,8 @@ unsafe fn capture_named(node: &abi::GroupNode, direct: bool) -> Result<Captured,
     declarations!(
         PixelCalibrationU16F32 => Calibration,
         NdarrayCopyF32 => Copy,
+        PixelSelectionF32 => Selection,
+        LeakyIntegratorF32 => Leaky,
         PyramidPupilImageF32 => Pupils,
         PyramidPupilReconstructorF32 => Reconstructor,
         ClosedLoopCorrectionF32 => Controller,

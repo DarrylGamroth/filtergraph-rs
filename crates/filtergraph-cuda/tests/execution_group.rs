@@ -1426,3 +1426,159 @@ fn worker_teardown_with_outstanding_input() {
         drop(worker);
     }
 }
+
+fn selection(plan: &filtergraph_algorithms::PixelSelectionPlan<f32>) -> CudaGroupStage {
+    let mut builder = CudaGraphBuilder::new(0).unwrap();
+    let input = builder.input_f32(plan.image_extent()).unwrap();
+    let selected = builder.pixel_selection_f32(&input, plan).unwrap();
+    CudaGroupStage::Selection(Box::new(builder.build_host(input, selected).unwrap()))
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn grouped_selection_preserves_order_padding_and_fanout() {
+    use filtergraph_algorithms::PixelSelectionPlan;
+
+    // The first selection skips the prefix and row padding. Only the second
+    // is an identity. Its output feeds another gather and a visible tap.
+    let mut nodes = Vec::new();
+    for (i, plan) in [
+        PixelSelectionPlan::with_layout((2, 2), [true; 4], 3, 1).unwrap(),
+        PixelSelectionPlan::new((2, 2), [true; 4]).unwrap(),
+        PixelSelectionPlan::new((2, 2), [false, true, true, false]).unwrap(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        nodes.push(CudaGroupNode {
+            stage: selection(plan),
+            inputs: vec![if i == 0 {
+                External
+            } else {
+                Link {
+                    node: i - 1,
+                    port: 0,
+                }
+            }],
+            outputs: vec![true],
+        });
+    }
+    let mut group = CudaExecutionGroup::new(0, nodes).unwrap();
+    for i in [1., 7.] {
+        assert!(
+            group
+                .process_f32(&[f32::NAN, i, 2., f32::INFINITY, 3., 4.])
+                .unwrap()
+        );
+        assert_eq!(group.output(0, 0).unwrap(), [i, 2., 3., 4.]);
+        assert_eq!(group.output(1, 0).unwrap(), [i, 2., 3., 4.]);
+        assert_eq!(group.output(2, 0).unwrap(), [2., 3.]);
+    }
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn selected_pixels_integrate_only_once_across_rejection_and_reset() {
+    use filtergraph_algorithms::{LeakyIntegratorError, LeakyIntegratorPlan, PixelSelectionPlan};
+    use filtergraph_cuda::CudaLeakyIntegrator;
+
+    let mask = PixelSelectionPlan::new((1, 2), [true; 2]).unwrap();
+    let plan = LeakyIntegratorPlan::new(2., 0.5).unwrap();
+    for (invalid, expected) in [
+        (f32::NAN, LeakyIntegratorError::NonFiniteInput),
+        (f32::MAX, LeakyIntegratorError::NonFiniteOutput),
+    ] {
+        let integrator = CudaLeakyIntegrator::new(0, &plan, 2, 4.).unwrap();
+        let mut group = CudaExecutionGroup::new(
+            0,
+            vec![
+                CudaGroupNode {
+                    stage: selection(&mask),
+                    inputs: vec![External],
+                    outputs: vec![false],
+                },
+                CudaGroupNode {
+                    stage: CudaGroupStage::Leaky(Box::new(integrator)),
+                    inputs: vec![Link { node: 0, port: 0 }],
+                    outputs: vec![true],
+                },
+            ],
+        )
+        .unwrap();
+        for _ in 0..2 {
+            group.reset();
+            for output in [[4., 6.], [4., 7.], [4., 7.5]] {
+                assert!(group.process_f32(&[1., 2.]).unwrap());
+                assert_eq!(group.output(1, 0).unwrap(), output);
+            }
+        }
+        // The host retries in declaration order. No candidate is visible,
+        // and the valid first lane of the rejected frame must not advance.
+        let bad = [3., invalid];
+        assert!(!group.process_f32(&bad).unwrap());
+        assert!(group.output(1, 0).is_none());
+        let standalone = group
+            .standalone(1)
+            .unwrap()
+            .downcast_mut::<CudaLeakyIntegrator>()
+            .unwrap();
+        standalone.upload_input(&bad).unwrap();
+        assert!(matches!(standalone.process(), Err(Error::LeakyIntegrator(e)) if e == expected));
+        let mut output = [0.; 2];
+        standalone.download_output(&mut output).unwrap();
+        assert_eq!(output, [4., 7.5]);
+        standalone.upload_input(&[0.; 2]).unwrap();
+        standalone.process().unwrap();
+        standalone.download_output(&mut output).unwrap();
+        assert_eq!(output, [2., 3.75]);
+    }
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn leaky_prefix_advances_once_on_retry_and_never_on_expiry() {
+    use filtergraph_algorithms::{AlgorithmInput, LeakyIntegratorPlan};
+    use filtergraph_cuda::CudaLeakyIntegrator;
+
+    let node = |gain, pole, input| {
+        let plan = LeakyIntegratorPlan::new(gain, pole).unwrap();
+        let device = CudaLeakyIntegrator::new(0, &plan, 2, 0.).unwrap();
+        CudaGroupNode {
+            stage: CudaGroupStage::Leaky(Box::new(device)),
+            inputs: vec![input],
+            outputs: vec![true],
+        }
+    };
+    let nodes = vec![
+        node(1., 1., External),
+        node(2., 0., Link { node: 0, port: 0 }),
+    ];
+    let group = CudaExecutionGroup::new(0, nodes).unwrap();
+    let mut worker = CudaGroupWorker::new(group).unwrap();
+    for (input, result) in [
+        ([1., 2.], GroupCompletion::Published),
+        ([3., 4.], GroupCompletion::Discarded),
+        ([1., 1.], GroupCompletion::Published),
+        ([f32::MAX, 1.], GroupCompletion::Retry),
+    ] {
+        assert!(worker.try_submit(AlgorithmInput::F32(&input)).unwrap());
+        if result == GroupCompletion::Discarded {
+            worker.expire();
+        }
+        assert_eq!(await_group(&mut worker).unwrap(), result);
+    }
+    // The second node overflowed. The first has not yet committed that input.
+    let mut group = worker.into_retry_group().ok().unwrap();
+    let prefix = group
+        .standalone(0)
+        .unwrap()
+        .downcast_mut::<CudaLeakyIntegrator>()
+        .unwrap();
+    let mut output = [0.; 2];
+    prefix.download_output(&mut output).unwrap();
+    assert_eq!(output, [2., 3.]);
+    prefix.upload_input(&[f32::MAX, 1.]).unwrap();
+    prefix.process().unwrap();
+    prefix.download_output(&mut output).unwrap();
+    assert_eq!(output, [f32::MAX, 4.]);
+}
