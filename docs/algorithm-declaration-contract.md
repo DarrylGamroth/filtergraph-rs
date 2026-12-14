@@ -415,6 +415,12 @@ the deployment adapter MUST project that value onto standard output metadata.
 Ordinary one-call/one-output declarations MUST continue to complete without
 additional author code.
 
+A progressive reconstructor MUST retire its interrupted acquisition on
+deactivation or a transport rejection notification. Its `abandon_sample`
+hook preserves accepted normalization and controller history. The hook
+runs under the processing restrictions. It may mark outstanding work for
+retirement before a later packet reuses the storage.
+
 Every port whose cadence differs from the declaration's base deployment rate
 MUST state an exact positive rational ratio. The adapter MUST reduce and
 overflow-check the resulting rate. Rate conversion changes scheduling and

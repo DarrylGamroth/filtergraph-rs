@@ -546,8 +546,14 @@ impl Execution for SccPixelResidualF32 {
     }
 }
 
-// Block declarations run as standalone FIFO nodes. They own a single
-// acquisition and publish only the terminal transaction.
+fn readout_failure(error: Error) -> Failure {
+    match error {
+        Error::PyramidPixels(_) | Error::NonFiniteReconstruction => Failure::Rejected,
+        other => Failure::from(other),
+    }
+}
+
+// FIFO nodes own one acquisition and publish only its terminal transaction.
 macro_rules! progressive {
     ($declaration:ty, $prepare:ident, $method:ident $(, $port:ident)*) => {
         impl Execution for $declaration {
@@ -564,13 +570,13 @@ macro_rules! progressive {
                 let result = outputs.take()?;
                 inputs.finish()?;
                 outputs.finish()?;
-                device.$method(block, sample, $($port,)* result).map_err(|error| match error {
-                    Error::PyramidPixels(_) | Error::NonFiniteReconstruction => Failure::Rejected,
-                    other => Failure::from(other),
-                })
+                device.$method(block, sample, $($port,)* result).map_err(readout_failure)
             }
             fn inherit(next: &mut Self::Device, previous: &Self::Device) -> Result<(), Error> {
                 next.inherit_history(previous)
+            }
+            fn abandon_sample_device(device: &mut Self::Device) {
+                device.abandon_sample();
             }
             fn clear(device: &mut Self::Device) {
                 // A failed reset permanently faults the owner. Its next call

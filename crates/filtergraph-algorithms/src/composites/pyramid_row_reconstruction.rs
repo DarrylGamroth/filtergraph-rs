@@ -698,6 +698,7 @@ crate::filtergraph_algorithm! {
         reset |_plan, workspace| {
             workspace.reset();
         }
+        abandon_sample |workspace| { workspace.plan_adopted(); }
         plan_adopted |_plan, workspace| {
             workspace.plan_adopted();
         }

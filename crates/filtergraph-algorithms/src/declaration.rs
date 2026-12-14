@@ -1753,6 +1753,10 @@ pub trait AlgorithmDeclaration: Sized + 'static {
         outputs: AlgorithmOutputs<'_, '_>,
     ) -> Result<AlgorithmProcessResult, Self::ProcessError>;
 
+    /// Retire an interrupted multi-call sample without resetting accepted history.
+    /// Called on the serialized data loop, so this must not allocate or wait.
+    fn abandon_sample(_workspace: &mut Self::Workspace) {}
+
     /// Reset persistent mathematical history at a serialized lifecycle boundary.
     fn reset(_plan: &Self::Plan, _workspace: &mut Self::Workspace) {}
 
@@ -2038,6 +2042,7 @@ macro_rules! filtergraph_algorithm {
             $(reset |$reset_plan:ident, $reset_workspace:ident| $reset:block
                 $(data_loop_reset = $data_loop_reset:literal;)?
             )?
+            $(abandon_sample |$interrupted_workspace:ident| $interrupted:block)?
             $(plan_adopted |$adopted_plan:ident, $adopted_workspace:ident| $adopted:block)?
         }
     ) => {
@@ -2231,6 +2236,12 @@ macro_rules! filtergraph_algorithm {
                     $reset_workspace: &mut Self::Workspace,
                 ) {
                     $reset
+                }
+            )?
+
+            $(
+                fn abandon_sample($interrupted_workspace: &mut Self::Workspace) {
+                    $interrupted
                 }
             )?
 

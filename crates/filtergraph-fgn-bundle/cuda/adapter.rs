@@ -44,6 +44,7 @@ pub(super) trait Execution:
 
     // Reset host-side replay state. Device work belongs in execute.
     fn clear(_device: &mut Self::Device) {}
+    fn abandon_sample_device(_device: &mut Self::Device) {}
 }
 
 #[derive(Debug)]
@@ -173,6 +174,14 @@ impl<D: Execution> AlgorithmDeclaration for Cuda<D> {
             .map_err(|_| DeclarationParameterError::Algorithm(Invalid))?;
         plan.replacement(scientific)
             .map_err(DeclarationParameterError::Algorithm)
+    }
+
+    fn abandon_sample(state: &mut Self::Workspace) {
+        if let Some(member) = &state.group {
+            member.abandon_sample();
+        } else if let Some(device) = &mut state.device {
+            D::abandon_sample_device(device.get_mut());
+        }
     }
 
     fn reset(_: &Self::Plan, state: &mut Self::Workspace) {

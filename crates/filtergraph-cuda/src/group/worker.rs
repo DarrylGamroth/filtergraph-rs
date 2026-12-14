@@ -99,7 +99,7 @@ impl CudaGroupWorker {
         group: CudaExecutionGroup,
         on_ready: impl Fn() + Send + 'static,
     ) -> std::io::Result<Self> {
-        if group.faulted || group.fallback {
+        if group.faulted || group.fallback || group.is_progressive() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "group unavailable for captured replay",

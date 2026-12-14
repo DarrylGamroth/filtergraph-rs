@@ -3179,6 +3179,39 @@ fn generated_pyramid_row_reconstructor_uses_workers_before_terminal_publication(
         assert_eq!(actual_pixels, [-7.0; SELECTED_PIXELS]);
         assert_eq!(actual_reconstructed, [-7.0; RECONSTRUCTED]);
 
+        // An otherwise valid terminal block cannot revive a partial
+        // acquisition retired by transport rejection or a stop/start.
+        row_block.fill(1.0);
+        for sequence in [91, 92] {
+            for first_row in (0..ROWS).step_by(BLOCK_ROWS) {
+                let last = first_row + BLOCK_ROWS == ROWS;
+                if last {
+                    if sequence == 91 {
+                        assert_eq!(descriptor.deactivate.unwrap()(instance), 0);
+                        assert_eq!(descriptor.activate.unwrap()(instance), 0);
+                    } else {
+                        descriptor.sample_rejected.unwrap()(instance);
+                    }
+                }
+                let header = &mut *input_meta.data.cast::<abi::SpaMetaHeader>();
+                header.seq = sequence;
+                header.offset = first_row as u32;
+                header.flags = if last { abi::META_HEADER_MARKER } else { 0 };
+                (*input_data.chunk).size = size_of_val(&row_block) as u32;
+                assert_eq!(
+                    process(
+                        instance,
+                        inputs.as_ptr(),
+                        inputs.len() as u32,
+                        outputs.as_mut_ptr(),
+                        outputs.len() as u32
+                    ),
+                    0
+                );
+                assert_eq!(reconstructed_chunk.size, 0);
+            }
+        }
+
         for sequence in 1..=2 {
             let image = (0..ROWS * COLUMNS)
                 .map(|index| index as f32 + sequence as f32 * 0.25 + 1.0)

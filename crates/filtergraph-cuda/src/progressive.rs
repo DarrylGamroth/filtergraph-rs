@@ -41,9 +41,11 @@ pub(crate) struct Pipeline {
     reconstruction: Arc<Stream>,
     uploaded: Event,
     measured: Event,
-    _status: DeviceBuffer<u32>,
+    device_status: DeviceBuffer<u32>,
     status: PinnedHostBuffer<u32>,
     output: PinnedHostBuffer<f32>,
+    result: [u64; 2],
+    publish_result: bool,
     pending: bool,
 }
 
@@ -177,9 +179,11 @@ impl Pipeline {
             reconstruction: stream.clone(),
             uploaded: context.new_event()?,
             measured: context.new_event()?,
-            _status: status,
+            device_status: status,
             status: host_status,
             output,
+            result: [result.cu_deviceptr(), result.len() as u64],
+            publish_result: true,
             readback,
             pupils,
             pending: false,
@@ -353,6 +357,13 @@ impl CudaProgressiveReadout {
         Ok(())
     }
 
+    /// Retire a partial acquisition. The next initial packet drains pending
+    /// streams before reusing their buffers. No device work or wait here.
+    pub fn abandon_sample(&mut self) {
+        self.frame.abandon();
+        self.first = None;
+    }
+
     /// Discard partial work and reset normalization history. Device errors
     /// permanently fault this owner, including a failed reset.
     pub fn reset(&mut self) -> Result<(), Error> {
@@ -372,6 +383,36 @@ impl CudaProgressiveReadout {
         self.gain = None;
         self.faulted = false;
         Ok(())
+    }
+
+    // The group retains this owner for the lifetime of the captured suffix.
+    // An unobserved reconstruction needs only the block status words on host.
+    pub(crate) fn bind_group(&mut self, stream: &Stream, visible: bool) -> Result<[u64; 2], Error> {
+        self.reset()?;
+        let p = &mut self.resources.as_mut().unwrap().pipeline;
+        if p.reconstruction.context().cu_ctx() != stream.context().cu_ctx() {
+            return Err(Error::Invalid("progressive group context mismatch"));
+        }
+        if !visible {
+            let _guard = lock_lifecycle();
+            p.readback = capture(&p.reconstruction, || {
+                // SAFETY: Both status allocations belong to the pipeline, have
+                // one word per block and outlive the synchronized terminal replay.
+                unsafe {
+                    memcpy_dtoh_async(
+                        p.status.as_mut_ptr(),
+                        p.device_status.cu_deviceptr(),
+                        p.status.len(),
+                        &p.reconstruction,
+                    )?;
+                }
+                Ok(())
+            })?;
+            p.readback.upload()?;
+            p.reconstruction.synchronize()?;
+            p.publish_result = false;
+        }
+        Ok(p.result)
     }
 
     /// Submit one block. Invalid order drops the acquisition. Numerical errors
@@ -397,7 +438,7 @@ impl CudaProgressiveReadout {
         self.process_block(input, sample, output, Some((pixels, mean)))
     }
 
-    fn process_block(
+    pub(crate) fn process_block(
         &mut self,
         input: &[f32],
         sample: Option<SampleMetadata>,
@@ -472,7 +513,9 @@ impl CudaProgressiveReadout {
             pixels.copy_from_slice(&host.pixels);
             mean.copy_from_slice(&host.mean);
         }
-        output.copy_from_slice(&pipeline.output);
+        if pipeline.publish_result {
+            output.copy_from_slice(&pipeline.output);
+        }
         Ok(AlgorithmProcessResult::complete_with_metadata(metadata))
     }
 }

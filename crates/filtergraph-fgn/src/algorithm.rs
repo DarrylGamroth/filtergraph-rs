@@ -2240,6 +2240,9 @@ where
     }
 
     fn process_rejected(&self) {
+        // SAFETY: FGN serializes rejection and deactivation with process.
+        // The rejected process borrow has ended before this notification.
+        D::abandon_sample(unsafe { &mut *self.workspace.get() });
         if let Some(priming) = &self.priming {
             priming.clear();
         }
@@ -2268,9 +2271,7 @@ where
     }
 
     fn deactivate(&self) -> Result<(), i32> {
-        if let Some(priming) = &self.priming {
-            priming.clear();
-        }
+        self.process_rejected();
         Ok(())
     }
 
