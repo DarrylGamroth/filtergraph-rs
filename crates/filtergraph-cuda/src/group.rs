@@ -12,13 +12,15 @@ pub use worker::{CudaGroupWorker, GroupCompletion};
 use std::{any::Any, sync::Arc};
 
 use cuda_core::{DriverError, bytemuck::cast_slice};
-use filtergraph_algorithms::{AlgorithmInput, GemvError, PyramidPixelError};
+use filtergraph_algorithms::{
+    AlgorithmInput, AlgorithmProcessResult, GemvError, PyramidPixelError, SampleMetadata,
+};
 
 use crate::{
     CudaBiquadCascade, CudaClosedLoopIntegrator, CudaCommandConditioning,
     CudaDenseVectorReconstructor, CudaHostGraph, CudaLeakyIntegrator, CudaMirrorProjection,
-    CudaPdmOffsetGraph, CudaPyramidPupils, CudaPyramidReconstructor, CudaVdmShapeOffset,
-    CudaVectorGraph, Error,
+    CudaPdmOffsetGraph, CudaProgressiveReadout, CudaPyramidPupils, CudaPyramidReconstructor,
+    CudaVdmShapeOffset, CudaVectorGraph, Error,
     cublas::Blas,
     driver::{
         DeviceBuffer, Function, Graph, PinnedHostBuffer, Stream, capture, kernel_stream,
@@ -417,6 +419,7 @@ impl CudaGroupStage {
 }
 
 struct Boundary {
+    resident: Option<Slice>,
     raw: bool,
     input: PinnedHostBuffer<u8>,
     status: DeviceBuffer<u32>,
@@ -435,6 +438,7 @@ impl Boundary {
                 size_of::<f32>()
             };
         Ok(Self {
+            resident: None,
             raw,
             input: pinned(stream.context(), bytes)?,
             status: DeviceBuffer::zeroed(stream, nodes.len())?,
@@ -473,6 +477,10 @@ impl Boundary {
             }
             match node.inputs[0] {
                 CudaGroupInput::External if index == 0 => {
+                    if let Some(source) = self.resident {
+                        step.bind(step.input, source)?;
+                        step.input = source;
+                    }
                     if is_copy {
                         step.outputs[0] = step.input;
                     }
@@ -584,12 +592,14 @@ impl Boundary {
             // SAFETY: The validated root determines both spans. Each status
             // operand points at one word of this retained allocation.
             unsafe {
-                memcpy_htod_async(
-                    steps[0].input[0],
-                    self.input.as_ptr(),
-                    self.input.len(),
-                    stream,
-                )?;
+                if self.resident.is_none() {
+                    memcpy_htod_async(
+                        steps[0].input[0],
+                        self.input.as_ptr(),
+                        self.input.len(),
+                        stream,
+                    )?;
+                }
                 memset_d8_async(
                     self.status.cu_deviceptr(),
                     0xff,
@@ -713,6 +723,8 @@ struct Prepared {
     _execution: Vec<DeviceBuffer<u32>>,
     boundary: Boundary,
     ingress: Option<PupilIngress>,
+    // Drop the executable graphs before their bound reconstruction storage.
+    readout: Option<Box<CudaProgressiveReadout>>,
 }
 
 impl Prepared {
@@ -793,11 +805,42 @@ impl CudaExecutionGroup {
     /// Prepare a connected sequence from fresh operations on a single device.
     /// Only the first stage may read an external data input. Projected feedback
     /// edges are delayed by one accepted frame.
-    pub fn new(device: usize, mut nodes: Vec<CudaGroupNode>) -> Result<Self, Error> {
+    pub fn new(device: usize, nodes: Vec<CudaGroupNode>) -> Result<Self, Error> {
+        Self::prepare(device, nodes, None, false)
+    }
+
+    /// Bind a progressive reconstruction directly to a controller. Only a
+    /// complete, valid acquisition runs the suffix and advances its delay.
+    /// The caller must reset the group after a fatal controller error.
+    pub fn new_progressive(
+        device: usize,
+        nodes: Vec<CudaGroupNode>,
+        readout: Box<CudaProgressiveReadout>,
+        visible: bool,
+    ) -> Result<Self, Error> {
+        if !matches!(
+            nodes.first().map(|n| &n.stage),
+            Some(CudaGroupStage::Controller(_))
+        ) {
+            return Err(Error::Invalid("expected a controller after the readout"));
+        }
+        Self::prepare(device, nodes, Some(readout), visible)
+    }
+
+    fn prepare(
+        device: usize,
+        mut nodes: Vec<CudaGroupNode>,
+        mut readout: Option<Box<CudaProgressiveReadout>>,
+        visible: bool,
+    ) -> Result<Self, Error> {
         if nodes.len() < 2 {
             return Err(Error::Invalid("a group requires at least two operations"));
         }
         let stream = kernel_stream(device)?;
+        let resident = readout
+            .as_mut()
+            .map(|r| r.bind_group(&stream, visible))
+            .transpose()?;
         let gemvs = GroupGemvs::new(&stream, &mut nodes)?;
         let lifecycle = lock_lifecycle();
         let ingress = PupilIngress::prepare(&nodes, &stream)?;
@@ -844,7 +887,9 @@ impl CudaExecutionGroup {
                     .collect();
             }
             if boundary.is_none() {
-                boundary = Some(Boundary::new(&stream, &nodes, &steps[0])?);
+                let mut io = Boundary::new(&stream, &nodes, &steps[0])?;
+                io.resident = resident;
+                boundary = Some(io);
                 stream.synchronize()?;
             }
             let graph = boundary.as_mut().unwrap().capture(
@@ -870,6 +915,7 @@ impl CudaExecutionGroup {
                 _execution: execution,
                 boundary: boundary.unwrap(),
                 ingress,
+                readout,
             }),
             phase: 0,
             faulted: false,
@@ -936,9 +982,56 @@ impl CudaExecutionGroup {
         self.complete_staged(publication)
     }
 
+    /// Discard pending blocks without changing the accepted gain or delay.
+    pub fn abandon_sample(&mut self) {
+        if let Some(readout) = self.prepared.as_mut().and_then(|p| p.readout.as_mut()) {
+            readout.abandon_sample();
+        }
+    }
+
+    /// Whether this group consumes a resident progressive reconstruction.
+    pub fn is_progressive(&self) -> bool {
+        self.prepared.as_ref().is_some_and(|p| p.readout.is_some())
+    }
+
+    /// Submit a calibrated packet. The output slice is written only if the
+    /// reconstruction was requested at preparation. Optional pupil taps are
+    /// available only for a pyramid readout.
+    pub fn process_progressive(
+        &mut self,
+        input: &[f32],
+        sample: Option<SampleMetadata>,
+        output: &mut [f32],
+        pupils: Option<(&mut [f32], &mut [f32])>,
+    ) -> Result<AlgorithmProcessResult, Error> {
+        if self.faulted || self.fallback {
+            return Err(Error::Invalid("progressive group requires reset"));
+        }
+        let readout = self
+            .prepared
+            .as_mut()
+            .unwrap()
+            .readout
+            .as_mut()
+            .ok_or(Error::Invalid("expected a progressive group"))?;
+        let result = readout.process_block(input, sample, output, pupils)?;
+        if result.is_complete() {
+            self.execute_staged()?;
+            // A private delay cannot be replayed from a stale host buffer.
+            // Admission excludes recoverable errors in the controller suffix.
+            if !self.complete_staged(Publication::Sequential)? {
+                return Err(Error::Invalid("progressive controller failed"));
+            }
+        }
+        Ok(result)
+    }
+
     fn stage(&mut self, raw: bool, input: &[u8]) -> Result<bool, Error> {
         if self.faulted {
             return Err(Error::Faulted);
+        }
+        if self.is_progressive() {
+            return Err(Error::Invalid("expected a progressive packet"));
         }
         if self.fallback {
             self.forget_member_resets();
@@ -1091,6 +1184,12 @@ impl CudaExecutionGroup {
     /// frame when its original devices have been used only for replay.
     pub fn reset(&mut self) {
         if self.faulted || self.standalone_exposed {
+            return;
+        }
+        if let Some(readout) = &mut self.prepared.as_mut().unwrap().readout
+            && readout.reset().is_err()
+        {
+            self.faulted = true;
             return;
         }
         for node in &mut self.prepared.as_mut().unwrap().nodes {

@@ -165,11 +165,30 @@ withdraws every output and preserves the previous successful normalization.
 Start again at offset zero. The next complete result marks discontinuity.
 A device fault requires replacing the owner.
 
-These conditional nodes run individually. Their sensing and accumulation
-stay on the GPU between blocks. Terminal results return to the host,
-including both pupil diagnostics for the pyramid declarations. A separate
-CUDA controller node uploads its input again. Leave execution groups off
-for a chain using this path.
+With `execution-groups = true`, a host supporting
+`spa_fgn_prepare_progressive_group` can bind the terminal reconstruction
+directly to a closed-loop controller. The whole chain must come from the
+same CUDA library. A single row or readout reconstructor gates the chain.
+Its final vector must feed the controller directly. The remaining nodes
+must depend on that controller. A second external data source, another
+conditional boundary, an independently rejecting suffix or an unsupported
+stage keeps the ordinary callbacks and host links.
+
+The host still runs member callbacks in order. Only a complete, accepted
+acquisition launches the controller graph. The controller reads the device
+reconstruction after the terminal stream completes. No intermediate vector
+returns through host memory. A public reconstruction tap requests a download.
+Requesting either pyramid diagnostic downloads both. The block status and
+controller status return to the host for validation. A private feedback
+binding keeps its payload in alternating device slots. An ordinary feedback
+binding also materializes its host payload. Deactivation or input rejection
+retires partial work and keeps the accepted gain and feedback. Reset clears
+history. A fatal suffix error requires reset before further replay. Whole-graph
+asynchronous publication remains limited to complete-frame inputs.
+
+On a host without the progressive entry point the standalone CUDA nodes
+return terminal results through host ports, including both pyramid
+diagnostics. Each downstream CUDA node uploads its input again.
 
 ### Connected CUDA replay
 
@@ -208,7 +227,7 @@ can defer rejection to the dense node after a private, stateless selection,
 copy or calibration prefix. Other prefixes require ordinary replay.
 
 The plugin can publish fixed correction roles and current offsets from the
-adopted science plans. Input-dependent scheduling, priming, measurement sources
+adopted science plans. Other input-dependent scheduling, priming, measurement sources
 and acquisition-triggered resets require ordinary execution. Sample rejection
 requires explicit host and plugin support for grouping, described below.
 A mixed CPU/CUDA chain can group a compatible CUDA segment.
@@ -239,7 +258,7 @@ observation can share the source download. Its host port retains separate
 storage. A group with at least four distinct host-visible values packs the
 status and outputs for one download. Smaller groups copy the status and
 each value directly. The controller reads the previous constraint feedback
-on the GPU. The plugin also materializes the host feedback bridge for host
+on the GPU. Complete-frame groups also materialize the host feedback bridge for
 scheduling and sequential recovery.
 
 A private detector calibration used solely by the immediately following

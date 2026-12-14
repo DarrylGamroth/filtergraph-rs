@@ -1674,3 +1674,86 @@ fn nonfinite_dense_sample_preserves_captured_history_and_replays() {
         assert_eq!(worker.output(1, 0), None);
     }
 }
+
+#[test]
+#[ignore = "requires a CUDA device and cuBLAS 13"]
+fn progressive_controller_keeps_private_feedback_across_drops_and_rejections() {
+    use filtergraph_algorithms::{
+        PyramidRowReconstructorF32, PyramidRowReconstructorF32Configuration, SampleMetadata,
+    };
+    use filtergraph_cuda::CudaProgressiveReadout;
+    let rows = PyramidRowReconstructorF32::prepare(PyramidRowReconstructorF32Configuration {
+        image_size: (2, 2),
+        row_block_rows: 1,
+        pupil_size: (1, 1),
+        pupil_origins: vec![[0, 0], [0, 1], [1, 0], [1, 1]],
+        pupil_mask: None,
+        reconstructed_count: 2,
+        initial_reconstructor: Some(vec![1., 1., 1., 1., -1., -1., -1., -1.]),
+        reconstructed_schema: schemas::CONTROLLER_RESIDUAL_ERROR_V1.into(),
+    })
+    .unwrap();
+    let sensor = || CudaProgressiveReadout::pyramid_rows(0, rows.plan()).unwrap();
+    for visible in [true, false] {
+        let mut stages = nodes();
+        stages.pop();
+        stages[5].outputs[0] = false;
+        let mut group =
+            CudaExecutionGroup::new_progressive(0, stages, Box::new(sensor()), visible).unwrap();
+        let mut reference = CudaExecutionGroup::new(0, nodes()).unwrap();
+        let mut reader = sensor();
+        let mut tap = [-99.; 2];
+        let mut expected = [0.; 2];
+        assert!(group.process_f32(&[1., 1.]).is_err());
+        let mut clipped = false;
+        for frame in 0..12 {
+            if frame == 8 {
+                group.reset();
+                reference.reset();
+                reader.reset().unwrap();
+                assert!(group.output(3, 0).is_none());
+            }
+            let previous = group.output(3, 0).map(<[f32]>::to_vec);
+            for row in 0..2 {
+                if frame == 4 && row == 1 {
+                    continue;
+                }
+                let sample = Some(SampleMetadata::new(frame, row).with_terminal(row == 1));
+                let value = if (frame, row) == (2, 0) || (frame, row) == (6, 1) {
+                    f32::NAN
+                } else {
+                    (frame + 1) as f32
+                };
+                if frame == 10 && row == 1 {
+                    group.abandon_sample();
+                    reader.abandon_sample();
+                }
+                let before = tap;
+                let result = group.process_progressive(&[value; 2], sample, &mut tap, None);
+                let direct = reader.process(&[value; 2], sample, &mut expected);
+                if matches!(frame, 2 | 6) && row == 1 {
+                    assert!(matches!(result, Err(Error::PyramidPixels(_))));
+                    assert!(matches!(direct, Err(Error::PyramidPixels(_))));
+                } else {
+                    let report = result.unwrap();
+                    assert_eq!(report, direct.unwrap());
+                    assert_eq!(report.is_complete(), row == 1 && frame != 10);
+                    if report.is_complete() {
+                        assert!(reference.process_f32(&expected).unwrap());
+                        assert_eq!(tap, if visible { expected } else { before });
+                        assert_eq!(group.output(0, 1), reference.output(0, 1));
+                        assert_eq!(group.output(3, 0), reference.output(3, 0));
+                        assert!(group.output(5, 0).is_none());
+                        clipped |= reference.output(5, 0).unwrap() != [0.; 2];
+                        continue;
+                    }
+                }
+                assert_eq!(tap, before);
+                assert_eq!(group.output(3, 0), previous.as_deref());
+                assert!(!group.uses_standalone());
+            }
+        }
+        assert!(clipped, "fixture must exercise nonzero feedback");
+        assert!(CudaGroupWorker::new(group).is_err());
+    }
+}

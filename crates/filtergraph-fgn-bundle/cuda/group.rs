@@ -18,7 +18,7 @@ type Shared = Arc<AtomicCell<Option<Box<Device<CudaExecutionGroup>>>>>;
 
 pub(super) struct Member {
     shared: Shared,
-    index: usize,
+    index: Option<usize>,
     outputs: Vec<Output>,
 }
 
@@ -71,7 +71,32 @@ impl Member {
         if group.is_faulted() {
             return Err(Failure::Device);
         }
-        if self.index == 0 && !group.uses_standalone() {
+        let Some(index) = self.index else {
+            let (block, sample) = inputs.take_sample()?;
+            let taps = match self.outputs.as_slice() {
+                [_] => None,
+                [a, b, _] => {
+                    let pixels = outputs.take()?;
+                    let mean = outputs.take()?;
+                    (!matches!((a, b), (Output::Internal, Output::Internal)))
+                        .then_some((pixels, mean))
+                }
+                _ => return Err(Failure::Invalid),
+            };
+            let result = outputs.take()?;
+            inputs.finish()?;
+            outputs.finish()?;
+            let outcome = context::preserve(|| {
+                group
+                    .process_progressive(block, sample, result, taps)
+                    .map_err(super::readout_failure)
+            });
+            if matches!(outcome, Err(Failure::Device)) {
+                group.fault();
+            }
+            return outcome;
+        };
+        if index == 0 && !group.is_progressive() && !group.uses_standalone() {
             let input = if D::NAME == PixelCalibrationU16F32::NAME {
                 AlgorithmInput::U16(inputs.take::<u16>()?)
             } else {
@@ -110,22 +135,22 @@ impl Member {
                     inputs.finish()?;
                     return execute::<D>(
                         group,
-                        self.index,
+                        index,
                         AlgorithmInputs::new(&[input, feedback]),
                         outputs,
                     );
                 }
                 inputs.finish()?;
-                return execute::<D>(group, self.index, AlgorithmInputs::new(&[input]), outputs);
+                return execute::<D>(group, index, AlgorithmInputs::new(&[input]), outputs);
             }
         }
         if group.uses_standalone() {
-            return execute::<D>(group, self.index, inputs, outputs);
+            return execute::<D>(group, index, inputs, outputs);
         }
-        if group.rejected_member() == Some(self.index) {
+        if group.rejected_member() == Some(index) {
             return Err(Failure::Rejected);
         }
-        for (index, (port, source)) in D::PORTS
+        for (port_index, (port, source)) in D::PORTS
             .iter()
             .filter(|port| port.direction() == PortDirection::Output)
             .zip(&self.outputs)
@@ -134,7 +159,7 @@ impl Member {
             match (port.element_type(), source) {
                 (ElementType::F32, Output::Device) => {
                     let output = outputs.take::<f32>()?;
-                    let cached = group.output(self.index, index).ok_or(Failure::Invalid)?;
+                    let cached = group.output(index, port_index).ok_or(Failure::Invalid)?;
                     copy(cached, output)?;
                 }
                 (ElementType::F32, Output::Constant(Constant::F32(values))) => {
@@ -156,11 +181,32 @@ impl Member {
         Ok(AlgorithmProcessResult::complete())
     }
 
+    pub(super) fn abandon_sample(&self) {
+        if self.index.is_none()
+            && let Ok(mut owned) = Borrowed::take(&self.shared)
+        {
+            owned.graph().abandon_sample();
+        }
+    }
+
     pub(super) fn reset(&self) {
         let Ok(mut owned) = Borrowed::take(&self.shared) else {
             return;
         };
-        owned.graph().reset_member(self.index);
+        let group = owned.graph();
+        if !group.is_progressive() {
+            if let Some(index) = self.index {
+                group.reset_member(index);
+            }
+        } else if self.index.is_none()
+            && context::preserve(|| {
+                group.reset();
+                Ok(())
+            })
+            .is_err()
+        {
+            group.fault();
+        }
     }
 }
 
@@ -191,9 +237,10 @@ fn copy<T: Copy>(source: &[T], output: &mut [T]) -> Result<(), Failure> {
     Ok(())
 }
 
-struct Captured {
+struct Captured<S = CudaGroupStage> {
+    recoverable: bool,
     raw: bool,
-    stage: CudaGroupStage,
+    stage: S,
     constant: Option<Constant>,
     workspace: *mut c_void,
     install: unsafe fn(*mut c_void, Member),
@@ -208,11 +255,11 @@ unsafe fn install<D: Execution>(workspace: *mut c_void, member: Member) {
     drop(workspace.device.take());
 }
 
-unsafe fn capture<D: Execution>(
+unsafe fn capture<D: Execution, S>(
     node: &abi::GroupNode,
-    wrap: fn(Box<D::Device>) -> CudaGroupStage,
+    wrap: fn(Box<D::Device>) -> S,
     direct: bool,
-) -> Result<Captured, ()>
+) -> Result<Captured<S>, ()>
 where
     D::Plan: Send + Sync,
     D::ScalarProperties: FgnDeclarationProperties<Plan<D>, D::Parameters>,
@@ -274,6 +321,7 @@ where
                 D::capture(&plan.scientific, plan.initial.clone()).map_err(|_| ())?,
             ));
             Ok(Captured {
+                recoverable: D::RECOVERABLE,
                 raw: D::NAME == PixelCalibrationU16F32::NAME,
                 stage,
                 constant: D::group_constant(&plan.scientific),
@@ -285,21 +333,52 @@ where
     .map_err(|_| ())?
 }
 
-unsafe fn capture_named(node: &abi::GroupNode, direct: bool) -> Result<Captured, ()> {
+fn descriptor_name(node: &abi::GroupNode) -> Result<&'static str, ()> {
     if node.instance.is_null() {
         return Err(());
     }
-    let name = super::filtergraph_algorithm_registry()
+    super::filtergraph_algorithm_registry()
         .and_then(|registry| registry.descriptor_name(node.descriptor))
         .ok_or(())?
         .to_str()
-        .map_err(|_| ())?;
+        .map_err(|_| ())
+}
+
+unsafe fn capture_readout(
+    node: &abi::GroupNode,
+) -> Result<Captured<Box<CudaProgressiveReadout>>, ()> {
+    // SAFETY: The registry selects the matching typed declaration. The
+    // host lends the quiescent instance and port arrays for admission.
+    unsafe {
+        match descriptor_name(node)? {
+            PyramidRowReconstructorF32::NAME => {
+                capture::<PyramidRowReconstructorF32, _>(node, std::convert::identity, false)
+            }
+            PyramidReadoutReconstructorF32::NAME => {
+                capture::<PyramidReadoutReconstructorF32, _>(node, std::convert::identity, false)
+            }
+            ShackHartmannRowReconstructorF32::NAME => {
+                capture::<ShackHartmannRowReconstructorF32, _>(node, std::convert::identity, false)
+            }
+            ShackHartmannReadoutReconstructorF32::NAME => capture::<
+                ShackHartmannReadoutReconstructorF32,
+                _,
+            >(
+                node, std::convert::identity, false
+            ),
+            _ => Err(()),
+        }
+    }
+}
+
+unsafe fn capture_named(node: &abi::GroupNode, direct: bool) -> Result<Captured, ()> {
+    let name = descriptor_name(node)?;
     macro_rules! declarations {
         ($($d:ty => $stage:ident),* $(,)?) => { match name {
             $(<$d>::NAME => {
                 // SAFETY: the registry identifies the exact declaration, and
                 // the host supplies its matching live and quiescent instance.
-                unsafe { capture::<$d>(node, CudaGroupStage::$stage, direct) }
+                unsafe { capture::<$d, _>(node, CudaGroupStage::$stage, direct) }
             },)*
             _ => Err(()),
         } };
@@ -341,11 +420,17 @@ struct PreparedGroup {
     publication: Option<Box<Publication>>,
 }
 
-unsafe fn prepare(nodes: &[abi::GroupNode], direct: bool) -> Result<PreparedGroup, ()> {
+unsafe fn prepare(
+    nodes: &[abi::GroupNode],
+    direct: bool,
+    progressive: bool,
+) -> Result<PreparedGroup, ()> {
     const { assert!(AtomicCell::<Option<Box<Device<CudaExecutionGroup>>>>::is_lock_free()) };
     let mut members = Vec::with_capacity(nodes.len());
     let mut description = Vec::with_capacity(nodes.len());
     let mut raw = false;
+    let mut readout = None;
+    let base = usize::from(progressive);
     for (index, node) in nodes.iter().enumerate() {
         if node.inputs.is_null()
             || !node.inputs.is_aligned()
@@ -372,7 +457,7 @@ unsafe fn prepare(nodes: &[abi::GroupNode], direct: bool) -> Result<PreparedGrou
                 continue;
             }
             links.push(if input.node == abi::GROUP_INPUT_EXTERNAL {
-                if input.flags != 0 {
+                if input.flags != 0 || (progressive && index != 0) {
                     return Err(());
                 }
                 CudaGroupInput::External
@@ -381,9 +466,14 @@ unsafe fn prepare(nodes: &[abi::GroupNode], direct: bool) -> Result<PreparedGrou
                 if producer >= nodes.len() || input.port >= nodes[producer].n_outputs {
                     return Err(());
                 }
-                if input.flags & abi::GROUP_INPUT_FEEDBACK != 0 {
+                if progressive && producer == 0 {
+                    if index != 1 || input.flags != 0 || input.port + 1 != nodes[0].n_outputs {
+                        return Err(());
+                    }
+                    CudaGroupInput::External
+                } else if input.flags & abi::GROUP_INPUT_FEEDBACK != 0 {
                     CudaGroupInput::Feedback {
-                        node: producer,
+                        node: producer - base,
                         port: input.port as usize,
                     }
                 } else {
@@ -391,7 +481,7 @@ unsafe fn prepare(nodes: &[abi::GroupNode], direct: bool) -> Result<PreparedGrou
                         return Err(());
                     }
                     CudaGroupInput::Link {
-                        node: producer,
+                        node: producer - base,
                         port: input.port as usize,
                     }
                 }
@@ -403,8 +493,39 @@ unsafe fn prepare(nodes: &[abi::GroupNode], direct: bool) -> Result<PreparedGrou
         {
             return Err(());
         }
+        if progressive && index == 0 {
+            if links != [CudaGroupInput::External]
+                || outputs
+                    .iter()
+                    .any(|flags| flags & abi::GROUP_OUTPUT_DELAY != 0)
+            {
+                return Err(());
+            }
+            // SAFETY: The root has the same live instance contract as the suffix.
+            let root = unsafe { capture_readout(node) }?;
+            let visible = *outputs.last().ok_or(())? != 0;
+            readout = Some((root.stage, visible));
+            members.push(PreparedMember {
+                workspace: root.workspace,
+                install: root.install,
+                outputs: outputs
+                    .iter()
+                    .map(|&f| {
+                        if f == 0 {
+                            Output::Internal
+                        } else {
+                            Output::Device
+                        }
+                    })
+                    .collect(),
+            });
+            continue;
+        }
         // SAFETY: every node follows the hook's live, typed instance contract.
         let mut capture = unsafe { capture_named(node, direct) }?;
+        if progressive && capture.recoverable {
+            return Err(());
+        }
         if index == 0 {
             raw = capture.raw;
         }
@@ -412,7 +533,7 @@ unsafe fn prepare(nodes: &[abi::GroupNode], direct: bool) -> Result<PreparedGrou
             .iter()
             .enumerate()
             .map(|(port, flags)| {
-                if *flags == 0 {
+                if *flags == 0 || (progressive && *flags == abi::GROUP_OUTPUT_DELAY) {
                     Output::Internal
                 } else if port == 1
                     && let Some(values) = capture.constant.take()
@@ -445,8 +566,13 @@ unsafe fn prepare(nodes: &[abi::GroupNode], direct: bool) -> Result<PreparedGrou
             outputs: device_outputs,
         });
     }
-    let mut group =
-        Device::capture(|| CudaExecutionGroup::new(super::DEVICE, description)).map_err(|_| ())?;
+    let mut group = Device::capture(|| match readout {
+        Some((sensor, visible)) => {
+            CudaExecutionGroup::new_progressive(super::DEVICE, description, sensor, visible)
+        }
+        None => CudaExecutionGroup::new(super::DEVICE, description),
+    })
+    .map_err(|_| ())?;
     let mut published = Vec::new();
     if direct {
         for (node, member) in members.iter().enumerate() {
@@ -484,6 +610,7 @@ unsafe fn prepare(nodes: &[abi::GroupNode], direct: bool) -> Result<PreparedGrou
 unsafe fn admit(
     nodes: &[abi::GroupNode],
     direct: bool,
+    progressive: bool,
 ) -> Result<Option<Box<Publication>>, Failure> {
     let PreparedGroup {
         shared,
@@ -491,7 +618,7 @@ unsafe fn admit(
         publication,
     } = context::preserve(|| {
         // SAFETY: all instances obey the group admission contract.
-        unsafe { prepare(nodes, direct) }.map_err(|_| Failure::Invalid)
+        unsafe { prepare(nodes, direct, progressive) }.map_err(|_| Failure::Invalid)
     })?;
     // The original CUDA context is restored before installing any members.
     for (index, member) in members.into_iter().enumerate() {
@@ -502,7 +629,7 @@ unsafe fn admit(
                 member.workspace,
                 Member {
                     shared: shared.clone(),
-                    index,
+                    index: index.checked_sub(usize::from(progressive)),
                     outputs: member.outputs,
                 },
             );
@@ -669,6 +796,35 @@ pub unsafe extern "C" fn spa_fgn_prepare_group(
     n: u32,
     execution: *mut abi::GroupExecution,
 ) -> i32 {
+    // SAFETY: Forward the complete admission contract unchanged.
+    unsafe { prepare_group(nodes, n, execution, false) }
+}
+
+/// Admit one terminal-only readout followed by a resident controller.
+///
+/// # Safety
+/// As for [`spa_fgn_prepare_group`]. The host additionally guarantees
+/// complete conditional scheduling and lends private delays exclusively
+/// to this group. No member may read a private host delay payload.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn spa_fgn_prepare_progressive_group(
+    nodes: *const abi::GroupNode,
+    n: u32,
+    execution: *mut abi::GroupExecution,
+) -> i32 {
+    if !execution.is_null() || n < 3 {
+        return -abi::ENOTSUP;
+    }
+    // SAFETY: Forward the member-only admission contract unchanged.
+    unsafe { prepare_group(nodes, n, execution, true) }
+}
+
+unsafe fn prepare_group(
+    nodes: *const abi::GroupNode,
+    n: u32,
+    execution: *mut abi::GroupExecution,
+    progressive: bool,
+) -> i32 {
     if nodes.is_null()
         || !nodes.is_aligned()
         || !(2..=1024).contains(&n)
@@ -681,7 +837,7 @@ pub unsafe extern "C" fn spa_fgn_prepare_group(
         // SAFETY: the host lends the initialized nodes and live, quiescent instances.
         let nodes = unsafe { std::slice::from_raw_parts(nodes, n as usize) };
         // SAFETY: each paired instance is live, quiescent and exclusive.
-        unsafe { admit(nodes, direct) }
+        unsafe { admit(nodes, direct, progressive) }
     }));
     match result {
         Ok(Ok(None)) if !direct => 0,
@@ -982,12 +1138,12 @@ mod tests {
         let shared = Arc::new(AtomicCell::new(Some(group)));
         let calibration = Member {
             shared: shared.clone(),
-            index: 0,
+            index: Some(0),
             outputs: vec![Output::Internal],
         };
         let pupils = Member {
             shared: shared.clone(),
-            index: 1,
+            index: Some(1),
             outputs: vec![Output::Device, Output::Device],
         };
         let mut calibrated = [0.; 4];

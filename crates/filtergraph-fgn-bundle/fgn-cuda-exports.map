@@ -3,6 +3,7 @@
         filtergraph_software_version;
         spa_filter_graph_ndarray_plugin_get_interface;
         spa_fgn_prepare_group;
+        spa_fgn_prepare_progressive_group;
         spa_fgn_group_enable_async;
     local:
         *;
