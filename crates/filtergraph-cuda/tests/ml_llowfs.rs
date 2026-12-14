@@ -59,6 +59,55 @@ fn legacy_and_structured_models_match_the_cpu_on_asymmetric_images() {
     }
 }
 
+#[test]
+#[ignore = "requires a CUDA device"]
+fn legacy_statistics_preserve_cancellation_order_and_recover_after_rejection() {
+    use MlLlowfsError::{InvalidFlux, InvalidStandardDeviation, NonFiniteInput};
+
+    let plan = MlLlowfsPlan::new(ML_LLOWFS_MODEL).unwrap();
+    let parameters = vec![0.0; plan.model().parameter_count()];
+    let plan = plan.with_parameters(&parameters).unwrap();
+    let mut workspace = plan.workspace();
+    let mut gpu = CudaMlLlowfs::new(0, &plan).unwrap();
+    let mut modes = vec![0.0; plan.model().mode_count()];
+    // The host image is row-major. The legacy normalization visits columns.
+    let pixel = |i: usize| i % 20 * 20 + i / 20;
+    let mut accepted = [0.0; 400];
+    accepted[pixel(2)] = 16_777_216.0;
+    accepted[pixel(10)] = -16_777_216.0;
+    accepted[pixel(3)] = 1.0;
+    // Elements 2 and 10 cancel before element 3 is added. A serial sum
+    // would lose the unit and reject this exposure.
+    plan.process(&mut modes, &mut workspace, &accepted).unwrap();
+    gpu.upload_input(&accepted).unwrap();
+    gpu.process().unwrap();
+    let published = gpu.output_device_address().unwrap();
+
+    let mut check = |image: &[f32], expected| {
+        assert_eq!(
+            plan.process(&mut modes, &mut workspace, image),
+            Err(expected)
+        );
+        gpu.upload_input(image).unwrap();
+        reject(gpu.process(), expected);
+        assert_eq!(gpu.output_device_address().unwrap(), published);
+    };
+    let mut cancelled = accepted;
+    cancelled[pixel(3)] = 0.0;
+    cancelled[pixel(34)] = 1.0; // same accumulator as element 2
+    check(&cancelled, InvalidFlux);
+    check(&[f32::MAX; 400], InvalidFlux);
+    check(&[1.0; 400], InvalidStandardDeviation);
+    for i in [0, 1, 2, 31, 32, 33, 385, 386, 397, 398, 399] {
+        let mut image = accepted;
+        image[pixel(i)] = if i % 2 == 0 { f32::INFINITY } else { f32::NAN };
+        check(&image, NonFiniteInput);
+    }
+    gpu.upload_input(&accepted).unwrap();
+    gpu.process().unwrap();
+    assert_ne!(gpu.output_device_address().unwrap(), published);
+}
+
 fn reject(
     result: Result<filtergraph_algorithms::AlgorithmProcessResult, Error>,
     wanted: MlLlowfsError,

@@ -2,7 +2,7 @@ use cuda_device::atomic::{AtomicOrdering, DeviceAtomicU32};
 use cuda_device::float::{
     div_rn_f32, fma_rn_f32, fma_rn_f64, sqrt_rn_f32, sqrt_rn_f64, tanh_approx_f32,
 };
-use cuda_device::{DisjointSlice, kernel, launch_contract, thread};
+use cuda_device::{DisjointSlice, kernel, launch_contract, thread, warp};
 
 const NONFINITE_INPUT: u32 = 1;
 const INVALID_FLUX: u32 = 2;
@@ -20,82 +20,106 @@ pub fn ml_llowfs_statistics_f32(
     columns: u32,
     legacy: u32,
 ) {
-    let Some(statistics) = statistics.get_mut(thread::index_1d()) else {
-        return;
-    };
-    let status = &status[0];
-    if image.iter().any(|value| !value.is_finite()) {
-        status.store(NONFINITE_INPUT, AtomicOrdering::Relaxed);
+    let index = thread::index_1d();
+    let lane = index.get();
+    let lanes = if legacy != 0 { 32 } else { 1 };
+    if lane >= lanes {
         return;
     }
     let rows = rows as usize;
     let columns = columns as usize;
     let pixel = |i| image[(i % rows) * columns + i / rows];
-    let flux = if legacy != 0 {
-        legacy_sum(pixel)
+    let result = if legacy != 0 {
+        legacy_statistics(lane, pixel)
     } else {
-        compensated_sum(image.len(), |i| f64::from(pixel(i))) as f32
+        statistics_f64(image, pixel)
     };
-    if !(flux.is_finite() && flux > 0.0) {
-        status.store(INVALID_FLUX, AtomicOrdering::Relaxed);
-        return;
-    }
-    let normalized = |i| div_rn_f32(pixel(i), flux);
-    let (mean, deviation) = if legacy != 0 {
-        let mean = div_rn_f32(legacy_sum(normalized), 400.0);
-        let centered = |i| normalized(i) - mean;
-        let centered_mean = div_rn_f32(legacy_sum(centered), 400.0);
-        let variance = div_rn_f32(
-            legacy_sum(|i| {
-                let d = centered(i) - centered_mean;
-                d * d
-            }),
-            399.0,
-        );
-        (f64::from(mean), sqrt_rn_f32(variance))
-    } else {
-        let mean = compensated_sum(image.len(), |i| f64::from(normalized(i))) / image.len() as f64;
-        let mut squares = 0.0;
-        for i in 0..image.len() {
-            let d = f64::from(normalized(i)) - mean;
-            squares = fma_rn_f64(d, d, squares);
+    if let Some(output) = statistics.get_mut(index) {
+        match result {
+            Ok(values) => *output = values,
+            Err(reason) => status[0].store(reason, AtomicOrdering::Relaxed),
         }
-        (mean, sqrt_rn_f64(squares / (image.len() - 1) as f64) as f32)
-    };
-    if !(deviation.is_finite() && deviation > 0.0) {
-        status.store(INVALID_DEVIATION, AtomicOrdering::Relaxed);
-        return;
     }
-    *statistics = [f64::from(flux), mean, f64::from(deviation)];
 }
 
-// Preserve the 400-element legacy SimpleChains preset's qualified CPU reduction order.
 #[inline(always)]
-fn legacy_sum(value: impl Fn(usize) -> f32) -> f32 {
-    let mut lanes = [[-0.0_f32; 8]; 4];
-    lanes[0][0] = value(0) + value(1);
+fn statistics_f64(image: &[f32], pixel: impl Fn(usize) -> f32) -> Result<[f64; 3], u32> {
+    if image.iter().any(|value| !value.is_finite()) {
+        return Err(NONFINITE_INPUT);
+    }
+    let flux = compensated_sum(image.len(), |i| f64::from(pixel(i))) as f32;
+    if !(flux.is_finite() && flux > 0.0) {
+        return Err(INVALID_FLUX);
+    }
+    let normalized = |i| div_rn_f32(pixel(i), flux);
+    let mean = compensated_sum(image.len(), |i| f64::from(normalized(i))) / image.len() as f64;
+    let mut squares = 0.0;
+    for i in 0..image.len() {
+        let d = f64::from(normalized(i)) - mean;
+        squares = fma_rn_f64(d, d, squares);
+    }
+    statistics_result(
+        flux,
+        mean,
+        sqrt_rn_f64(squares / (image.len() - 1) as f64) as f32,
+    )
+}
+
+#[inline(always)]
+fn statistics_result(flux: f32, mean: f64, deviation: f32) -> Result<[f64; 3], u32> {
+    if !(deviation.is_finite() && deviation > 0.0) {
+        return Err(INVALID_DEVIATION);
+    }
+    Ok([f64::from(flux), mean, f64::from(deviation)])
+}
+
+#[inline(always)]
+fn legacy_statistics(lane: usize, pixel: impl Fn(usize) -> f32) -> Result<[f64; 3], u32> {
+    let invalid = (lane..400).step_by(32).any(|i| !pixel(i).is_finite());
+    if warp::any(invalid) {
+        return Err(NONFINITE_INPUT);
+    }
+    let flux = legacy_sum(lane, &pixel);
+    if !(flux.is_finite() && flux > 0.0) {
+        return Err(INVALID_FLUX);
+    }
+    let normalized = |i| div_rn_f32(pixel(i), flux);
+    let mean = div_rn_f32(legacy_sum(lane, &normalized), 400.0);
+    let centered = |i| normalized(i) - mean;
+    let centered_mean = div_rn_f32(legacy_sum(lane, &centered), 400.0);
+    let variance = div_rn_f32(
+        legacy_sum(lane, |i| {
+            let d = centered(i) - centered_mean;
+            d * d
+        }),
+        399.0,
+    );
+    statistics_result(flux, f64::from(mean), sqrt_rn_f32(variance))
+}
+
+// One warp reproduces the four eight-lane accumulators in the SimpleChains
+// 400-pixel reduction. All lanes participate in every shuffle. Lane zero
+// broadcasts each result before the next dependent reduction starts.
+#[inline(always)]
+fn legacy_sum(lane: usize, value: impl Fn(usize) -> f32) -> f32 {
+    let mut sum = if lane == 0 { value(0) + value(1) } else { -0.0 };
     for start in (2..386).step_by(32) {
-        for (group, lanes) in lanes.iter_mut().enumerate() {
-            for (lane, sum) in lanes.iter_mut().enumerate() {
-                *sum += value(start + group * 8 + lane);
-            }
+        sum += value(start + lane);
+    }
+    let mut combined = ((warp::shuffle_down_f32(sum, 8) + sum) + warp::shuffle_down_f32(sum, 16))
+        + warp::shuffle_down_f32(sum, 24);
+    combined += warp::shuffle_down_f32(combined, 4);
+    combined += warp::shuffle_down_f32(combined, 2);
+    combined += warp::shuffle_down_f32(combined, 1);
+    let mut tail = if lane == 0 { combined } else { -0.0 };
+    if lane < 4 {
+        for start in (386..398).step_by(4) {
+            tail += value(start + lane);
         }
     }
-    let combined: [f32; 8] =
-        core::array::from_fn(|i| ((lanes[1][i] + lanes[0][i]) + lanes[2][i]) + lanes[3][i]);
-    let reduce4 = |v: [f32; 4]| (v[0] + v[2]) + (v[1] + v[3]);
-    let mut tail = [
-        reduce4(core::array::from_fn(|i| combined[i] + combined[i + 4])),
-        -0.0,
-        -0.0,
-        -0.0,
-    ];
-    for start in (386..398).step_by(4) {
-        for (lane, sum) in tail.iter_mut().enumerate() {
-            *sum += value(start + lane);
-        }
-    }
-    (reduce4(tail) + value(398)) + value(399)
+    tail += warp::shuffle_down_f32(tail, 2);
+    tail += warp::shuffle_down_f32(tail, 1);
+    warp::shuffle_f32((tail + value(398)) + value(399), 0)
 }
 
 #[inline(always)]
@@ -256,8 +280,37 @@ pub fn ml_llowfs_dense_f32(
         return;
     };
     let mut sum = 0.0;
-    for (i, &x) in input.iter().enumerate() {
-        sum = fma_rn_f32(x, parameters[neuron + extent * i], sum);
+    // Load independent weights before the ordered FMA chain. Explicit
+    // indices keep these values in registers with the pinned Oxide backend.
+    // An extra accumulator would change rounding on cancellation.
+    let mut chunks = input.chunks_exact(16);
+    for (chunk, values) in chunks.by_ref().enumerate() {
+        let weight = |j: usize| parameters[neuron + extent * (chunk * 16 + j)];
+        let weights = [
+            weight(0),
+            weight(1),
+            weight(2),
+            weight(3),
+            weight(4),
+            weight(5),
+            weight(6),
+            weight(7),
+            weight(8),
+            weight(9),
+            weight(10),
+            weight(11),
+            weight(12),
+            weight(13),
+            weight(14),
+            weight(15),
+        ];
+        for j in 0..16 {
+            sum = fma_rn_f32(values[j], weights[j], sum);
+        }
+    }
+    let start = input.len() - chunks.remainder().len();
+    for (i, &x) in chunks.remainder().iter().enumerate() {
+        sum = fma_rn_f32(x, parameters[neuron + extent * (start + i)], sum);
     }
     let bias = parameters[input.len() * extent + neuron];
     store(

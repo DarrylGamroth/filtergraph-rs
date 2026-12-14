@@ -27,6 +27,20 @@ sh crates/filtergraph-cuda/kernels/build-ptx.sh /var/tmp/filtergraph-oxide \
 cmp crates/filtergraph-cuda/kernels/filtergraph.ptx /var/tmp/filtergraph-oxide/filtergraph.ptx
 ```
 
+## ML-LLOWFS inference
+
+The 20 × 20 SimpleChains preset uses the first warp for statistics. It
+preserves the historical order of each of the four FP32 reductions, including
+the two initial pixels, four groups of eight accumulators and the scalar tail.
+All 32 lanes vote on input validity before any flux check. Lane zero publishes
+the result. Other image sizes and structured models retain compensated sums
+and FP64 variance accumulation.
+
+Dense layers overlap independent weight loads while accumulating each
+neuron in the original FMA order. The last incomplete group of weights
+uses the same scalar update. No additional device workspace or library is
+required.
+
 ## Kernel and launch safety
 
 Each entry declares `#[kernel]` and a `#[launch_contract]` with a 256 × 1 × 1
