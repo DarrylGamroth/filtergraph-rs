@@ -253,6 +253,28 @@ fn feedback_group_covers_every_row_and_validates_the_input_tail() {
     })
     .unwrap();
     let feedback = CudaDenseVectorReconstructor::new(0, prepared.plan()).unwrap();
+    let selection = |second| {
+        let mut mask = vec![0.; ROWS * ROWS];
+        mask[0] = 1.;
+        mask[1] = second;
+        let selection =
+            DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
+                input_count: ROWS,
+                output_count: ROWS,
+                initial_reconstructor: Some(mask),
+                input_schema: schemas::CONTROLLER_CONSTRAINT_FEEDBACK_V1.into(),
+                output_schema: schemas::CONTROLLER_CONSTRAINT_FEEDBACK_V1.into(),
+                reconstructor_schema: "org.example.selection/1".into(),
+                coefficient_storage: "fp32".into(),
+            })
+            .unwrap();
+        let selection = CudaDenseVectorReconstructor::new(0, selection.plan()).unwrap();
+        CudaGroupNode {
+            stage: CudaGroupStage::Dense(Box::new(selection)),
+            inputs: vec![Link { node: 1, port: 0 }],
+            outputs: vec![true],
+        }
+    };
     let mut group = CudaExecutionGroup::new(
         0,
         vec![
@@ -266,6 +288,8 @@ fn feedback_group_covers_every_row_and_validates_the_input_tail() {
                 inputs: vec![Link { node: 0, port: 0 }],
                 outputs: vec![true],
             },
+            selection(0.),
+            selection(1.),
         ],
     )
     .unwrap();
@@ -275,6 +299,19 @@ fn feedback_group_covers_every_row_and_validates_the_input_tail() {
         input[COLUMNS - 1] = last;
         assert!(group.process_f32(&input).unwrap());
         assert_eq!(group.output(1, 0).unwrap(), expected(last));
+        let masked = group.output(2, 0).unwrap();
+        assert_eq!(masked[0], expected(last)[0]);
+        assert!(masked[1..].iter().all(|&value| value == 0.));
+        let sum = group.output(3, 0).unwrap();
+        assert_eq!(sum[0], expected(last)[0] + expected(last)[1]);
+        assert!(sum[1..].iter().all(|&value| value == 0.));
+    }
+    // The producer still fits. Only the second branch sums two nonzero
+    // terms, so it must retain the overflow check and veto both outputs.
+    input[COLUMNS - 1] = f32::MAX / 2.;
+    assert!(!group.process_f32(&input).unwrap());
+    for node in 1..=3 {
+        assert!(group.output(node, 0).is_none());
     }
     input[COLUMNS - 1] = f32::NAN;
     assert!(!group.process_f32(&input).unwrap());
@@ -286,6 +323,7 @@ fn feedback_group_covers_every_row_and_validates_the_input_tail() {
 
     input[COLUMNS - 1] = f32::MAX;
     assert!(!group.process_f32(&input).unwrap());
+    assert!(group.output(2, 0).is_none());
     let feedback = group
         .standalone(1)
         .unwrap()
@@ -601,6 +639,21 @@ fn grouped_controlled_extrapolation_preserves_copy_rows() {
     let mut retained = [f32::NAN; FULL];
     projection.download_output(&mut retained).unwrap();
     assert_eq!(retained, output);
+    let mut roles = [0; FULL];
+    projection.download_correction_role(&mut roles).unwrap();
+    assert_eq!(roles, plan.correction_roles());
+
+    // A new physical projection can no longer publish the completed VDM directly.
+    let mut swapped = vec![0.; FULL * FULL];
+    for i in 0..FULL {
+        swapped[i * FULL + (FULL - 1 - i)] = 1.;
+    }
+    projection.replace_projection(&swapped).unwrap();
+    projection.upload_input(&input).unwrap();
+    projection.process().unwrap();
+    projection.download_output(&mut retained).unwrap();
+    output.reverse();
+    assert_eq!(retained, output);
 }
 
 #[test]
@@ -711,7 +764,7 @@ fn grouped_pupil_gemv_admits_finite_frames_and_retries_outside_its_bound() {
 
 #[test]
 #[ignore = "requires CUDA"]
-fn packed_readback_keeps_short_and_partial_warps_disjoint() {
+fn group_readback_keeps_mixed_output_lengths_disjoint() {
     const N: usize = 257;
     let widths = [1, 31, 32, 33, 255, 256, 257, 257];
     let mut references = Vec::new();

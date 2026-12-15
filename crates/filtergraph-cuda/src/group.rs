@@ -167,8 +167,9 @@ impl GroupGemvs {
         let mut groups = Self {
             handles: Vec::new(),
             by_node: vec![None; nodes.len()],
+            // Capture dependency replacement with edge data requires CUDA 12.3.
             parallel: (branched || dependencies::has_pixel_reader(nodes))
-                && dependencies::available(),
+                && crate::driver::supports_driver_api(12030),
         };
         let inputs: Vec<_> = nodes.iter().map(|node| node.inputs.as_slice()).collect();
         let eligible: Vec<_> = nodes
@@ -497,6 +498,18 @@ impl Boundary {
                     } else {
                         step.bind(step.input, source)?;
                         step.input = source;
+                        // A successful dense producer proves every coordinate
+                        // finite. A binary diagonal contributes at most one
+                        // exact nonzero term per row. Retain the GEMV itself
+                        // for signed zeros and the producer's rejection status.
+                        if port == 0
+                            && matches!(nodes[node].stage, CudaGroupStage::Dense(_))
+                            && let CudaGroupStage::Dense(mask) = &nodes[index].stage
+                            && mask.is_binary_diagonal_gemv()
+                        {
+                            step.kernels.clear();
+                            step.status = None;
+                        }
                     }
                 }
                 _ => return Err(Error::Invalid("expected a single group input")),

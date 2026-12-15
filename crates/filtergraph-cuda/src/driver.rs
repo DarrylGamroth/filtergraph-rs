@@ -4,6 +4,15 @@ use cuda_core::{Context, DeviceCopy, DriverError, IntoResult};
 pub(crate) use cuda_core::{Function, Module, PinnedHostBuffer, Stream};
 use std::{ffi::c_void, marker::PhantomData, ops::Range, ptr, sync::Arc};
 
+pub(crate) fn supports_driver_api(minimum: i32) -> bool {
+    let mut version = 0;
+    // SAFETY: the driver writes its integer API version to this local value.
+    unsafe { cuda::cuDriverGetVersion(&mut version) }
+        .result()
+        .is_ok()
+        && version >= minimum
+}
+
 pub(crate) fn kernel_stream(device: usize) -> Result<Arc<Stream>, Error> {
     match cuda::cuda_driver_load_error() {
         Some(cuda::DynLoadError::LoadFailed { .. }) => {

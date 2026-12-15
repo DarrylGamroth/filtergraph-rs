@@ -82,16 +82,6 @@ pub(super) fn gemv_workspace_slots(
     slots
 }
 
-/// Replacing capture dependencies with edge data is available from CUDA 12.3.
-pub(super) fn available() -> bool {
-    let mut version = 0;
-    // SAFETY: the driver writes its integer API version to this local value.
-    unsafe { cuda::cuDriverGetVersion(&mut version) }
-        .result()
-        .is_ok()
-        && version >= 12030
-}
-
 pub(super) struct CaptureDependencies<'a> {
     stream: &'a Stream,
     roots: Vec<cuda::CUgraphNode>,
