@@ -32,6 +32,42 @@ fn shape_selector_uses_first_direct_rows_and_retains_physical_readback() {
 }
 
 #[test]
+fn shape_selector_tracks_replaced_rows_and_the_full_inverse() {
+    let identity = [1., 0., 0., 0., 1., 0., 0., 0., 1.];
+    let completion = [0., 1., 0., 0., 1., 0.];
+    let tiny = f32::from_bits(1);
+    let shape = [-0., 2., tiny];
+    let neutral = VdmShapeOffsetPlan::neutral(2, 3, 3)
+        .unwrap()
+        .with_shape_offset(&shape)
+        .unwrap()
+        .with_completion(&completion)
+        .unwrap();
+    assert_eq!(neutral.active_offset(), [0., 0.]);
+    assert_eq!(neutral.controlled_actuators(), [false; 3]);
+    let direct = neutral.with_inverse(&identity).unwrap();
+    assert_eq!(direct.controlled_actuators(), [true, false, true]);
+    assert_eq!(direct.active_offset()[0].to_bits(), tiny.to_bits());
+    assert_eq!(direct.active_offset()[1].to_bits(), 0);
+    assert_eq!(direct.shape_offset()[0].to_bits(), (-0.0f32).to_bits());
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert!(matches!(
+            direct.with_shape_offset(&[1., bad, 2.]),
+            Err(VdmShapeOffsetPlanError::NonFinite)
+        ));
+    }
+    let mut dense = identity;
+    dense[1] = tiny;
+    let mixed = direct.with_inverse(&dense).unwrap();
+    assert_eq!(mixed.active_offset(), [tiny, 2. * tiny]);
+    let moved = mixed.with_completion(&[1., 0., 0., 1., 0., 0.]).unwrap();
+    assert_eq!(moved.active_offset(), [2. * tiny, 2.]);
+    let restored = moved.with_inverse(&identity).unwrap();
+    assert_eq!(restored.active_offset(), [0., 2.]);
+    assert_eq!(restored.controlled_actuators(), [true, true, false]);
+}
+
+#[test]
 fn shape_rejection_is_coordinate_ordered_and_preserves_both_outputs() {
     let plan = VdmShapeOffsetPlan::new(
         2,

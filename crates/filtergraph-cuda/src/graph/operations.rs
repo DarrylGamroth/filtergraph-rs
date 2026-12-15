@@ -45,6 +45,12 @@ pub(super) enum Operation {
         output: u64,
         len: u64,
     },
+    // Standalone ports own distinct storage. A group can forward the input.
+    SelectAll {
+        input: u64,
+        output: u64,
+        len: usize, // Bytes.
+    },
     Select {
         function: Function,
         plan: PixelSelectionPlan<f32>,
@@ -232,6 +238,18 @@ impl Operation {
     }
 
     pub(super) fn replace_mask(&mut self, values: &[bool]) -> Result<(), Error> {
+        if let Self::SelectAll { len, .. } = self {
+            // At fixed output extent, only the original full mask is valid.
+            if values.len() != *len / size_of::<f32>() || !values.iter().any(|&v| v) {
+                return Err(Error::Invalid("invalid CUDA pixel selection mask"));
+            }
+            if !values.iter().all(|&v| v) {
+                return Err(Error::Invalid(
+                    "CUDA pixel selection mask changes the output extent",
+                ));
+            }
+            return Ok(());
+        }
         let Self::Select { plan, indices, .. } = self else {
             return Err(Error::Invalid("CUDA operation has no pixel selection mask"));
         };
@@ -295,7 +313,7 @@ impl Operation {
         // geometry. The caller supplies the corresponding raw device buffers.
         unsafe {
             match self {
-                Self::Copy { input, output, len } => {
+                Self::Copy { input, output, len } | Self::SelectAll { input, output, len } => {
                     memcpy_dtod_async(*output, *input, *len, stream)?;
                 }
                 Self::Calibrate {

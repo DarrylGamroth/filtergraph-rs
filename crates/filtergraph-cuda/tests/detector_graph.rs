@@ -436,3 +436,32 @@ fn host_capture_rejects_unbound_or_foreign_ports() {
     let result = builder.ndarray_copy_f32(&input).unwrap();
     assert!(builder.build_host(result, input).is_err());
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn full_raster_selection_owns_an_independent_output_and_rejects_a_changed_extent() {
+    let plan = PixelSelectionPlan::new((2, 2), [true; 4]).unwrap();
+    let mut builder = CudaGraphBuilder::new(0).unwrap();
+    let input = builder.input_f32(4).unwrap();
+    let selected = builder.pixel_selection_f32(&input, &plan).unwrap();
+    let mut graph = builder.build().unwrap();
+    let pixels = [
+        -0.,
+        f32::from_bits(0x7fc0_beef),
+        f32::INFINITY,
+        f32::from_bits(1),
+    ];
+    graph.upload(&input, &pixels).unwrap();
+    graph.process().unwrap();
+    graph.upload(&input, &[3.; 4]).unwrap();
+    let mut output = [0.; 4];
+    graph.download(&selected, &mut output).unwrap();
+    assert_pixel_bits(&output, &pixels);
+    for mask in [&[true; 3][..], &[true, false, true, true], &[false; 4]] {
+        assert!(graph.replace_mask(&selected, mask).is_err());
+    }
+    graph.replace_mask(&selected, &[true; 4]).unwrap();
+    graph.process().unwrap();
+    graph.download(&selected, &mut output).unwrap();
+    assert_eq!(output, [3.; 4]);
+}
