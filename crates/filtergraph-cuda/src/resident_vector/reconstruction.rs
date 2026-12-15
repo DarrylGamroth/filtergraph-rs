@@ -428,6 +428,22 @@ impl CudaDenseVectorReconstructor {
             _ => None,
         }
     }
+
+    // Only the FP32 GEMV path has a separate validation kernel. Match
+    // exact bits so even a subnormal off the diagonal disqualifies the mask.
+    pub(crate) fn is_binary_diagonal_gemv(&self) -> bool {
+        let n = self.plan.columns();
+        self.group_matrix().is_some()
+            && self.plan.rows() == n
+            && self.plan.matrix().is_some_and(|matrix| {
+                matrix.chunks_exact(n).enumerate().all(|(i, row)| {
+                    row.iter().enumerate().all(|(j, value)| {
+                        value.to_bits() == 0 || (i == j && value.to_bits() == 1f32.to_bits())
+                    })
+                })
+            })
+    }
+
     pub(crate) fn group_step(
         &self,
         phase: crate::group::Phase,

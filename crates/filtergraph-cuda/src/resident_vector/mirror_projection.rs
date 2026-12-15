@@ -404,6 +404,13 @@ impl Plan {
                         }
                     }
                 }
+                // A single identity PDM consumes the completed VDM unchanged.
+                // Write that FP32 result and its roles into the candidate slot.
+                if let [projection] = plan.vdm_to_pdm_projections()
+                    && matches!(projection.artifacts(), PdmProjectionArtifacts::Identity)
+                {
+                    return Ok((None, extrapolation));
+                }
                 let mut output = ProjectionRows::new(plan.physical_actuator_extent(), false);
                 let mut start = 0;
                 for projection in plan.vdm_to_pdm_projections() {
@@ -607,6 +614,7 @@ impl CudaMirrorProjection {
             byte_extent::<f32>(full)?;
         }
         let (intermediate, output) = plan.projections()?;
+        let full = full.filter(|_| intermediate.is_some());
         ResidentVector::prepare_with_companion(
             device,
             columns,
@@ -845,10 +853,10 @@ impl CudaMirrorProjection {
         }
 
         let buffers = &mut self.replay.adopted_mut().prepared.buffers;
-        let (projection, _) = buffers
-            .intermediate
-            .as_mut()
-            .expect("prepared controlled extrapolation");
+        let projection = match &mut buffers.intermediate {
+            Some((projection, _)) => projection,
+            None => &mut buffers.output,
+        };
         projection.expanded = Some(parameter_buffer(buffers.input.stream(), &expanded)?);
         Ok(())
     }

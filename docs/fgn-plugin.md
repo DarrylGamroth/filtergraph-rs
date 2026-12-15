@@ -255,9 +255,12 @@ workspace along a proven dependency path. Independent branches use separate
 workspaces, and delayed feedback never proves same-frame ordering. Readback
 waits for all branches. Serial capture on older drivers uses one workspace. An FP32 copy used for
 observation can share the source download. Its host port retains separate
-storage. A group with at least four distinct host-visible values packs the
-status and outputs for one download. Smaller groups copy the status and
-each value directly. The controller reads the previous constraint feedback
+storage. On CUDA 13.5 and later, groups capture one stream-ordered batch
+for status and distinct visible outputs. Each destination is a separate
+pinned allocation. The host checks status after synchronization and before
+publication. Earlier drivers retain direct copies for small groups and
+pack four or more distinct outputs with status when the layout fits.
+The controller reads the previous constraint feedback
 on the GPU. Complete-frame groups also materialize the host feedback bridge for
 scheduling and sequential recovery.
 
