@@ -913,9 +913,20 @@ pub unsafe extern "C" fn spa_fgn_group_enable_async(
         }
         context::preserve(|| {
             let graph = publication.shared.take().ok_or(Failure::Invalid)?;
+            let cpu = std::env::var_os("FILTERGRAPH_CUDA_WORKER_CPU")
+                .map(|value| {
+                    let text = value.to_str().ok_or(Failure::Invalid)?;
+                    if !text.bytes().all(|b| b.is_ascii_digit()) {
+                        return Err(Failure::Invalid);
+                    }
+                    text.parse::<usize>().map_err(|_| Failure::Invalid)
+                })
+                .transpose()?;
             let worker =
-                CudaGroupWorker::with_notification(graph.into_inner(), move || signal_ready(fd))
-                    .map_err(|_| Failure::Device)?;
+                CudaGroupWorker::with_notification_on_cpu(graph.into_inner(), cpu, move || {
+                    signal_ready(fd)
+                })
+                .map_err(|_| Failure::Device)?;
             publication.worker = Some(worker);
             Ok(())
         })

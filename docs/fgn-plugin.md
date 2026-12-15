@@ -323,6 +323,14 @@ driver and host. Select latest input, a non-polling data loop and a synchronous
 follower. An older host may ignore these properties. Verify worker admission
 before operating a controller. Keep synchronous execution by omitting both.
 
+To pin the polling thread at startup, set `FILTERGRAPH_CUDA_WORKER_CPU`
+in the FGN host environment to one decimal Linux CPU ID. The host process
+and PipeWire loop keep their own placement. The selected CPU must be
+available to the service's cgroup. Startup fails if the worker cannot
+apply and verify the singleton mask. Omit the variable to inherit affinity.
+Direct callers can use `CudaGroupWorker::with_notification_on_cpu`.
+Placement does not reserve a core or change the scheduling policy.
+
 The timeout starts when the filter receives the input. Reserve enough margin
 for output copies, metadata, queueing and downstream work. The worker takes
 a private input copy. The host releases the input loan and retains the output

@@ -13,6 +13,7 @@ cuda = [
     "dep:filtergraph-algorithms",
     "dep:libloading",
     "dep:thiserror",
+    "dep:rustix",
 ]
 device-buffers = ["cuda"]
 cutile = ["cuda", "dep:cutile"]
@@ -25,6 +26,9 @@ cutile = { git = "https://github.com/NVIDIA/cuda-rust.git", rev = "acce473779577
 filtergraph-algorithms = { path = "../filtergraph-algorithms", optional = true, default-features = false }
 libloading = { version = "0.8", optional = true }
 thiserror = { version = "2", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["thread"], optional = true }
 
 [[example]]
 name = "pwfs"
