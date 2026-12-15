@@ -58,6 +58,15 @@ impl CudaGraphBuilder {
             ));
         }
         self.node(image, plan.len(), |builder, input, output| {
+            // A full logical mask can still skip a prefix, padding or a trailing
+            // part of the input port. Only a complete physical identity can alias.
+            if plan.selected_indices().iter().copied().eq(0..image.len) {
+                return Ok(Operation::SelectAll {
+                    input,
+                    output,
+                    len: byte_extent::<f32>(image.len)?,
+                });
+            }
             Operation::select(&builder.stream, &builder.module, plan, input, output)
         })
     }

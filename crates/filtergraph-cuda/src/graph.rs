@@ -382,36 +382,27 @@ impl CudaHostGraph<f32, f32> {
             return Err(Error::Faulted);
         }
         let builder = &self.graph.prepared.builder;
-        let [
-            Operation::Select {
-                function,
-                plan,
-                indices,
-                len,
-                ..
-            },
-        ] = builder.operations.as_slice()
-        else {
-            return Err(Error::Invalid("expected one pixel selection"));
-        };
         let input = [self.input.address, self.input.len as u64];
-        let output = [self.output.address, *len];
+        let output = [self.output.address, self.output.len as u64];
         let mut step = crate::group::Step::new(&builder.stream, input, output);
-        // A full logical mask can still skip a prefix or row padding.
-        if !plan
-            .selected_indices()
-            .iter()
-            .copied()
-            .eq(0..self.input.len)
-        {
-            step.kernels.push((
+        match builder.operations.as_slice() {
+            [Operation::SelectAll { .. }] => {}
+            [
+                Operation::Select {
+                    function,
+                    indices,
+                    len,
+                    ..
+                },
+            ] => step.kernels.push((
                 function,
                 Grid::standard(operations::grid(*len).0),
                 Arguments {
                     slices: vec![input, [indices.cu_deviceptr(), *len], output],
                     scalars: Vec::new(),
                 },
-            ));
+            )),
+            _ => return Err(Error::Invalid("expected one pixel selection")),
         }
         Ok(step)
     }
