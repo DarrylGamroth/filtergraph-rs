@@ -1,6 +1,7 @@
 //! A single outstanding publication. The worker alone enters CUDA during replay.
 //! Ownership of the complete group crosses the boundary, including pinned I/O.
 use std::{
+    io,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -23,6 +24,59 @@ pub enum GroupCompletion {
     Discarded,
     /// Numerical failure requiring the group's ordinary sequential retry.
     Retry,
+}
+
+#[cfg(target_os = "linux")]
+fn pin_worker(cpu: usize) -> io::Result<()> {
+    use rustix::thread::{CpuSet, sched_getaffinity, sched_setaffinity};
+    if cpu >= CpuSet::MAX_CPU {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid worker CPU",
+        ));
+    }
+    let mut mask = CpuSet::new();
+    mask.set(cpu);
+    sched_setaffinity(None, &mask)?;
+    if sched_getaffinity(None)? != mask {
+        return Err(io::Error::other("CUDA worker affinity mismatch"));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pin_worker(_: usize) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "worker affinity requires Linux",
+    ))
+}
+
+fn spawn_worker(
+    cpu: Option<usize>,
+    run: impl FnOnce() + Send + 'static,
+) -> io::Result<JoinHandle<()>> {
+    let builder = thread::Builder::new().name("cuda-group".into());
+    let Some(cpu) = cpu else {
+        return builder.spawn(run);
+    };
+    // The owner must see placement failure before it admits any frames.
+    let (ready, startup) = std::sync::mpsc::sync_channel(0);
+    let worker = builder.spawn(move || {
+        let result = pin_worker(cpu);
+        let pinned = result.is_ok();
+        if ready.send(result).is_ok() && pinned {
+            run();
+        }
+    })?;
+    if let Err(error) = startup
+        .recv()
+        .unwrap_or_else(|_| Err(io::Error::other("CUDA worker exited during startup")))
+    {
+        let _ = worker.join();
+        return Err(error);
+    }
+    Ok(worker)
 }
 
 struct Slot {
@@ -99,6 +153,16 @@ impl CudaGroupWorker {
         group: CudaExecutionGroup,
         on_ready: impl Fn() + Send + 'static,
     ) -> std::io::Result<Self> {
+        Self::with_notification_on_cpu(group, None, on_ready)
+    }
+
+    /// Like [`Self::with_notification`], optionally pinning just the polling
+    /// thread to a Linux CPU. Setup fails before submission if pinning fails.
+    pub fn with_notification_on_cpu(
+        group: CudaExecutionGroup,
+        cpu: Option<usize>,
+        on_ready: impl Fn() + Send + 'static,
+    ) -> io::Result<Self> {
         if group.faulted || group.fallback || group.is_progressive() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -112,9 +176,7 @@ impl CudaGroupWorker {
             .map(|ingress| vec![0u16; ingress.frame_bytes() / size_of::<u16>()].into_boxed_slice());
         let exchange = Arc::new(Exchange::default());
         let shared = exchange.clone();
-        let worker = thread::Builder::new()
-            .name("cuda-group".into())
-            .spawn(move || shared.run(on_ready))?;
+        let worker = spawn_worker(cpu, move || shared.run(on_ready))?;
         Ok(Self {
             exchange,
             worker: Some(worker),
@@ -275,6 +337,31 @@ impl Drop for CudaGroupWorker {
 mod tests {
     use super::*;
     use crate::{CudaGraphBuilder, CudaGroupInput, CudaGroupNode, CudaGroupStage};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn placement_precedes_work_and_leaves_owner_alone() {
+        use rustix::thread::{CpuSet, sched_getaffinity};
+        let before = sched_getaffinity(None).unwrap();
+        let cpu = (0..CpuSet::MAX_CPU).find(|&i| before.is_set(i)).unwrap();
+        spawn_worker(Some(cpu), move || {
+            let actual = sched_getaffinity(None).unwrap();
+            assert!(actual.is_set(cpu));
+            assert_eq!(actual.count(), 1);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+        assert_eq!(sched_getaffinity(None).unwrap(), before);
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = ran.clone();
+        let error = spawn_worker(Some(CpuSet::MAX_CPU), move || {
+            flag.store(true, Ordering::Release)
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(!ran.load(Ordering::Acquire));
+    }
 
     #[test]
     #[ignore = "requires a CUDA device"]
