@@ -1,7 +1,6 @@
 //! Adopt a physical shape offset in independent VDM coordinates.
 use super::{
-    declared_f32_matrix_extent, pdm_engineering_offset::offset_sum,
-    vdm_to_pdm::full_correction_roles,
+    declared_f32_matrix_extent, pdm_engineering_offset::offset_sum, vdm_to_pdm::completion_roles,
 };
 use crate::algorithms::linear_algebra::multiply_row_major;
 use crate::{AlgorithmPlan, VectorLinearCombinationError};
@@ -28,15 +27,84 @@ impl fmt::Display for VdmShapeOffsetPlanError {
 }
 impl core::error::Error for VdmShapeOffsetPlanError {}
 
+// The completion is used only to find the first direct row per active coordinate.
+// A general inverse is still needed when a replacement moves those rows.
+#[derive(Clone, Debug)]
+enum ShapeProjection {
+    Zero,
+    Identity,
+    Dense {
+        inverse: Arc<[f32]>,
+        projection: Arc<[f32]>,
+    },
+}
+
+impl ShapeProjection {
+    fn new(full: usize, physical: usize, rows: &[usize], inverse: &[f32]) -> Self {
+        if full == physical
+            && inverse
+                .chunks_exact(physical)
+                .enumerate()
+                .all(|(row, values)| {
+                    values.iter().enumerate().all(|(column, value)| {
+                        value.to_bits() == if row == column { 1.0f32.to_bits() } else { 0 }
+                    })
+                })
+        {
+            Self::Identity
+        } else {
+            Self::dense(physical, rows, inverse.into())
+        }
+    }
+
+    fn dense(physical: usize, rows: &[usize], inverse: Arc<[f32]>) -> Self {
+        let mut projection = Vec::with_capacity(rows.len() * physical);
+        for &row in rows {
+            projection.extend_from_slice(&inverse[row * physical..(row + 1) * physical]);
+        }
+        Self::Dense {
+            inverse,
+            projection: projection.into(),
+        }
+    }
+
+    fn project(&self, rows: &[usize], offset: &[f32]) -> Result<Vec<f32>, VdmShapeOffsetPlanError> {
+        let mut active = vec![0.0; rows.len()];
+        match self {
+            Self::Zero => {}
+            Self::Identity => {
+                // Shape adoption is a dot product starting at +0, not a bitwise copy.
+                for (value, &row) in active.iter_mut().zip(rows) {
+                    *value = num_traits::Float::mul_add(1.0, offset[row], 0.0);
+                }
+            }
+            Self::Dense { projection, .. } => {
+                multiply_row_major(projection, rows.len(), offset.len(), offset, &mut active);
+                if active.iter().any(|v| !v.is_finite()) {
+                    return Err(VdmShapeOffsetPlanError::NonFinite);
+                }
+            }
+        }
+        Ok(active)
+    }
+}
+
+fn direct_rows(active: usize, completion: &[f32]) -> Result<Arc<[usize]>, VdmShapeOffsetPlanError> {
+    let (selected, _) = completion_roles(active, completion);
+    selected
+        .into_iter()
+        .collect::<Option<_>>()
+        .ok_or(VdmShapeOffsetPlanError::DirectSelector)
+}
+
 /// Immutable calibrated physical-to-independent offset projection.
 #[derive(Clone, Debug)]
 pub struct VdmShapeOffsetPlan {
     active: usize,
     full: usize,
     physical: usize,
-    completion: Arc<[f32]>,
-    inverse: Arc<[f32]>,
-    projection: Arc<[f32]>,
+    rows: Arc<[usize]>,
+    projection: ShapeProjection,
     controlled_actuators: Arc<[bool]>,
     shape_offset: Vec<f32>,
     active_offset: Vec<f32>,
@@ -80,38 +148,42 @@ impl VdmShapeOffsetPlan {
         {
             return Err(VdmShapeOffsetPlanError::NonFinite);
         }
-        let roles = full_correction_roles(active, completion);
-        let mut selected = vec![None; active];
-        for (row, &role) in roles.iter().enumerate() {
-            if role == 1 {
-                let column = completion[row * active..(row + 1) * active]
-                    .iter()
-                    .position(|&v| v == 1.0)
-                    .ok_or(VdmShapeOffsetPlanError::DirectSelector)?;
-                selected[column] = Some(row);
+        let rows = direct_rows(active, completion)?;
+        let projection = ShapeProjection::new(full, physical, &rows, inverse);
+        Self::prepare(full, rows, projection, offset)
+    }
+
+    fn prepare(
+        full: usize,
+        rows: Arc<[usize]>,
+        projection: ShapeProjection,
+        offset: &[f32],
+    ) -> Result<Self, VdmShapeOffsetPlanError> {
+        let physical = offset.len();
+        let active_offset = projection.project(&rows, offset)?;
+        let mut controlled = vec![false; physical];
+        match &projection {
+            ShapeProjection::Zero => {}
+            ShapeProjection::Identity => {
+                for &row in rows.iter() {
+                    controlled[row] = true;
+                }
+            }
+            ShapeProjection::Dense { projection, .. } => {
+                for values in projection.chunks_exact(physical) {
+                    for (used, &value) in controlled.iter_mut().zip(values) {
+                        *used |= value != 0.0;
+                    }
+                }
             }
         }
-        let mut projection = Vec::with_capacity(active * physical);
-        for row in selected {
-            let row = row.ok_or(VdmShapeOffsetPlanError::DirectSelector)?;
-            projection.extend_from_slice(&inverse[row * physical..(row + 1) * physical]);
-        }
-        let controlled_actuators: Arc<[bool]> = (0..physical)
-            .map(|column| (0..active).any(|row| projection[row * physical + column] != 0.0))
-            .collect();
-        let mut active_offset = vec![0.0; active];
-        multiply_row_major(&projection, active, physical, offset, &mut active_offset);
-        if active_offset.iter().any(|v| !v.is_finite()) {
-            return Err(VdmShapeOffsetPlanError::NonFinite);
-        }
         Ok(Self {
-            active,
+            active: rows.len(),
             full,
             physical,
-            completion: completion.into(),
-            inverse: inverse.into(),
-            projection: projection.into(),
-            controlled_actuators,
+            rows,
+            projection,
+            controlled_actuators: controlled.into(),
             shape_offset: offset.to_vec(),
             active_offset,
         })
@@ -122,23 +194,15 @@ impl VdmShapeOffsetPlan {
         full: usize,
         physical: usize,
     ) -> Result<Self, VdmShapeOffsetPlanError> {
-        let nc =
-            declared_f32_matrix_extent(full, active).ok_or(VdmShapeOffsetPlanError::Dimensions)?;
-        let ni = declared_f32_matrix_extent(full, physical)
-            .ok_or(VdmShapeOffsetPlanError::Dimensions)?;
         if active == 0 || full == 0 || physical == 0 || active > full {
             return Err(VdmShapeOffsetPlanError::Dimensions);
         }
-        let mut completion = vec![0.0; nc];
-        for i in 0..active {
-            completion[i * active + i] = 1.0;
-        }
-        Self::new(
-            active,
+        declared_f32_matrix_extent(full, active).ok_or(VdmShapeOffsetPlanError::Dimensions)?;
+        declared_f32_matrix_extent(full, physical).ok_or(VdmShapeOffsetPlanError::Dimensions)?;
+        Self::prepare(
             full,
-            physical,
-            &completion,
-            &vec![0.0; ni],
+            (0..active).collect(),
+            ShapeProjection::Zero,
             &vec![0.0; physical],
         )
     }
@@ -150,48 +214,47 @@ impl VdmShapeOffsetPlan {
         if offset.iter().any(|v| !v.is_finite()) {
             return Err(VdmShapeOffsetPlanError::NonFinite);
         }
-        let mut active_offset = vec![0.0; self.active];
-        multiply_row_major(
-            &self.projection,
-            self.active,
-            self.physical,
-            offset,
-            &mut active_offset,
-        );
-        if active_offset.iter().any(|v| !v.is_finite()) {
-            return Err(VdmShapeOffsetPlanError::NonFinite);
-        }
         Ok(Self {
             active: self.active,
             full: self.full,
             physical: self.physical,
-            completion: Arc::clone(&self.completion),
-            inverse: Arc::clone(&self.inverse),
-            projection: Arc::clone(&self.projection),
+            rows: Arc::clone(&self.rows),
+            projection: self.projection.clone(),
             controlled_actuators: Arc::clone(&self.controlled_actuators),
             shape_offset: offset.to_vec(),
-            active_offset,
+            active_offset: self.projection.project(&self.rows, offset)?,
         })
     }
     /// Replace the completion and rebuild its direct selector.
     pub fn with_completion(&self, completion: &[f32]) -> Result<Self, VdmShapeOffsetPlanError> {
-        Self::new(
-            self.active,
-            self.full,
-            self.physical,
-            completion,
-            &self.inverse,
-            &self.shape_offset,
-        )
+        if completion.len() != self.active * self.full {
+            return Err(VdmShapeOffsetPlanError::Extent);
+        }
+        if completion.iter().any(|v| !v.is_finite()) {
+            return Err(VdmShapeOffsetPlanError::NonFinite);
+        }
+        let rows = direct_rows(self.active, completion)?;
+        let projection = match &self.projection {
+            ShapeProjection::Dense { inverse, .. } => {
+                ShapeProjection::dense(self.physical, &rows, Arc::clone(inverse))
+            }
+            other => other.clone(),
+        };
+        Self::prepare(self.full, rows, projection, &self.shape_offset)
     }
     /// Replace the calibrated physical-to-full inverse.
     pub fn with_inverse(&self, inverse: &[f32]) -> Result<Self, VdmShapeOffsetPlanError> {
-        Self::new(
-            self.active,
+        if inverse.len() != self.full * self.physical {
+            return Err(VdmShapeOffsetPlanError::Extent);
+        }
+        if inverse.iter().any(|v| !v.is_finite()) {
+            return Err(VdmShapeOffsetPlanError::NonFinite);
+        }
+        let projection = ShapeProjection::new(self.full, self.physical, &self.rows, inverse);
+        Self::prepare(
             self.full,
-            self.physical,
-            &self.completion,
-            inverse,
+            Arc::clone(&self.rows),
+            projection,
             &self.shape_offset,
         )
     }

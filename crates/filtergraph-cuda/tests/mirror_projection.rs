@@ -304,3 +304,46 @@ fn projection_checks_the_combined_result_at_the_overflow_boundary() {
     replay.download_output(&mut output).unwrap();
     assert_eq!(output, [f32::MAX.next_down()]);
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn compact_projection_replaces_dense_and_keeps_rejected_slots() {
+    let plan = ControllerToVdmPlan::from_controller_to_vdm_projections(
+        2,
+        [ControllerToVdmProjection::new(3, vec![1., 1., 0., 0., 1., 1.].into()).unwrap()].into(),
+    )
+    .unwrap();
+    let mut graph = CudaMirrorProjection::controller_to_vdm(0, &plan).unwrap();
+    let tiny = f32::from_bits(1);
+    let mut output = [0.; 2];
+    graph.upload_input(&[2., 3., 4.]).unwrap();
+    graph.process().unwrap();
+    graph
+        .replace_projection(&[0., 0., -2., 0., 0., 0.])
+        .unwrap();
+    graph.upload_input(&[f32::NAN, 2., 3.]).unwrap();
+    assert!(matches!(
+        graph.process(),
+        Err(Error::ControllerToVdm(ControllerToVdmError::NonFiniteInput))
+    ));
+    graph.download_output(&mut output).unwrap();
+    assert_eq!(output, [5., 7.]);
+    graph.upload_input(&[-0., f32::MAX, tiny]).unwrap();
+    graph.process().unwrap();
+    graph.download_output(&mut output).unwrap();
+    assert_eq!(output.map(f32::to_bits), [(-2. * tiny).to_bits(), 0]);
+    graph.replace_projection(&[1., 1., 0., 0., 1., 1.]).unwrap();
+    graph.upload_input(&[f32::MAX, f32::MAX, 0.]).unwrap();
+    assert!(matches!(
+        graph.process(),
+        Err(Error::ControllerToVdm(
+            ControllerToVdmError::NonFiniteOutput
+        ))
+    ));
+    graph.download_output(&mut output).unwrap();
+    assert_eq!(output.map(f32::to_bits), [(-2. * tiny).to_bits(), 0]);
+    graph.upload_input(&[3., 1., 2.]).unwrap();
+    graph.process().unwrap();
+    graph.download_output(&mut output).unwrap();
+    assert_eq!(output, [4., 3.]);
+}

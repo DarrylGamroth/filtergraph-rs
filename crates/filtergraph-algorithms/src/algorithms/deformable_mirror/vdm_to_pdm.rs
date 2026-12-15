@@ -17,7 +17,10 @@ use super::pdm_projection::{
 };
 
 // Cold metadata preparation; no command values or health are inferred.
-pub(super) fn full_correction_roles<T: MatrixElement>(columns: usize, matrix: &[T]) -> Arc<[u8]> {
+pub(super) fn completion_roles<T: MatrixElement>(
+    columns: usize,
+    matrix: &[T],
+) -> (Vec<Option<usize>>, Vec<u8>) {
     let mut controlled = vec![None; columns];
     let mut roles = vec![3; matrix.len() / columns];
     for (row_index, row) in matrix.chunks_exact(columns).enumerate() {
@@ -47,7 +50,11 @@ pub(super) fn full_correction_roles<T: MatrixElement>(columns: usize, matrix: &[
             }
         }
     }
-    roles.into()
+    (controlled, roles)
+}
+
+fn full_correction_roles<T: MatrixElement>(columns: usize, matrix: &[T]) -> Arc<[u8]> {
+    completion_roles(columns, matrix).1.into()
 }
 
 fn physical_correction_roles<T: MatrixElement>(

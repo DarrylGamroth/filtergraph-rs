@@ -159,3 +159,39 @@ fn shape_offset_uses_coordinate_order_for_failures_across_blocks() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn implicit_inverse_keeps_unselected_shape_validation_and_publication() {
+    let plan = VdmShapeOffsetPlan::neutral(2, 3, 3)
+        .unwrap()
+        .with_completion(&[0., 1., 0., 0., 1., 0.])
+        .unwrap()
+        .with_inverse(&[1., 0., 0., 0., 1., 0., 0., 0., 1.])
+        .unwrap();
+    let mut graph = CudaVdmShapeOffset::new(0, &plan).unwrap();
+    let shape = [-0., 2., f32::from_bits(1)];
+    graph.replace_shape_offset(&shape).unwrap();
+    graph.upload_requested(&[0., -0.]).unwrap();
+    graph.process().unwrap();
+    assert!(matches!(
+        graph.replace_shape_offset(&[0., f32::NAN, 1.]),
+        Err(Error::VdmShapeOffsetPlan(PlanFailure::NonFinite))
+    ));
+    graph.upload_requested(&[0., f32::NAN]).unwrap();
+    assert!(matches!(
+        graph.process(),
+        Err(Error::Vector(Failure::NonFiniteInput))
+    ));
+    let mut output = [0.; 2];
+    let mut current = [0.; 3];
+    graph.download_output(&mut output).unwrap();
+    graph.download_current_offset(&mut current).unwrap();
+    assert_eq!(output.map(f32::to_bits), [1, (-0.0f32).to_bits()]);
+    assert_eq!(current.map(f32::to_bits), shape.map(f32::to_bits));
+    graph.replace_completion(&[1., 0., 0., 1., 0., 0.]).unwrap();
+    graph.upload_requested(&[1., 1.]).unwrap();
+    graph.process().unwrap();
+    graph.download_output(&mut output).unwrap();
+    assert_eq!(output, [1., 3.]);
+}

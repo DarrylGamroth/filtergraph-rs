@@ -63,7 +63,20 @@ impl ProjectionRows {
         byte_extent::<f32>(start.checked_add(coefficients.len()).ok_or(Error::Invalid(
             "mirror projection coefficient extent overflow",
         ))?)?;
-        let indexed = if let Some(map) = map {
+        // Keep dense rows together for cuBLAS. A pure selector or embedding
+        // only needs one coefficient per row, including the zero padding rows.
+        // Resolve mapped inputs here so the compact case needs no device map.
+        let compact = count > 1
+            && coefficients.chunks_exact(count).all(|values| {
+                values
+                    .iter()
+                    .filter(|v| v.to_bits() & 0x7fff_ffff != 0)
+                    .nth(1)
+                    .is_none()
+            });
+        let indexed = if compact {
+            CONTIGUOUS
+        } else if let Some(map) = map {
             let first = self.indices.len();
             byte_extent::<u32>(
                 first
@@ -75,11 +88,17 @@ impl ProjectionRows {
         } else {
             CONTIGUOUS
         };
-        self.values.resize(start + coefficients.len(), 0.0);
+        self.values.resize(
+            start + if compact { stride } else { coefficients.len() },
+            0.0,
+        );
         for (i, row) in rows.enumerate() {
             let base = start + i;
             let values = &coefficients[i * count..(i + 1) * count];
-            let mut nonzero = values.iter().enumerate().filter(|(_, x)| **x != 0.0);
+            let mut nonzero = values
+                .iter()
+                .enumerate()
+                .filter(|(_, x)| x.to_bits() & 0x7fff_ffff != 0);
             let first = nonzero.next().map_or(0, |(column, _)| column);
             if nonzero.next().is_none() {
                 // With finite input, skipped zero products cannot affect the
@@ -88,7 +107,7 @@ impl ProjectionRows {
                 self.parts[row].push([
                     source as u32,
                     1,
-                    (base + first * stride) as u32,
+                    if compact { base } else { base + first * stride } as u32,
                     1,
                     CONTIGUOUS,
                 ]);
@@ -101,6 +120,10 @@ impl ProjectionRows {
                     indexed,
                 ]);
             }
+            if compact {
+                self.values[base] = values[first];
+                continue;
+            }
             // Adjacent GPU lanes read consecutive coefficients of dense rows.
             for (column, &coefficient) in values.iter().enumerate() {
                 self.values[base + column * stride] = coefficient;
@@ -111,8 +134,8 @@ impl ProjectionRows {
 
     fn group_gemv(&self, columns: usize) -> bool {
         let rows = self.parts.len();
-        // The complete coefficient buffer is retained even for rows shortened
-        // to their sole nonzero product. Admit only one contiguous dense matrix;
+        // Mixed matrices retain their full coefficient buffer even for rows
+        // shortened to one product. Admit only one contiguous dense matrix;
         // mapped inputs, copy rows and ordered sums of matrices keep the kernel.
         self.values.len() >= GEMV_MIN_COEFFICIENTS
             && rows.checked_mul(columns) == Some(self.values.len())
@@ -920,6 +943,30 @@ impl CudaMirrorProjection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mapped_single_product_rows_store_only_reachable_coefficients() {
+        let mut projection = ProjectionRows::new(3, false);
+        let tiny = f32::from_bits(1);
+        projection
+            .matrix(
+                0..3,
+                0..3,
+                Some(&[5, 7, 3]),
+                &[0., 0., -2., -0., 0., 0., 0., tiny, 0.],
+            )
+            .unwrap();
+        assert_eq!(projection.values, [-2., -0., tiny]);
+        assert_eq!(projection.values[1].to_bits(), (-0.0f32).to_bits());
+        assert!(projection.indices.is_empty());
+        for (row, source) in [3, 5, 7].into_iter().enumerate() {
+            assert_eq!(
+                projection.parts[row],
+                [[source, 1, row as u32, 1, CONTIGUOUS]]
+            );
+        }
+        assert!(!projection.group_gemv(3));
+    }
 
     #[test]
     fn grouped_gemv_retains_complete_matrix_with_shortened_rows() {
