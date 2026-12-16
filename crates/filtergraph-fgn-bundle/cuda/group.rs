@@ -834,6 +834,12 @@ unsafe fn prepare_group(
     }
     let direct = !execution.is_null();
     let result = catch_unwind(AssertUnwindSafe(|| {
+        // Pixel groups use member callbacks so the host routes acquisition
+        // records and the residual node retains its rejection boundary.
+        // SAFETY: the host lends these initialized arrays and their quiescent instances.
+        if !progressive && !direct && unsafe { super::pixels::prepare(nodes, n) } {
+            return Ok(None);
+        }
         // SAFETY: the host lends the initialized nodes and live, quiescent instances.
         let nodes = unsafe { std::slice::from_raw_parts(nodes, n as usize) };
         // SAFETY: each paired instance is live, quiescent and exclusive.

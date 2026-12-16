@@ -1,8 +1,36 @@
 //! Production FGN deployment bundle for FilterGraph declarations.
 //!
-//! This crate contains no algorithm facts or adapter callbacks. Its type-only
-//! list selects which declarations are linked into one shared library; every
-//! descriptor is generated from the selected declaration.
+//! The registry selects portable declarations. Optional execution groups
+//! compose prepared plans without changing the exported descriptors.
+
+mod pixel_backend;
+mod pixels;
+
+/// Prepare synchronous member callbacks for a private detector prefix.
+///
+/// # Safety
+/// The host lends live, distinct, quiescent ABI 8 instances and their
+/// initialized route arrays for the duration of this admission call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn spa_fgn_prepare_group(
+    nodes: *const filtergraph_fgn::abi::GroupNode,
+    count: u32,
+    execution: *mut filtergraph_fgn::abi::GroupExecution,
+) -> i32 {
+    use filtergraph_fgn::abi;
+    if !execution.is_null() {
+        return -abi::ENOTSUP;
+    }
+    std::panic::catch_unwind(|| {
+        // SAFETY: the calling host guarantees the admission contract above.
+        if unsafe { pixels::prepare(nodes, count) } {
+            0
+        } else {
+            -abi::ENOTSUP
+        }
+    })
+    .unwrap_or(-abi::EFAULT)
+}
 
 use filtergraph_algorithms::{
     ArrayStatisticsF32, PhysicalOffsetReferenceF32, PixelValidityF32,

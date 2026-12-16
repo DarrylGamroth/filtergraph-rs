@@ -27,6 +27,7 @@ mod unary;
 #[doc(hidden)]
 pub use algorithm::{
     AlgorithmDescriptor, AlgorithmInstance, AlgorithmRegistry, FgnDeclarationProperties,
+    GroupMember, MemberWorkspace,
 };
 pub use declaration::{DeclaredPlugin, ParameterBuffer, PluginDeclaration, PreparedInstance};
 #[doc(hidden)]

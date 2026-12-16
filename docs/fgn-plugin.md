@@ -190,6 +190,40 @@ On a host without the progressive entry point the standalone CUDA nodes
 return terminal results through host ports, including both pyramid
 diagnostics. Each downstream CUDA node uploads its input again.
 
+### Private detector prefixes
+
+The stock CPU and CUDA libraries export `spa_fgn_prepare_group`. Set
+`execution-groups = true` inside `filter.graph` to enable preparation at
+activation. No new descriptor or instrument-specific plugin is needed.
+The following declarations must start the offered group in callback order.
+
+- `pixel-calibration-u16-f32` → `shack-hartmann-image-f32` calibrates each
+  requested window while measuring it. Flux and validity still include
+  inactive windows. A second consumer or tap on the calibrated image keeps
+  ordinary processing.
+- `pixel-selection-f32` → `pixel-validity-f32` → `chopped-image-difference-f32`
+  → `scc-pixel-residual-f32` combines selection, finite checks, differencing
+  and reference subtraction. Connect the selected pixels directly to both
+  validity and chop. Connect all three chop outputs to the residual. The
+  detector mask can be sparse. The residual mask must select all of that
+  vector. Additional readers of selected pixels, either validity vector
+  before the residual, or the difference prevent fusion. Pair status can
+  remain visible.
+
+These are synchronous member callbacks. PipeWireAO retains scheduling,
+metadata propagation and withdrawal. CPU stages the next selected exposure
+in a second history buffer. CUDA uploads the input at selection and runs
+the fused pixel kernel and acceptance check at chop. Rejection before chop
+leaves history unchanged. Priming and too few valid pixels commit the
+admitted exposure and withhold the residual at its ordinary callback.
+The private host port buffers may remain reserved.
+
+The host only offers a sample-rejecting group when it covers the full graph.
+Downstream nodes such as a dense reconstructor can follow the prefix. They
+execute their usual callbacks, including a host transfer at the boundary for
+CUDA. The host freezes runtime updates for the entire admitted group until
+reconstruction. Leave grouping off if those updates are needed.
+
 ### Connected CUDA replay
 
 On a PipeWireAO host with the experimental `spa_fgn_prepare_group`
@@ -201,9 +235,8 @@ execution-groups = true
 ```
 
 Leave the option out on released hosts that lack this extension. The
-ordinary ABI 8 entry point still works. The CPU plugin exports no group
-hook. A host supporting the option runs ordinary callbacks for old plugins
-and for any candidate the CUDA plugin declines.
+ordinary ABI 8 entry point still works. The host runs ordinary callbacks
+when a plugin declines a candidate or exports no group hook.
 
 At first activation the host adopts startup changes and offers consecutive,
 connected nodes from the same library in processing order. The CUDA plugin

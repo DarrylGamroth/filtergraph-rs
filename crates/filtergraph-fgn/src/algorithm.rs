@@ -1637,6 +1637,29 @@ impl AcquisitionReset {
     }
 }
 
+/// A synchronous, private execution-group step. The adapter still handles
+/// metadata, parameter disconnection, chunk completion and sample withdrawal.
+/// Implementations validate typed payload extents through the checked buffers.
+#[doc(hidden)]
+pub trait GroupMember: Send + Sync {
+    /// Execute this member, returning a positive errno on failure.
+    fn process(
+        &self,
+        inputs: &InputBuffers<'_>,
+        outputs: &mut OutputBuffers<'_>,
+    ) -> Result<(), i32>;
+    /// Clear shared history on a graph reset.
+    fn reset(&self) -> Result<(), i32>;
+}
+
+/// Exclusive execution storage. Installing a prepared group releases the
+/// superseded CPU scratch or CUDA capture on the control thread.
+#[doc(hidden)]
+pub enum MemberWorkspace<W> {
+    Standalone(W),
+    Grouped(Box<dyn GroupMember>),
+}
+
 /// FGN-owned instance generated from one portable algorithm declaration.
 #[doc(hidden)]
 pub struct AlgorithmInstance<D>
@@ -1645,7 +1668,7 @@ where
     D::ScalarProperties: FgnDeclarationProperties<D::Plan, D::Parameters>,
 {
     plans: DeclarationPlans<D>,
-    workspace: UnsafeCell<D::Workspace>,
+    workspace: UnsafeCell<MemberWorkspace<D::Workspace>>,
     portable_formats: Box<[AlgorithmFormat]>,
     fgn_formats: Box<[NdarrayFormat]>,
     required_sample_metadata: Box<[u8]>,
@@ -1674,6 +1697,33 @@ where
     D::Workspace: Send,
     D::ScalarProperties: FgnDeclarationProperties<D::Plan, D::Parameters>,
 {
+    /// Borrow a member for cold admission. Only install after checking the
+    /// complete route and successfully preparing all of its resources.
+    ///
+    /// # Safety
+    /// The requirements of `with_quiescent_state` apply for the entirety of
+    /// `'a`. Each instance may be borrowed only once during that interval.
+    #[doc(hidden)]
+    pub unsafe fn quiescent_member<'a>(
+        data: *mut c_void,
+    ) -> Result<(&'a D::Plan, &'a mut MemberWorkspace<D::Workspace>), i32>
+    where
+        Self: PluginInstance,
+    {
+        // SAFETY: the host guarantees the exact adapter type and exclusive
+        // ownership for the duration of group preparation.
+        let instance = unsafe { crate::instance::<Self>(data) }.ok_or(abi::EINVAL)?;
+        if instance.priming.is_some() || instance.acquisition_reset.is_some() {
+            return Err(abi::ENOTSUP);
+        }
+        // SAFETY: no other callback or borrow can access this workspace.
+        let workspace = unsafe { &mut *instance.workspace.get() };
+        if matches!(workspace, MemberWorkspace::Grouped(_)) {
+            return Err(abi::ENOTSUP);
+        }
+        Ok((instance.plans.active_plan(), workspace))
+    }
+
     /// Borrow an initialized declaration's plan and workspace before activation.
     ///
     /// Returns `ENOTSUP` for instances with controller priming or acquisition
@@ -1693,15 +1743,13 @@ where
     where
         Self: PluginInstance,
     {
-        // SAFETY: the caller supplies the exact live adapter type and excludes
-        // callbacks and aliases throughout the quiescent borrowing interval.
-        let instance = unsafe { crate::instance::<Self>(data) }.ok_or(abi::EINVAL)?;
-        if instance.priming.is_some() || instance.acquisition_reset.is_some() {
+        // SAFETY: the borrow ends before returning to the quiescent caller.
+        let (plan, MemberWorkspace::Standalone(workspace)) =
+            unsafe { Self::quiescent_member(data) }?
+        else {
             return Err(abi::ENOTSUP);
-        }
-        // SAFETY: the same exclusive, quiescent interval owns the workspace.
-        let workspace = unsafe { &mut *instance.workspace.get() };
-        Ok(borrow(instance.plans.active_plan(), workspace))
+        };
+        Ok(borrow(plan, workspace))
     }
 
     fn measurement(&self, outputs: InputBuffers<'_>) -> Option<SampleAcquisitionIdentity> {
@@ -1790,7 +1838,9 @@ where
         }
         // SAFETY: FGN serializes the data-loop call and reset for this instance.
         let workspace = unsafe { &mut *self.workspace.get() };
-        self.adopt_plan(workspace)?;
+        if let MemberWorkspace::Standalone(workspace) = workspace {
+            self.adopt_plan(workspace)?;
+        }
         if let Some(priming) = &self.priming {
             priming.check_initial_plan(&self.plans)?;
         }
@@ -1806,11 +1856,24 @@ where
                 required_input_index += 1;
             }
         }
-        let process_result = match (D::OPERATION, executor) {
+        let process_result = match (workspace, D::OPERATION, executor) {
+            (MemberWorkspace::Grouped(member), _, _) => {
+                for (index, port) in D::PORTS
+                    .iter()
+                    .filter(|p| p.direction() == PortDirection::Input)
+                    .enumerate()
+                {
+                    if port.role() == PortRole::Parameter && !inputs.is_disconnected(index)? {
+                        return Err(abi::EINVAL);
+                    }
+                }
+                member.process(&inputs, outputs)?;
+                AlgorithmProcessResult::complete()
+            }
             // BLAS owns the complete dense operation for every host lane count.
             // Mixing its reduction order with host row kernels would violate
             // worker-count invariance and bypass the selected backend.
-            (AlgorithmOperation::DenseF32, Some(executor))
+            (MemberWorkspace::Standalone(_), AlgorithmOperation::DenseF32, Some(executor))
                 if !cfg!(feature = "blas")
                     && executor.run_dense_f32.is_some()
                     && (D::SAMPLE_REJECTION.is_none() || D::DENSE_ERROR.is_some())
@@ -1827,9 +1890,11 @@ where
                     outputs,
                 )?
             }
-            (AlgorithmOperation::ShackHartmannImageF32, Some(executor))
-                if executor.n_lanes > 1 && executor.run_lanes.is_some() =>
-            {
+            (
+                MemberWorkspace::Standalone(_),
+                AlgorithmOperation::ShackHartmannImageF32,
+                Some(executor),
+            ) if executor.n_lanes > 1 && executor.run_lanes.is_some() => {
                 invoke_shack_hartmann_image_f32::<D>(
                     executor,
                     self.plans.active_plan(),
@@ -1838,9 +1903,11 @@ where
                     outputs,
                 )?
             }
-            (AlgorithmOperation::IncrementalDenseReconstructionF32, Some(executor))
-                if executor.n_lanes > 1 && executor.run_lanes.is_some() =>
-            {
+            (
+                MemberWorkspace::Standalone(workspace),
+                AlgorithmOperation::IncrementalDenseReconstructionF32,
+                Some(executor),
+            ) if executor.n_lanes > 1 && executor.run_lanes.is_some() => {
                 invoke_incremental_dense_reconstruction_f32::<D>(
                     executor,
                     self.plans.active_plan(),
@@ -1851,10 +1918,13 @@ where
                 )?
             }
 
-            (AlgorithmOperation::PyramidRowReconstructionF32, Some(executor))
-                if executor.n_lanes > 1
-                    && executor.run_lanes.is_some()
-                    && (D::SAMPLE_REJECTION.is_none() || D::PYRAMID_ROW_ERROR.is_some()) =>
+            (
+                MemberWorkspace::Standalone(workspace),
+                AlgorithmOperation::PyramidRowReconstructionF32,
+                Some(executor),
+            ) if executor.n_lanes > 1
+                && executor.run_lanes.is_some()
+                && (D::SAMPLE_REJECTION.is_none() || D::PYRAMID_ROW_ERROR.is_some()) =>
             {
                 invoke_pyramid_row_reconstruction_f32::<D>(
                     executor,
@@ -1865,7 +1935,7 @@ where
                     outputs,
                 )?
             }
-            _ => invoke_declaration::<D>(
+            (MemberWorkspace::Standalone(workspace), _, _) => invoke_declaration::<D>(
                 self.plans.active_plan(),
                 workspace,
                 &self.portable_formats,
@@ -2183,7 +2253,7 @@ where
             acquisition_reset,
             plans,
             priming,
-            workspace: UnsafeCell::new(workspace),
+            workspace: UnsafeCell::new(MemberWorkspace::Standalone(workspace)),
             portable_formats,
             fgn_formats: fgn_formats.into_boxed_slice(),
             declaration: PhantomData,
@@ -2242,7 +2312,9 @@ where
     fn process_rejected(&self) {
         // SAFETY: FGN serializes rejection and deactivation with process.
         // The rejected process borrow has ended before this notification.
-        D::abandon_sample(unsafe { &mut *self.workspace.get() });
+        if let MemberWorkspace::Standalone(workspace) = unsafe { &mut *self.workspace.get() } {
+            D::abandon_sample(workspace);
+        }
         if let Some(priming) = &self.priming {
             priming.clear();
         }
@@ -2250,7 +2322,9 @@ where
 
     fn adopt_props(&self) {
         // SAFETY: FGN adopts plans on the serialized data loop before node processing.
-        let _ = self.adopt_plan(unsafe { &mut *self.workspace.get() });
+        if let MemberWorkspace::Standalone(workspace) = unsafe { &mut *self.workspace.get() } {
+            let _ = self.adopt_plan(workspace);
+        }
     }
 
     fn activate(&self) -> Result<(), i32> {
@@ -2262,8 +2336,10 @@ where
 
     fn reset(&self) -> Result<(), i32> {
         // SAFETY: the lifecycle serializes reset outside processing.
-        let workspace = unsafe { &mut *self.workspace.get() };
-        D::reset(self.plans.active_plan(), workspace);
+        match unsafe { &mut *self.workspace.get() } {
+            MemberWorkspace::Grouped(member) => return member.reset(),
+            MemberWorkspace::Standalone(workspace) => D::reset(self.plans.active_plan(), workspace),
+        }
         if let Some(priming) = &self.priming {
             priming.clear();
         }
@@ -2354,7 +2430,9 @@ where
     fn adopt_parameters(&self) {
         // SAFETY: graph-transaction adoption runs on the same serialized data
         // owner immediately before node processing.
-        let _ = self.adopt_plan(unsafe { &mut *self.workspace.get() });
+        if let MemberWorkspace::Standalone(workspace) = unsafe { &mut *self.workspace.get() } {
+            let _ = self.adopt_plan(workspace);
+        }
     }
 
     unsafe fn commit_parameter(&self, prepared: *mut c_void) {

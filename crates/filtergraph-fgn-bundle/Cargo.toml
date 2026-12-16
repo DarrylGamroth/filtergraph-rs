@@ -9,7 +9,7 @@ build = "build.rs"
 
 [features]
 cutile = ["cuda", "filtergraph-cuda/cutile"]
-cuda = ["dep:filtergraph-cuda", "dep:crossbeam-utils", "dep:cuda-bindings", "dep:libc"]
+cuda = ["dep:filtergraph-cuda", "dep:cuda-bindings", "dep:libc"]
 default = ["blas"]
 blas = ["filtergraph-fgn/blas"]
 # Compatibility feature; the selected backend is now OpenBLAS.
@@ -20,7 +20,7 @@ experimental-compact-projection = ["blas", "filtergraph-algorithms/experimental-
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-crossbeam-utils = { version = "0.8", optional = true }
+crossbeam-utils = "0.8"
 cuda-bindings = { git = "https://github.com/NVIDIA/cuda-rust.git", rev = "acce4737795773a89c2fb8d6e737566f4bfcdede", optional = true }
 filtergraph-cuda = { path = "../filtergraph-cuda", optional = true, features = ["cuda"] }
 filtergraph-algorithms = { path = "../filtergraph-algorithms", default-features = false }

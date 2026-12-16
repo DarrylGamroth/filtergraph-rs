@@ -189,10 +189,10 @@ def main() -> None:
         exported = {line.rsplit(maxsplit=1)[-1] for line in dynamic_symbols}
         expected = {"spa_filter_graph_ndarray_plugin_get_interface"}
         if artifact != metadata_library:
-            expected.add("filtergraph_software_version")
+            expected.update({"filtergraph_software_version", "spa_fgn_prepare_group"})
         if arguments.cuda and artifact == cuda_library:
             expected.update({
-                "spa_fgn_prepare_group", "spa_fgn_prepare_progressive_group",
+                "spa_fgn_prepare_progressive_group",
                 "spa_fgn_group_enable_async",
             })
         if exported != expected:

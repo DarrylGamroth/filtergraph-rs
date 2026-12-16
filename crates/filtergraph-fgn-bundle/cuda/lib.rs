@@ -6,6 +6,9 @@ mod context;
 #[cfg(test)]
 mod context_tests;
 mod group;
+mod pixel_backend;
+#[path = "../src/pixels.rs"]
+mod pixels;
 #[cfg(test)]
 mod tests;
 #[path = "../src/version.rs"]

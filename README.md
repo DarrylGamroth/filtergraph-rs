@@ -188,6 +188,12 @@ advance exposure history while withholding the residual. A reset requires
 a new priming exposure. The CUDA capture uses one kernel for pixel processing
 and one for the acceptance decision.
 
+The stock Rust CPU and CUDA plugins recognize these private prefixes when
+the PipeWireAO host offers [execution groups](docs/fgn-plugin.md#private-detector-prefixes).
+Set `execution-groups = true` inside `filter.graph` and use the existing
+declarations and links. Tapped intermediates and partial residual masks
+keep their ordinary execution paths.
+
 ## Calibrate and assemble detector readout blocks on CUDA
 
 Use `CudaBlockCalibration::row` with `PixelCalibrationRowU16F32Configuration`
