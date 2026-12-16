@@ -417,3 +417,91 @@ fn weighted_shack_hartmann_launches_every_subaperture() {
     let mut gpu = CudaShackHartmannWeightedCentroid::new(0, &plan).unwrap();
     assert_shack_hartmann(&mut gpu, &[1., 2., 3.]);
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn private_window_calibration_matches_materialized_plane() {
+    use filtergraph_algorithms::{PixelCalibrationPlan, ShackHartmannOutput};
+    use filtergraph_cuda::CudaCalibratedShackHartmannImage;
+    let plan = ShackHartmannImagePlan::from_detector_regions(
+        (5, 6),
+        (2, 2),
+        &[(0, 0), (2, 1), (3, 4)],
+        1.,
+        1.,
+        8.,
+        None,
+        Some(vec![true, false, true]),
+    )
+    .unwrap();
+    let mut flat = [0.75; 30];
+    flat[2] = f32::MAX;
+    flat[29] = f32::MAX;
+    for calibration in [
+        PixelCalibrationPlan::new([1.; 30], [0.; 30]).unwrap(),
+        PixelCalibrationPlan::new(flat, core::array::from_fn::<_, 30, _>(|i| i as f32)).unwrap(),
+    ] {
+        let mut gpu = CudaCalibratedShackHartmannImage::new(0, &plan, &calibration).unwrap();
+        assert!(gpu.upload_input(&[0; 29]).is_err());
+        for raw in [
+            [0u16; 30],
+            [2; 30],
+            [u16::MAX; 30],
+            core::array::from_fn(|i| (3 * i) as u16),
+        ] {
+            let (mut slopes, mut flux, mut valid) = ([0.; 6], [0.; 3], [false; 3]);
+            plan.process_calibrated(
+                ShackHartmannOutput::new(&mut slopes, &mut flux, &mut valid).unwrap(),
+                &calibration,
+                &raw,
+            )
+            .unwrap();
+            gpu.upload_input(&raw).unwrap();
+            gpu.process().unwrap();
+            let (mut x, mut y, mut v) = ([0.; 6], [0.; 3], [0; 3]);
+            gpu.download_slopes(&mut x).unwrap();
+            gpu.download_flux(&mut y).unwrap();
+            gpu.download_validity(&mut v).unwrap();
+            assert_f32(&x, &slopes);
+            assert_f32(&y, &flux);
+            assert_eq!(v, valid.map(u8::from));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn calibrated_windows_ignore_trailing_detector_padding() {
+    use filtergraph_algorithms::{PixelCalibrationPlan, ShackHartmannOutput};
+    use filtergraph_cuda::CudaCalibratedShackHartmannImage;
+    let base = ShackHartmannImagePlan::from_detector_regions(
+        (2, 2),
+        (2, 2),
+        &[(0, 0)],
+        1.,
+        0.,
+        0.,
+        None,
+        None,
+    )
+    .unwrap();
+    let geometry = RegionExtractionPlan::with_layout((2, 2), &[(0, 0)], (2, 2), 4, 0).unwrap();
+    let plan = ShackHartmannImagePlan::new(geometry, base.measurement().clone()).unwrap();
+    let cal = PixelCalibrationPlan::new([2.; 8], [1.; 8]).unwrap();
+    let raw = [1, 2, 999, 999, 3, 4, 999, 999];
+    let (mut x, mut flux, mut valid) = ([0.; 2], [0.], [false]);
+    plan.process_calibrated(
+        ShackHartmannOutput::new(&mut x, &mut flux, &mut valid).unwrap(),
+        &cal,
+        &raw,
+    )
+    .unwrap();
+    assert_eq!(flux, [12.]);
+    let mut gpu = CudaCalibratedShackHartmannImage::new(0, &plan, &cal).unwrap();
+    assert!(gpu.upload_input(&raw[..6]).is_err());
+    gpu.upload_input(&raw).unwrap();
+    gpu.process().unwrap();
+    let mut result = [0.];
+    gpu.download_flux(&mut result).unwrap();
+    assert_eq!(result, flux);
+}

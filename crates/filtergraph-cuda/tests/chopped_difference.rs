@@ -225,3 +225,112 @@ fn detector_pairs_physical_exposures_and_derives_coherent_output_metadata() {
     gpu.download_pair_status(&mut actual_status).unwrap();
     assert_eq!(actual_status, [0]);
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn fused_residual_commits_history_independently_of_publication() {
+    use filtergraph_algorithms::{
+        PixelSelectionPlan, SccChoppedResidualError as Reject, SccChoppedResidualPlan,
+        SccPixelResidualPlan,
+    };
+    use filtergraph_cuda::CudaSccChoppedResidual;
+    const N: usize = 517;
+    let chop = ChoppedImageDifferenceF32::prepare(ChoppedImageDifferenceF32Configuration {
+        pixel_count: N,
+        trigger_high_is_fringed: true,
+        input_schema: "test/image-f32/1".into(),
+        require_acquisition_identity: true,
+    })
+    .unwrap();
+    for stride in [1, 2] {
+        let selection = PixelSelectionPlan::new(
+            (1, stride * N),
+            (0..stride * N).map(|i| i % stride == 0).collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let mut reference = [0.5; N];
+        reference[1] = -f32::MAX;
+        let residual = SccPixelResidualPlan::new(reference, [true; N], 0.9).unwrap();
+        let plan = SccChoppedResidualPlan::new(selection, *chop.plan(), residual).unwrap();
+        let mut gpu = CudaSccChoppedResidual::new(0, &plan).unwrap();
+        let mut cpu = plan.prepare();
+        assert!(gpu.upload_input(&[1.]).is_err());
+        assert!(gpu.process(None).is_err());
+        let mut accepted = 0;
+        for (seq, level) in [
+            (1, 1.),
+            (2, 4.),
+            (2, 999.),
+            (3, f32::NAN),
+            (4, 1.),
+            (5, 3.),
+            (7, f32::MAX),
+            (8, -f32::MAX),
+            (9, 2.),
+            (10, 4.),
+            (11, 2.),
+        ] {
+            if seq == 11 {
+                gpu.reset();
+                cpu.reset();
+            }
+            let sample = optical(
+                seq,
+                1,
+                if seq % 2 == 0 {
+                    Kind::Fringed
+                } else {
+                    Kind::Unfringed
+                },
+            );
+            let mut image = vec![level; stride * N];
+            if seq == 5 {
+                image[256 * stride] = f32::INFINITY;
+            }
+            let prior = (gpu.output_device_address().ok(), gpu.published_metadata());
+            gpu.upload_input(&image).unwrap();
+            let actual = gpu.process(Some(sample));
+            match cpu.process(&image, sample) {
+                Ok((values, mask, fraction)) => {
+                    assert_eq!(actual.unwrap().metadata(), Some(sample));
+                    let (mut x, mut v, mut f) = ([0.; N], [0; N], [0.]);
+                    gpu.download_output(&mut x).unwrap();
+                    gpu.download_validity(&mut v).unwrap();
+                    gpu.download_fraction(&mut f).unwrap();
+                    assert_eq!(
+                        x.map(f32::to_bits),
+                        values
+                            .iter()
+                            .map(|x| x.to_bits())
+                            .collect::<Vec<_>>()
+                            .as_slice()
+                    );
+                    assert_eq!(
+                        v,
+                        mask.iter()
+                            .copied()
+                            .map(u8::from)
+                            .collect::<Vec<_>>()
+                            .as_slice()
+                    );
+                    assert_eq!(f, [fraction]);
+                    accepted += 1;
+                }
+                Err(failure) => {
+                    match (failure, actual.unwrap_err()) {
+                        (Reject::Admission(a), Error::ChoppedImageDifference(b)) => {
+                            assert_eq!(a, b)
+                        }
+                        (Reject::Residual(a), Error::SccPixelResidual(b)) => assert_eq!(a, b),
+                        pair => panic!("wrong rejection {pair:?}"),
+                    }
+                    assert_eq!(
+                        (gpu.output_device_address().ok(), gpu.published_metadata()),
+                        prior
+                    );
+                }
+            }
+        }
+        assert!(accepted >= 3);
+    }
+}

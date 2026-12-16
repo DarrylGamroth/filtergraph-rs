@@ -39,7 +39,7 @@ impl Moments {
 
 #[inline(always)]
 fn measure_region(
-    image: &[f32],
+    image: impl Fn(usize) -> f32,
     origin: u32,
     acquisition_indices: &[u32],
     coordinates: &[[f32; 2]],
@@ -58,11 +58,11 @@ fn measure_region(
         for column in 0..columns {
             let pixel = row * columns + column;
             let index = row_offset + column;
-            let value = image[if acquisition_indices.is_empty() {
+            let value = image(if acquisition_indices.is_empty() {
                 index
             } else {
                 acquisition_indices[index] as usize
-            }];
+            });
             if !value.is_finite() || value >= parameters[2] {
                 moments.accumulate(value, coordinates[pixel], weights, weight_offset + pixel);
             }
@@ -76,6 +76,78 @@ fn measure_region(
 #[kernel]
 pub fn centroid_f32(
     image: &[f32],
+    origins: &[u32],
+    coordinates: &[[f32; 2]],
+    calibration: &[[f32; 4]],
+    weights: &[f32],
+    active: &[u8],
+    offsets: DisjointSlice<[f32; 2]>,
+    flux: DisjointSlice<f32>,
+    validity: DisjointSlice<u8>,
+    rows: u32,
+    columns: u32,
+    row_stride: u32,
+) {
+    centroid(
+        |index| image[index],
+        origins,
+        coordinates,
+        calibration,
+        weights,
+        active,
+        offsets,
+        flux,
+        validity,
+        rows,
+        columns,
+        row_stride,
+    );
+}
+
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+pub fn calibrated_centroid_u16(
+    raw: &[u16],
+    flat: &[f32],
+    background: &[f32],
+    origins: &[u32],
+    coordinates: &[[f32; 2]],
+    calibration: &[[f32; 4]],
+    weights: &[f32],
+    active: &[u8],
+    offsets: DisjointSlice<[f32; 2]>,
+    flux: DisjointSlice<f32>,
+    validity: DisjointSlice<u8>,
+    rows: u32,
+    columns: u32,
+    row_stride: u32,
+) {
+    centroid(
+        |index| {
+            let value = raw[index] as f32;
+            if flat.is_empty() {
+                value
+            } else {
+                mul_rn_f32(flat[index], value - background[index])
+            }
+        },
+        origins,
+        coordinates,
+        calibration,
+        weights,
+        active,
+        offsets,
+        flux,
+        validity,
+        rows,
+        columns,
+        row_stride,
+    );
+}
+
+#[cuda_device::device]
+fn centroid<F: Fn(usize) -> f32>(
+    image: F,
     origins: &[u32],
     coordinates: &[[f32; 2]],
     calibration: &[[f32; 4]],
@@ -176,7 +248,7 @@ pub fn shack_hartmann_measurement_block_f32(
         moments.offset(parameters, enabled).0
     } else {
         measure_region(
-            frame,
+            |index| frame[index],
             origin,
             acquisition_indices,
             coordinates,
