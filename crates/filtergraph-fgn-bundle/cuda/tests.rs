@@ -148,3 +148,18 @@ fn progressive_fgn_defers_rejects_and_recovers() {
     assert!(ok.unwrap().is_complete());
     assert_eq!((p, m, r), ([2.; 4], [2.], [8.]));
 }
+
+#[test]
+fn shape_rejection_is_limited_to_the_requested_sample() {
+    type D = Cuda<VdmShapeOffsetF32>;
+    let cpu = VdmShapeOffsetF32::SAMPLE_REJECTION.unwrap();
+    let gpu = D::SAMPLE_REJECTION.unwrap();
+    for (reason, reject) in [
+        (VectorLinearCombinationError::NonFiniteInput, true),
+        (VectorLinearCombinationError::NonFiniteOutput, false),
+        (VectorLinearCombinationError::DimensionMismatch, false),
+    ] {
+        assert_eq!(cpu(&DeclarationProcessError::Algorithm(reason)), reject);
+        assert_eq!(gpu(&Failure::from(Error::Vector(reason))), reject);
+    }
+}

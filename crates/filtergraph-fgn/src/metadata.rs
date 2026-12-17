@@ -451,6 +451,53 @@ mod tests {
     }
 
     #[test]
+    fn device_terminal_publication_replaces_header_without_a_host_payload() {
+        let mut source = header();
+        source.flags = abi::META_HEADER_MARKER;
+        let mut target = header();
+        target.dts_offset = 17;
+        let mut first = [meta(abi::META_HEADER, &mut source)];
+        let mut last = [meta(abi::META_HEADER, &mut target)];
+        let mut input = buffer(&mut first);
+        let mut output = buffer(&mut last);
+        let inputs = [
+            abi::Buffer {
+                buffer: ptr::null_mut(),
+                format: ptr::null(),
+            },
+            abi::Buffer {
+                buffer: &mut input,
+                format: ptr::null(),
+            },
+        ];
+        let mut destination = abi::Buffer {
+            buffer: &mut output,
+            format: ptr::null(),
+        };
+        let mut frame = crate::DeviceMetadata {
+            inputs: inputs.as_ptr(),
+            outputs: &mut destination,
+            n_inputs: 2,
+            n_outputs: 1,
+        };
+        assert!(!frame.available(0).unwrap());
+        let sample = frame.sample(1).unwrap().unwrap();
+        assert_eq!(sample.offset(), 4);
+        assert!(frame.require(0, &[abi::META_ACQUISITION_IDENTITY]).is_err());
+        frame
+            .publish(0, sample.with_offset(0).with_discontinuity(true))
+            .unwrap();
+        assert_eq!(
+            (target.seq, target.pts, target.offset, target.dts_offset),
+            (901, 500, 0, 0)
+        );
+        assert_eq!(
+            target.flags,
+            abi::META_HEADER_MARKER | abi::META_HEADER_DISCONT
+        );
+    }
+
+    #[test]
     fn current_native_layouts_are_exact() {
         assert_eq!(size_of::<abi::Format>(), 40);
         assert_eq!(size_of::<abi::SpaMetaAcquisitionIdentity>(), 40);

@@ -393,7 +393,15 @@ impl Graph {
     pub(crate) unsafe fn launch(&self) -> Result<(), DriverError> {
         self.stream.context().bind_to_thread()?;
         // SAFETY: The caller retains the captured resources and the context is current.
-        unsafe { cuda::cuGraphLaunch(self.executable, self.stream.cu_stream()) }.result()
+        unsafe { self.launch_on(self.stream.cu_stream()) }
+    }
+
+    /// # Safety
+    /// Same lifetime requirements as launch. The borrowed stream must belong
+    /// to this graph's current context and the owner must drain it before reuse.
+    pub(crate) unsafe fn launch_on(&self, stream: cuda::CUstream) -> Result<(), DriverError> {
+        // SAFETY: The caller owns both handles until stream completion.
+        unsafe { cuda::cuGraphLaunch(self.executable, stream) }.result()
     }
 }
 

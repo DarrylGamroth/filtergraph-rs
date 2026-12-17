@@ -4,7 +4,7 @@
 mod dependencies;
 #[forbid(unsafe_code)]
 mod dual;
-pub use dual::{CentroidExecution, CudaDualStages};
+pub use dual::{CentroidExecution, CudaDualStages, DeviceDual};
 mod pupil_gemv;
 mod pupil_ingress;
 mod readback;
@@ -313,6 +313,53 @@ impl<'a> Step<'a> {
     }
 }
 
+mod device;
+pub use device::DeviceStage;
+
+fn enqueue_step(
+    stream: &Arc<Stream>,
+    stage: &CudaGroupStage,
+    step: Step<'_>,
+    gemv: Option<&GroupGemv>,
+    mut dependencies: Option<&mut CaptureDependencies>,
+) -> Result<(), Error> {
+    let mut products = step.gemvs.iter().peekable();
+    let mut enqueue_products = |index| -> Result<(), Error> {
+        while products
+            .peek()
+            .is_some_and(|product| product.before == index)
+        {
+            gemv.ok_or(Error::Invalid("missing group cuBLAS handle"))?
+                .enqueue(products.next().expect("validated matrix product"))?;
+        }
+        Ok(())
+    };
+    let kernel_count = step.kernels.len();
+    for (index, (kernel, grid, arguments)) in step.kernels.into_iter().enumerate() {
+        enqueue_products(index)?;
+        #[cfg(feature = "cutile")]
+        if let CudaGroupStage::Dense(dense) = stage {
+            dense.enqueue_group_tile(stream, &arguments)?;
+        }
+        arguments.launch_grid(kernel, grid, stream)?;
+        // Whole-image normalization reads only the previous gain.
+        // Its second kernel never modifies the normalized pixels.
+        if index == 0
+            && matches!(stage, CudaGroupStage::Pupils(_))
+            && let Some(dependencies) = dependencies.as_deref_mut()
+        {
+            dependencies.after_pupil_pixels()?;
+        }
+    }
+    // For a GEMV with no trailing validation, its own captured
+    // frontier supplies the edges to consumers and readback.
+    enqueue_products(kernel_count)?;
+    if products.next().is_some() {
+        return Err(Error::Invalid("invalid group matrix product order"));
+    }
+    Ok(())
+}
+
 impl CudaGroupStage {
     fn step<'a>(
         &'a self,
@@ -464,6 +511,7 @@ impl CudaGroupStage {
 }
 
 enum FrameInput<'a> {
+    Device,
     Staged,
     Registered(&'a [u8]),
 }
@@ -710,41 +758,13 @@ impl Boundary {
                         d.enqueue_calibration(stream)?;
                     }
                 }
-                let gemv = gemvs.get(index);
-                let mut products = step.gemvs.iter().peekable();
-                let mut enqueue_products = |index| -> Result<(), Error> {
-                    while products
-                        .peek()
-                        .is_some_and(|product| product.before == index)
-                    {
-                        gemv.ok_or(Error::Invalid("missing group cuBLAS handle"))?
-                            .enqueue(products.next().expect("validated matrix product"))?;
-                    }
-                    Ok(())
-                };
-                let kernel_count = step.kernels.len();
-                for (index, (kernel, grid, arguments)) in step.kernels.into_iter().enumerate() {
-                    enqueue_products(index)?;
-                    #[cfg(feature = "cutile")]
-                    if let CudaGroupStage::Dense(dense) = &node.stage {
-                        dense.enqueue_group_tile(stream, &arguments)?;
-                    }
-                    arguments.launch_grid(kernel, grid, stream)?;
-                    // Whole-image normalization reads only the previous gain.
-                    // Its second kernel never modifies the normalized pixels.
-                    if index == 0
-                        && matches!(node.stage, CudaGroupStage::Pupils(_))
-                        && let Some(dependencies) = &mut dependencies
-                    {
-                        dependencies.after_pupil_pixels()?;
-                    }
-                }
-                // For a GEMV with no trailing validation, its own captured
-                // frontier supplies the edges to consumers and readback.
-                enqueue_products(kernel_count)?;
-                if products.next().is_some() {
-                    return Err(Error::Invalid("invalid group matrix product order"));
-                }
+                enqueue_step(
+                    stream,
+                    &node.stage,
+                    step,
+                    gemvs.get(index),
+                    dependencies.as_mut(),
+                )?;
                 if let Some(dependencies) = &mut dependencies {
                     dependencies.after_node()?;
                 }
@@ -1384,6 +1404,7 @@ impl CudaExecutionGroup {
                 // the group owns the destination. A foreign loan ends at
                 // the synchronous copy even if the graph fails to drain.
                 match source {
+                    FrameInput::Device => {}
                     FrameInput::Registered(bytes) => unsafe {
                         crate::driver::upload_registered(dst, bytes, &self.stream)?;
                     },
@@ -1451,6 +1472,16 @@ impl CudaExecutionGroup {
             {
                 self.rejection = Some(index);
                 return Err(PyramidPixelError::InsufficientFlux.into());
+            }
+            // A bad request has no state to commit. In member mode only
+            // reject directly at ingress, where no prefix needs replay.
+            if publication != Publication::Sequential
+                && (index == 0 || publication == Publication::Whole)
+                && let CudaGroupStage::Shape(shape) = &p.nodes[index].stage
+                && let Some(error) = shape.request_rejection(rank)
+            {
+                self.rejection = Some(index);
+                return Err(error);
             }
             // Only nonfinite input is recoverable. Finite input overflowing
             // the projection still requires the ordinary error path. Whole

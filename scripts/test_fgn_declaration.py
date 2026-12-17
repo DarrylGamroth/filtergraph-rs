@@ -190,6 +190,7 @@ def main() -> None:
         expected = {"spa_filter_graph_ndarray_plugin_get_interface"}
         if artifact != metadata_library:
             expected.update({"filtergraph_software_version", "spa_fgn_prepare_group"})
+            expected.add("spa_fgn_prepare_device_v2")
         if arguments.cuda and artifact == cuda_library:
             expected.update({
                 "spa_fgn_prepare_progressive_group",

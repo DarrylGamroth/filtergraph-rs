@@ -345,6 +345,7 @@ crate::filtergraph_algorithm! {
         prepare_error=VdmShapeOffsetPlanError;
         process|plan,workspace|{plan.process((output,current_offset),workspace,requested)}
         process_error=VectorLinearCombinationError;
+        sample_rejection |error| { matches!(error, VectorLinearCombinationError::NonFiniteInput) }
         reset|_plan,workspace|{workspace.reset();}
     }
 }

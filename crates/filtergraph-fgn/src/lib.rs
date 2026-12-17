@@ -21,6 +21,8 @@ mod priming;
 mod properties;
 mod property_parameter;
 mod publication;
+#[cfg(all(feature = "rdma", target_os = "linux"))]
+pub mod rdma;
 mod source;
 mod unary;
 
@@ -2094,6 +2096,54 @@ unsafe fn header_fields(buffer: *mut abi::SpaBuffer) -> Result<Option<(u64, u32)
         }
     }
     Ok(None)
+}
+
+/// Access only the metadata of a device submission. No payload references
+/// are ever formed from these device-backed descriptors.
+#[repr(C)]
+pub struct DeviceMetadata {
+    inputs: *const abi::Buffer,
+    outputs: *mut abi::Buffer,
+    n_inputs: u32,
+    n_outputs: u32,
+}
+
+impl DeviceMetadata {
+    fn inputs(&self) -> InputBuffers<'_> {
+        // SAFETY: only the native device callback constructs this borrowed
+        // table. Each input is an admitted descriptor or disconnected.
+        InputBuffers {
+            buffers: unsafe { std::slice::from_raw_parts(self.inputs, self.n_inputs as usize) },
+        }
+    }
+    fn outputs(&mut self) -> OutputBuffers<'_> {
+        // SAFETY: the host grants this callback exclusive output metadata.
+        OutputBuffers {
+            buffers: unsafe {
+                std::slice::from_raw_parts_mut(self.outputs, self.n_outputs as usize)
+            },
+        }
+    }
+    /// Read a connected input's standard sample facts.
+    pub fn sample(&self, i: usize) -> Result<Option<filtergraph_algorithms::SampleMetadata>, i32> {
+        self.inputs().sample_metadata(i)
+    }
+    /// Check independent arrival, transport corruption and gap flags.
+    pub fn available(&self, i: usize) -> Result<bool, i32> {
+        self.inputs().independent_sample_available(i)
+    }
+    /// Validate negotiated command records before consuming an exposure.
+    pub fn require(&mut self, i: usize, types: &[u32]) -> Result<(), i32> {
+        self.outputs().require_sample_records(i, types)
+    }
+    /// Replace metadata using the ordinary FGN publication rules.
+    pub fn publish(
+        &mut self,
+        i: usize,
+        sample: filtergraph_algorithms::SampleMetadata,
+    ) -> Result<(), i32> {
+        self.outputs().set_sample_metadata(i, sample)
+    }
 }
 
 unsafe fn read_sample_metadata(

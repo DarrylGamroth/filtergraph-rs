@@ -126,7 +126,7 @@ real-time control loop.
 | Independent camera control | [`dual-controller-f32`](#two-cameras-sharing-a-mirror) |
 | Control | `leaky-integrator-f32`, `closed-loop-correction-f32`, `closed-loop-integrator-f32`, `biquad-cascade-f32`, `vector-linear-combination-f32`, `vector-offset-f32` |
 | Mirror projection and feedback | `controller-to-vdm-f32`, `vdm-shape-offset-f32`, `vdm-to-pdm-f32`, `pdm-feedback-to-vdm-f32`, `vdm-feedback-to-controller-f32` |
-| Command | `pdm-system-flat-f32`, `pdm-engineering-offset-f32`, `pdm-command-f32`, `tip-tilt-command-f32` |
+| Command | `pdm-system-flat-f32`, `pdm-engineering-offset-f32`, `pdm-command-f32`, `tip-tilt-command-f32`, `vector-conditioning-f32` |
 
 **Completion and memory.** Use ordinary host-accessible ndarray buffers,
 including mapped MemFd. The plugin completes all device work needed for host
@@ -564,6 +564,13 @@ latency under the target load before considering instrument use.
 
 ## Sample rejection
 
+For `vdm-shape-offset-f32`, a nonfinite value in the requested vector
+withdraws the sample, including command and feedback. CPU and CUDA can
+process the next valid request without reset. The first error in coordinate
+order governs the result. In particular, a sum that overflows before a
+later invalid request remains a process failure. Calibration adoption
+errors do not enter this recovery path.
+
 `dense-vector-reconstructor-f32` rejects NaN or infinity in its input
 vector on both CPU and CUDA. Pixels excluded by an upstream selection
 do not enter that vector. The host withdraws all outputs for that cycle,
@@ -714,3 +721,86 @@ cargo test --release --locked -p filtergraph-cuda --features cuda \
 The tests exercise the public host's ABI, graph preparation, and numerical
 callbacks with synthetic data. Device delivery and real-time timing are
 qualified by each downstream deployment.
+
+## Mapped DMA-BUF inputs and outputs
+
+On Linux, a PipeWireAO host implementing mapped ndarray DMA-BUFs accepts
+`pipewireao.ndarray.mapped-dmabuf = true` in the module arguments. A peer must
+provide CPU-mappable linear storage. Check the actual negotiated buffer type.
+FGN receives normal host payloads under the existing borrow rules. CUDA
+transfers may still be required. Device-only GPUDirect allocations require
+a separate device-address interface.
+
+## Device-only RDMA coordinator
+
+On Linux, enable the `filtergraph-fgn` feature `rdma` for
+`filtergraph_fgn::rdma::RdmaPool`. The process must expose the five functions
+from PipeWireAO's `pipewire/rdma.h` throughout the pool lifetime. Preparation
+resolves the API once. Create the pool from the negotiated input and output
+formats and a vector of byte capacities, including room for offsets. Slot
+indices are zero-based. Give the peer only the owned FDs from `export`.
+
+Call `process` on a dedicated coordinator with exclusive FD-only SPA buffers
+in port order after peer completion. Its closure receives a borrowed nonblocking
+CUDA stream handle, then input and output device addresses. Submit work on
+that stream or join other work to it before returning. For example, a device pyramid graph takes the image address
+and three disjoint destinations for normalized pixels, mean and reconstruction.
+Validate the graph's port shapes and roles before invoking its device entry point.
+Return true only for an accepted frame. A rejection or panic requests discard.
+Keep device submission errors distinct from numerical rejection in the caller.
+A finish failure requires quarantine and teardown. Explicitly call `close`
+after peer deregistration and closing all duplicates.
+
+This API does not route ordinary FGN host slices to the device. The owner must
+supply a device executor and handle queueing, frame identity and peer completion.
+The native finish waits for the pool stream and may block.
+
+For the stock synchronous FGN module, create 2 to 64 complete slot sets, each
+in input then output port order. Export the input slots before attachment.
+Call `RdmaPool::with_fgn_context` on the context owner thread and load
+`libpipewire-module-ndarray-filter-chain` inside the closure with
+`pipewireao.ndarray.staged-rdma = true`. The module allocates the output
+buffers. Both peers must complete DMA before queueing or returning buffers.
+Destroy the module before closing the pool. Use complete data ports and
+fixed calibration, without deferred completion or feedback bridges.
+
+This mode uses pinned staging for the stock plugin ABI. Each valid input
+moves D2H and each published output moves H2D, in addition to any plugin
+transfers. The data loop waits for both phases. Use the direct executor for
+device-only handoff. Neither path performs NIC registration.
+
+The opt-in `rdma` test requires a CPU-only PipeWireAO build with the
+`rdma-test-driver.c` stand-in visible in the process. Run
+`cargo test -p filtergraph-fgn --features rdma --test rdma -- --ignored` with
+that library preloaded. The test checks the stand-in marker before creating a pool.
+
+### Direct device processing
+
+Select `pipewireao.ndarray.device-rdma = true` alone with a scoped pool and
+synchronous execution. Build the host and bundle together against the
+`spa_fgn_prepare_device_v2` extension. The CPU bundle provides a device copy
+through the pool. The CUDA bundle also admits fixed-configuration processing,
+including multi-input nodes, progressive reconstructors and the native dual
+controller. Device admission takes ownership of the prepared operation.
+Rebuild the graph to change parameters or switch execution modes.
+
+| Operation | Per-frame data movement |
+| --- | --- |
+| Copy and identity selection | One device copy |
+| Pixel validity | Direct input and output loans |
+| Fixed-address captures | Device copies into capture operands and out to loans, with status readback where required |
+| Progressive reconstruction | Device block assembly, control and status transfers, device output on completion only |
+| Dual controller | Device camera inputs and command copy, internal device feedback and host supervision |
+
+Internal links use pool device scratch. Ordinary preparation can still reserve
+host buffers. Metadata, acceptance decisions and state transitions remain on
+the host. This mode avoids host payload staging but still uses device bandwidth.
+A rejected sample publishes no command. Incomplete progressive inputs defer
+publication. Stopping abandons unfinished assembly.
+
+External Bool8 inputs are unsupported because canonical values cannot be
+assumed. Connect a trusted validity producer in the same library. Use GPU
+centroid processing for the dual controller. External feedback links, separate
+execution groups and runtime property updates are unsupported. An unsupported
+binding fails preparation without an implicit host fallback. Verify device
+execution and numerical parity on the target hardware before deployment.

@@ -470,6 +470,7 @@ name = "filtergraph-fgn"
 version = "0.3.4"
 dependencies = [
  "filtergraph-algorithms",
+ "libloading",
  "serde",
  "serde_json",
 ]

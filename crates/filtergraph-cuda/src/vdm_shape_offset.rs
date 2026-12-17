@@ -51,21 +51,32 @@ impl CudaVdmShapeOffset {
         )
     }
 
+    fn failure(extent: usize, rank: u32) -> Option<Error> {
+        // The kernel orders failures by coordinate, with input before sum.
+        if (rank / 2) as usize >= extent {
+            return None;
+        }
+        let failure = if rank.is_multiple_of(2) {
+            VectorLinearCombinationError::NonFiniteInput
+        } else {
+            VectorLinearCombinationError::NonFiniteOutput
+        };
+        Some(failure.into())
+    }
+
+    pub(crate) fn request_rejection(&self, rank: u32) -> Option<Error> {
+        Self::failure(self.plan.adopted().active_offset().len(), rank).filter(|error| {
+            matches!(
+                error,
+                Error::Vector(VectorLinearCombinationError::NonFiniteInput)
+            )
+        })
+    }
+
     /// Apply the adopted shape and publish both outputs on success.
     pub fn process(&mut self) -> Result<AlgorithmProcessResult, Error> {
         let extent = self.plan.adopted().active_offset().len();
-        let result = self.vector.process(|rank| {
-            // The kernel orders failures by coordinate, with input before sum.
-            if (rank / 2) as usize >= extent {
-                return None;
-            }
-            let failure = if rank.is_multiple_of(2) {
-                VectorLinearCombinationError::NonFiniteInput
-            } else {
-                VectorLinearCombinationError::NonFiniteOutput
-            };
-            Some(failure.into())
-        })?;
+        let result = self.vector.process(|rank| Self::failure(extent, rank))?;
         self.plan.publish();
         Ok(result)
     }

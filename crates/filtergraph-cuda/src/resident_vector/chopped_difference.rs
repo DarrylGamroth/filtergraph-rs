@@ -617,3 +617,32 @@ impl CudaSccChoppedResidual {
         )
     }
 }
+
+impl CudaChoppedImageDifference {
+    /// Use the normal exposure-pair admission with device-resident image and validity.
+    pub(crate) fn process_device(
+        &mut self,
+        io: &crate::DeviceFrame<'_>,
+        sample: Option<SampleMetadata>,
+    ) -> Result<(), Error> {
+        let p = &self.replay.prepared;
+        let n = p.buffers.image.len();
+        io.check(&p.stream, &[4 * n, n], &[4 * n, n, 1])?;
+        let validity = p
+            .buffers
+            .input_validity
+            .as_ref()
+            .ok_or(Error::Invalid("expected labeled chop"))?;
+        io.load(0, &p.buffers.image)?;
+        io.load(1, validity)?;
+        io.wait()?;
+        self.process(sample)?;
+        io.publish(0, self.output_device_address()?)?;
+        io.publish(
+            1,
+            self.output_validity_device_address()?
+                .ok_or(Error::Invalid("missing validity"))?,
+        )?;
+        io.publish(2, self.pair_status_device_address()?)
+    }
+}

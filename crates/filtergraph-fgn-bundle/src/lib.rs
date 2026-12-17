@@ -169,6 +169,7 @@ filtergraph_fgn::export_algorithm_declarations!(
     native: [filtergraph_fgn::DeclaredPlugin<filtergraph_fgn::ExposureMatchF32>, filtergraph_fgn::DeclaredPlugin<dual::DualControllerF32>],
 );
 
+mod device;
 mod version;
 pub use version::filtergraph_software_version;
 
@@ -218,4 +219,9 @@ mod tests {
         assert_eq!(matcher.n_ports, 6);
         assert!(matcher.get_port_metadata.is_some());
     }
+}
+
+// The portable bundle only needs the host's stream-ordered copy callback.
+unsafe fn prepare_resident(_: &filtergraph_fgn::abi::GroupNode) -> Option<device::Device> {
+    None
 }

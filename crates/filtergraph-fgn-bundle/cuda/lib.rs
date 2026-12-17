@@ -5,6 +5,8 @@ mod adapter;
 mod context;
 #[cfg(test)]
 mod context_tests;
+#[path = "../src/device.rs"]
+mod device;
 #[path = "../src/dual.rs"]
 mod dual;
 mod dual_backend;
@@ -45,6 +47,7 @@ filtergraph_fgn::export_algorithm_declarations!(
         Cuda<PdmSystemFlatF32>,
         Cuda<PdmEngineeringOffsetF32>,
         Cuda<PdmCommandF32>,
+        Cuda<VectorConditioningF32>,
         Cuda<PdmFeedbackToVdmF32>,
         Cuda<VdmFeedbackToControllerF32>,
         Cuda<NdarrayCopyF32>,
@@ -398,6 +401,7 @@ macro_rules! command {
     };
 }
 command!(PdmCommandF32, pdm);
+command!(VectorConditioningF32, vector);
 command!(TipTiltCommandF32, tip_tilt);
 
 impl Execution for ShackHartmannImageF32 {
@@ -536,15 +540,7 @@ impl Execution for SccPixelResidualF32 {
         inputs.finish()?;
         outputs.finish()?;
         device.upload_inputs(difference, validity)?;
-        let result = device.process(status, None).map_err(|error| match error {
-            Error::SccPixelResidual(reason)
-                if Self::SAMPLE_REJECTION
-                    .is_some_and(|reject| reject(&DeclarationProcessError::Algorithm(reason))) =>
-            {
-                Failure::Rejected
-            }
-            error => error.into(),
-        })?;
+        let result = device.process(status, None).map_err(residual_failure)?;
         device.download_output(residuals)?;
         device.download_validity(bytes)?;
         unpack_validity(bytes, output_validity)?;
@@ -617,3 +613,16 @@ progressive!(
     shack_hartmann_readout,
     process
 );
+use group::prepare_resident;
+
+fn residual_failure(error: Error) -> Failure {
+    match error {
+        Error::SccPixelResidual(reason)
+            if SccPixelResidualF32::SAMPLE_REJECTION
+                .is_some_and(|reject| reject(&DeclarationProcessError::Algorithm(reason))) =>
+        {
+            Failure::Rejected
+        }
+        error => error.into(),
+    }
+}

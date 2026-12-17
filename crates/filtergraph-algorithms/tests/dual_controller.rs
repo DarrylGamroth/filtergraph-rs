@@ -83,3 +83,37 @@ fn irregular_centroid_keeps_calibration_order_and_inclusive_thresholds() {
         assert_eq!(stage.measure(&frame).unwrap(), ([0.25, 0.5], true));
     }
 }
+
+#[test]
+fn external_publication_failure_requires_reset_before_reusing_feedback() {
+    use filtergraph_algorithms::{DualControlError, DualController, DualStages};
+
+    dual::fixture(|plan| {
+        let mut controller =
+            DualController::new(CpuDualStages::new(plan).unwrap(), [3; 16]).unwrap();
+        let low = dual::frame(2, 1, &[3., 1.]);
+        let result = controller.process_with(
+            [None, Some((low.metadata, low.pixels.len()))],
+            |stages, index, _| {
+                assert_eq!(index, 1);
+                stages.low_order(low).map(|()| true)
+            },
+            |stages| {
+                assert_eq!(stages.demanded().unwrap(), [0., 0.25]);
+                Err::<(), _>(DualControlError::MissingCommand)
+            },
+        );
+        assert!(matches!(result, Err(DualControlError::MissingCommand)));
+        assert!(matches!(
+            controller.process(None, Some(low)),
+            Err(DualControlError::RequiresReset)
+        ));
+        controller.reset().unwrap();
+        assert!(matches!(
+            controller.prepare_storage(|_| Ok(())),
+            Err(DualControlError::RequiresReset)
+        ));
+        let recovered = controller.process(None, Some(low)).unwrap().unwrap();
+        assert_eq!(recovered.demanded, [0., 0.25]);
+    });
+}

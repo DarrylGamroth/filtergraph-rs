@@ -9,7 +9,7 @@ use filtergraph_algorithms::{
     AlgorithmConfiguration, AlgorithmDeclaration, AlgorithmInput, AlgorithmInputs,
     AlgorithmOutputs, AlgorithmPlan, AlgorithmPort, AlgorithmProcessResult, AlgorithmProperties,
     DeclarationParameterError, GemvError, PortError, PreparedAlgorithm, PropertyAssignment,
-    PropertyInfo, PropertyValue, PyramidPixelError,
+    PropertyInfo, PropertyValue, PyramidPixelError, VectorLinearCombinationError,
 };
 use filtergraph_cuda::Error;
 
@@ -63,6 +63,7 @@ impl From<Error> for Failure {
     fn from(error: Error) -> Self {
         match error {
             Error::PyramidPixels(PyramidPixelError::InsufficientFlux)
+            | Error::Vector(VectorLinearCombinationError::NonFiniteInput)
             | Error::Reconstruction(GemvError::NonFiniteInput) => Self::Rejected,
             Error::MissingLibrary(_)
             | Error::IncompatibleRuntime
