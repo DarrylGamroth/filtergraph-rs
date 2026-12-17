@@ -281,8 +281,14 @@ at most one command, with both contributing exposure records. Do not
 unconditionally publish the last command when the result is `None`.
 
 Each branch retains its correction. Duplicate, stale and corrupt arrivals
-are ignored. FGN also skips media gaps and empty or corrupt chunks per
-input, even with a full-size payload. SCC priming alone produces no command. A simultaneous
+are ignored. For buffers admitted by the host, the plugin also skips
+media gaps and empty or corrupt chunks independently per input. The stock
+PipeWireAO 4.0.13 module withdraws zero-length inputs. Its graph validator
+can still reject a short nonempty payload or missing required metadata
+before the plugin sees the flags. Supply valid layout and metadata even
+on flagged buffers, or withdraw the port for that cycle.
+
+SCC priming alone produces no command. A simultaneous
 low-order measurement can still drive the mirror. An invalid centroid
 holds that branch. Only a successful shared mirror step returns updated
 constraint feedback to the two integrators. A stage error stops the
@@ -301,7 +307,7 @@ moments and flux in separate warps, preserving the selected pixel order
 and separately rounded products. The CPU library accepts only default
 CUDA settings.
 
-For rotating CUDA input pools, set `pipewireao.cuda-input-device = 0` on the
+On hosts with CUDA input registration support, set `pipewireao.cuda-input-device = 0` on the
 receiving PipeWireAO filter and `registered_inputs = true` on the CUDA node.
 Use the same visible ordinal as `device`. Both options default to off.
 Registration is independent of the calibration and camera dimensions.
