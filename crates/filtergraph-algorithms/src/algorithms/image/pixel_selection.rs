@@ -294,6 +294,21 @@ impl<T> PixelSelectionPlan<T> {
         }
     }
 
+    /// Contiguous slices of a proven rectangle in detector order.
+    pub(crate) fn selected_rows<'a>(
+        &self,
+        image: &'a [T],
+    ) -> Option<impl Iterator<Item = &'a [T]> + 'a> {
+        let PixelPacking::Rectangle { first, width, .. } = &*self.packing else {
+            return None;
+        };
+        let (first, width, stride) = (*first, *width, self.row_stride);
+        Some((0..self.len() / width).map(move |i| {
+            let start = first + i * stride;
+            &image[start..start + width]
+        }))
+    }
+
     /// Visits physical input indices in output order without materializing a table.
     pub fn iter_indices(&self) -> impl Iterator<Item = usize> + '_ {
         let (first, width, rows, explicit) = match &*self.packing {

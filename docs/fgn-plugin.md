@@ -307,6 +307,16 @@ moments and flux in separate warps, preserving the selected pixel order
 and separately rounded products. The CPU library accepts only default
 CUDA settings.
 
+Set `parallel_cog = true` to opt into the CUDA parallel centroid for
+4,096 through 65,536 selected pixels. Other sizes retain ordered processing.
+The device recomputes the sums in detector order when rounding could change
+the validity decision. Parallel flux and offsets can differ from the ordered
+result. Use a reference centroid and response matrix calibrated for that
+reduction. A small zero-point shift can accumulate in the integrator even
+when every measurement is valid. Qualify the resulting command history
+before enabling this option.
+It supports registered input and cannot be combined with `host_centroid`.
+
 On hosts with CUDA input registration support, set `pipewireao.cuda-input-device = 0` on the
 receiving PipeWireAO filter and `registered_inputs = true` on the CUDA node.
 Use the same visible ordinal as `device`. Both options default to off.

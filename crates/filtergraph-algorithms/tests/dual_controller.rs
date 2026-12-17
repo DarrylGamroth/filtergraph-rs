@@ -48,3 +48,19 @@ fn low_order_window_requires_exact_frame_and_recovers_after_invalid_flux() {
         ([0.25, 0.375], true)
     );
 }
+
+#[test]
+fn irregular_centroid_keeps_calibration_order_and_inclusive_thresholds() {
+    let selection =
+        PixelSelectionPlan::new((2, 3), [true, false, true, false, true, false]).unwrap();
+    let centroid =
+        CenterOfGravityPlan::new([0., 2., 1.], [0., 0., 1.], [0.5, 0.25], Some(1.), 4.).unwrap();
+    let mut stage = LowOrderCentroid::new(&selection, &centroid).unwrap();
+    let mut frame = [1., f32::NAN, 0.5, 0., 3., 0.];
+    for invalid in [f32::NEG_INFINITY, f32::MAX] {
+        frame[2] = invalid;
+        assert_eq!(stage.measure(&frame).unwrap(), ([0.; 2], false));
+    }
+    frame[2] = 0.5;
+    assert_eq!(stage.measure(&frame).unwrap(), ([0.25, 0.5], true));
+}

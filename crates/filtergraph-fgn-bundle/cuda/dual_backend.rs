@@ -21,10 +21,16 @@ pub(super) fn prepare(
     domain: [u8; 16],
     device: usize,
     host_centroid: bool,
+    parallel_cog: bool,
     registered_inputs: bool,
 ) -> Result<Workspace, i32> {
+    if host_centroid && parallel_cog {
+        return Err(abi::EINVAL);
+    }
     Device::capture(|| {
-        let stages = if registered_inputs {
+        let stages = if parallel_cog {
+            CudaDualStages::with_parallel_centroid(device, plan, registered_inputs)?
+        } else if registered_inputs {
             CudaDualStages::with_registered_inputs(device, plan, host_centroid)?
         } else if host_centroid {
             CudaDualStages::with_host_centroid(device, plan)?

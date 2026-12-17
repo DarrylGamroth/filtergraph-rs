@@ -102,6 +102,8 @@ pub(super) struct Configuration {
     #[serde(default)]
     host_centroid: bool,
     #[serde(default)]
+    parallel_cog: bool,
+    #[serde(default)]
     registered_inputs: bool,
     scc: Detector,
     reference_difference: Vec<f32>,
@@ -253,6 +255,7 @@ impl PluginDeclaration for DualControllerF32 {
             c.domain,
             c.device,
             c.host_centroid,
+            c.parallel_cog,
             c.registered_inputs,
         )?;
         Ok(PreparedInstance::new(

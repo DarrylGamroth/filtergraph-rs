@@ -1,4 +1,4 @@
-//! Ordered, device-resident centroid measurements over calibrated detector regions.
+//! Device-resident centroid measurements over calibrated detector regions.
 
 use cuda_core::{
     DeviceCopy,
@@ -50,6 +50,7 @@ struct Buffers<I = f32> {
     coordinates: DeviceBuffer<[f32; 2]>,
     calibration: DeviceBuffer<[f32; 4]>,
     weights: DeviceBuffer<f32>,
+    partials: Option<DeviceBuffer<[f32; 6]>>,
     lanes_per_region: usize,
     active: DeviceBuffer<u8>,
     flux: [DeviceBuffer<f32>; 2],
@@ -65,6 +66,13 @@ impl<I> Bindings for Buffers<I> {
         Some(self.calibration.len() * self.lanes_per_region)
     }
 
+    fn companion_blocks(&self) -> u32 {
+        // The partial kernel computes one tile per complete warp.
+        self.partials
+            .as_ref()
+            .map_or(1, |p| (p.len() as u32).div_ceil(8))
+    }
+
     fn companion_arguments(
         &self,
         slot: usize,
@@ -72,6 +80,17 @@ impl<I> Bindings for Buffers<I> {
         output: &DeviceBuffer<f32>,
         _: &DeviceBuffer<u32>,
     ) -> Arguments {
+        if let Some(partials) = &self.partials {
+            return Arguments {
+                slices: vec![
+                    slice(&self.input),
+                    slice(&self.coordinates),
+                    slice(&self.calibration),
+                    slice(partials),
+                ],
+                scalars: vec![],
+            };
+        }
         let summary = self
             .summary
             .as_ref()
@@ -99,7 +118,9 @@ impl<I> Bindings for Buffers<I> {
             slice(&self.origins),
             slice(&self.coordinates),
             slice(&self.calibration),
-            slice(&self.weights),
+            self.partials
+                .as_ref()
+                .map_or_else(|| slice(&self.weights), slice),
             slice(&self.active),
             kernel_slice::<[f32; 2]>(output.cu_deviceptr(), (output.len() / 2) as u64),
             slice(&self.flux[slot]),
@@ -124,18 +145,32 @@ struct Calibration<'a> {
     active: &'a [u8],
 }
 
+#[derive(Clone, Copy)]
+enum Reduction {
+    Ordered,
+    Guarded,
+    Summary,
+}
+
 fn prepare<I: DeviceCopy>(
     device: usize,
     input_len: usize,
     geometry: Geometry,
     calibration: Calibration<'_>,
-    with_summary: bool,
+    reduction: Reduction,
     pixels: Option<&PixelCalibrationPlan<f32, u16>>,
 ) -> Result<ResidentVector<Buffers<I>>, Error> {
     let regions = calibration.origins.len();
     byte_extent::<[f32; 4]>(regions)?;
     byte_extent::<[f32; 2]>(calibration.coordinates.len())?;
-    let (largest_input_or_auxiliary_port, companion) = if with_summary {
+    let with_summary = matches!(reduction, Reduction::Summary);
+    let parallel = matches!(reduction, Reduction::Guarded) && (4096..=65536).contains(&input_len);
+    let (largest_input_or_auxiliary_port, companion) = if parallel {
+        (
+            input_len,
+            Some(super::Companion::Before("centroid_partials_f32")),
+        )
+    } else if with_summary {
         filtergraph_algorithms::ShackHartmannSummaryPlan::new(regions)?;
         (
             input_len.max(8),
@@ -160,7 +195,11 @@ fn prepare<I: DeviceCopy>(
         && calibration.origins == [0]
         && input_len == calibration.coordinates.len()
     {
-        (("ordered_centroid_f32", 256), 256)
+        if parallel {
+            (("guarded_centroid_f32", 32), 32)
+        } else {
+            (("ordered_centroid_f32", 256), 256)
+        }
     } else {
         (("centroid_f32", crate::graph::operations::THREADS), 1)
     };
@@ -197,6 +236,9 @@ fn prepare<I: DeviceCopy>(
                 coordinates: parameter_buffer(stream, calibration.coordinates)?,
                 calibration: parameter_buffer(stream, calibration.reference_and_thresholds)?,
                 weights: parameter_buffer(stream, calibration.weights)?,
+                partials: parallel
+                    .then(|| DeviceBuffer::zeroed(stream, input_len.div_ceil(256)))
+                    .transpose()?,
                 active: parameter_buffer(stream, calibration.active)?,
                 flux: [
                     DeviceBuffer::zeroed(stream, regions)?,
@@ -225,6 +267,7 @@ fn prepare_selected_region(
     coordinates: &[[f32; 2]],
     calibration: [f32; 4],
     weights: &[f32],
+    reduction: Reduction,
 ) -> Result<ResidentVector<Buffers>, Error> {
     let count = coordinates.len();
     byte_extent::<f32>(count)?;
@@ -245,7 +288,7 @@ fn prepare_selected_region(
             weights,
             active: &[1],
         },
-        false,
+        reduction,
         None,
     )
 }
@@ -304,6 +347,24 @@ impl CudaCenterOfGravity {
 
     /// Prepare the detector coordinates and scalar properties.
     pub fn new(device: usize, plan: &CenterOfGravityPlan<f32>) -> Result<Self, Error> {
+        Self::with_reduction(device, plan, Reduction::Ordered)
+    }
+
+    /// Use a parallel FP32 reduction for 4,096 through 65,536 samples.
+    /// A device guard replays ambiguous validity decisions in detector order.
+    /// Away from the guard, moments and flux can round differently from [Self::new].
+    pub fn with_parallel_reduction(
+        device: usize,
+        plan: &CenterOfGravityPlan<f32>,
+    ) -> Result<Self, Error> {
+        Self::with_reduction(device, plan, Reduction::Guarded)
+    }
+
+    fn with_reduction(
+        device: usize,
+        plan: &CenterOfGravityPlan<f32>,
+        reduction: Reduction,
+    ) -> Result<Self, Error> {
         let coordinates = coordinates(plan.x_coordinates(), plan.y_coordinates());
         let calibration = calibration(
             plan.reference_centroid(),
@@ -311,7 +372,7 @@ impl CudaCenterOfGravity {
             plan.flux_threshold(),
         );
         Ok(Self {
-            replay: prepare_selected_region(device, &coordinates, calibration, &[])?,
+            replay: prepare_selected_region(device, &coordinates, calibration, &[], reduction)?,
             plan: PublishedParameter::new(plan.clone()),
         })
     }
@@ -365,7 +426,13 @@ impl CudaWeightedCenterOfGravity {
             plan.flux_threshold(),
         );
         Ok(Self {
-            replay: prepare_selected_region(device, &coordinates, calibration, plan.weights())?,
+            replay: prepare_selected_region(
+                device,
+                &coordinates,
+                calibration,
+                plan.weights(),
+                Reduction::Ordered,
+            )?,
             plan: PublishedParameter::new(plan.clone()),
         })
     }
@@ -483,7 +550,11 @@ fn prepare_image<P: ImagePlan, I: DeviceCopy>(
             weights: &plan.weights_for_upload()?,
             active: cast_slice(measurement.active()),
         },
-        with_summary,
+        if with_summary {
+            Reduction::Summary
+        } else {
+            Reduction::Ordered
+        },
         pixels,
     )?;
     Ok(CudaCentroid {
@@ -616,6 +687,13 @@ impl<P, I: DeviceCopy> CudaCentroid<P, I> {
         let slot = phase.slot;
         let output = &p.outputs[slot];
         let mut step = crate::group::Step::new(&p.stream, slice(&p.buffers.input), slice(output));
+        if let Some(super::Companion::Before(kernel)) = &p.companion {
+            step.kernels.push((
+                kernel,
+                super::Grid::standard(p.buffers.companion_blocks()),
+                p.buffers.companion_arguments(slot, None, output, &p.status),
+            ));
+        }
         step.kernels.push((
             &p.function,
             p.grid,
