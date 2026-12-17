@@ -47,6 +47,7 @@ filtergraph_fgn::export_algorithm_declarations!(
         Cuda<PdmSystemFlatF32>,
         Cuda<PdmEngineeringOffsetF32>,
         Cuda<PdmCommandF32>,
+        Cuda<VectorConditioningF32>,
         Cuda<PdmFeedbackToVdmF32>,
         Cuda<VdmFeedbackToControllerF32>,
         Cuda<NdarrayCopyF32>,
@@ -400,6 +401,7 @@ macro_rules! command {
     };
 }
 command!(PdmCommandF32, pdm);
+command!(VectorConditioningF32, vector);
 command!(TipTiltCommandF32, tip_tilt);
 
 impl Execution for ShackHartmannImageF32 {

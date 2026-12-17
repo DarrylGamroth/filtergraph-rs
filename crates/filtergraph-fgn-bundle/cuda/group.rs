@@ -432,6 +432,7 @@ unsafe fn capture_named(node: &abi::GroupNode, admission: Admission) -> Result<C
         PdmSystemFlatF32 => Offset,
         PdmEngineeringOffsetF32 => Offset,
         PdmCommandF32 => Command,
+        VectorConditioningF32 => Command,
         TipTiltCommandF32 => Command,
     )
 }

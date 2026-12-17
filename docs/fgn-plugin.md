@@ -126,7 +126,7 @@ real-time control loop.
 | Independent camera control | [`dual-controller-f32`](#two-cameras-sharing-a-mirror) |
 | Control | `leaky-integrator-f32`, `closed-loop-correction-f32`, `closed-loop-integrator-f32`, `biquad-cascade-f32`, `vector-linear-combination-f32`, `vector-offset-f32` |
 | Mirror projection and feedback | `controller-to-vdm-f32`, `vdm-shape-offset-f32`, `vdm-to-pdm-f32`, `pdm-feedback-to-vdm-f32`, `vdm-feedback-to-controller-f32` |
-| Command | `pdm-system-flat-f32`, `pdm-engineering-offset-f32`, `pdm-command-f32`, `tip-tilt-command-f32` |
+| Command | `pdm-system-flat-f32`, `pdm-engineering-offset-f32`, `pdm-command-f32`, `tip-tilt-command-f32`, `vector-conditioning-f32` |
 
 **Completion and memory.** Use ordinary host-accessible ndarray buffers,
 including mapped MemFd. The plugin completes all device work needed for host
