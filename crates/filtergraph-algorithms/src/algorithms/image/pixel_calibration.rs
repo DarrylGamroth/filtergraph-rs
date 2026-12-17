@@ -208,6 +208,7 @@ pub struct PixelCalibrationPlan<T, R> {
     flat: Arc<[T]>,
     background: Arc<[T]>,
     raw: PhantomData<fn(R)>,
+    neutral: bool,
 }
 
 impl<T, R> PixelCalibrationPlan<T, R>
@@ -237,9 +238,14 @@ where
             return Err(PixelCalibrationError::NonFiniteBackground { index });
         }
 
+        let neutral = flat.iter().all(|&x| x == T::one())
+            && background
+                .iter()
+                .all(|&x| x.integer_decode() == T::zero().integer_decode());
         Ok(Self {
             flat,
             background,
+            neutral,
             raw: PhantomData,
         })
     }
@@ -280,6 +286,11 @@ where
     /// Returns the logically read-only background calibration.
     pub fn background(&self) -> &[T] {
         &self.background
+    }
+
+    /// True for a unit flat and a positive zero background at every pixel.
+    pub const fn is_neutral(&self) -> bool {
+        self.neutral
     }
 
     /// Returns the prepared detector-pixel extent.

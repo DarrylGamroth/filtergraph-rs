@@ -1,6 +1,10 @@
 //! Ordered, device-resident centroid measurements over calibrated detector regions.
 
-use cuda_core::bytemuck::cast_slice;
+use cuda_core::{
+    DeviceCopy,
+    bytemuck::{Pod, cast_slice},
+};
+use filtergraph_algorithms::PixelCalibrationPlan;
 use filtergraph_algorithms::{
     AlgorithmProcessResult, AlgorithmProperties, CenterOfGravityPlan, ProcessError,
     PropertyAssignment, RegionExtractionPlan, ShackHartmannImagePlan,
@@ -27,8 +31,8 @@ pub type CudaShackHartmannImage = CudaCentroid<ShackHartmannImagePlan<f32>>;
 pub type CudaShackHartmannWeightedCentroid = CudaCentroid<ShackHartmannWeightedCentroidPlan>;
 
 /// Device-resident centroid measurement with separately published offset, flux and validity ports.
-pub struct CudaCentroid<P> {
-    replay: ResidentVector<Buffers>,
+pub struct CudaCentroid<P, I = f32> {
+    replay: ResidentVector<Buffers<I>>,
     plan: PublishedParameter<P>,
 }
 
@@ -39,12 +43,14 @@ struct Geometry {
     allow_input_padding: bool,
 }
 
-struct Buffers {
-    input: DeviceBuffer<f32>,
+struct Buffers<I = f32> {
+    input: DeviceBuffer<I>,
+    pixels: Option<[DeviceBuffer<f32>; 2]>,
     origins: DeviceBuffer<u32>,
     coordinates: DeviceBuffer<[f32; 2]>,
     calibration: DeviceBuffer<[f32; 4]>,
     weights: DeviceBuffer<f32>,
+    lanes_per_region: usize,
     active: DeviceBuffer<u8>,
     flux: [DeviceBuffer<f32>; 2],
     validity: [DeviceBuffer<u8>; 2],
@@ -52,11 +58,11 @@ struct Buffers {
     summary: Option<[DeviceBuffer<f32>; 2]>,
 }
 
-impl Bindings for Buffers {
+impl<I> Bindings for Buffers<I> {
     const CHECK_STATUS: bool = false;
 
     fn launch_lanes(&self) -> Option<usize> {
-        Some(self.calibration.len())
+        Some(self.calibration.len() * self.lanes_per_region)
     }
 
     fn companion_arguments(
@@ -85,18 +91,22 @@ impl Bindings for Buffers {
         output: &DeviceBuffer<f32>,
         _status: &DeviceBuffer<u32>,
     ) -> Arguments {
+        let mut slices = vec![slice(&self.input)];
+        if let Some([flat, background]) = &self.pixels {
+            slices.extend([slice(flat), slice(background)]);
+        }
+        slices.extend([
+            slice(&self.origins),
+            slice(&self.coordinates),
+            slice(&self.calibration),
+            slice(&self.weights),
+            slice(&self.active),
+            kernel_slice::<[f32; 2]>(output.cu_deviceptr(), (output.len() / 2) as u64),
+            slice(&self.flux[slot]),
+            slice(&self.validity[slot]),
+        ]);
         Arguments {
-            slices: vec![
-                slice(&self.input),
-                slice(&self.origins),
-                slice(&self.coordinates),
-                slice(&self.calibration),
-                slice(&self.weights),
-                slice(&self.active),
-                kernel_slice::<[f32; 2]>(output.cu_deviceptr(), (output.len() / 2) as u64),
-                slice(&self.flux[slot]),
-                slice(&self.validity[slot]),
-            ],
+            slices,
             scalars: vec![
                 self.geometry.rows,
                 self.geometry.columns,
@@ -114,13 +124,14 @@ struct Calibration<'a> {
     active: &'a [u8],
 }
 
-fn prepare(
+fn prepare<I: DeviceCopy>(
     device: usize,
     input_len: usize,
     geometry: Geometry,
     calibration: Calibration<'_>,
     with_summary: bool,
-) -> Result<ResidentVector<Buffers>, Error> {
+    pixels: Option<&PixelCalibrationPlan<f32, u16>>,
+) -> Result<ResidentVector<Buffers<I>>, Error> {
     let regions = calibration.origins.len();
     byte_extent::<[f32; 4]>(regions)?;
     byte_extent::<[f32; 2]>(calibration.coordinates.len())?;
@@ -135,15 +146,53 @@ fn prepare(
     } else {
         (input_len, None)
     };
-    ResidentVector::prepare_with_companion(
+    // Preserve the ordered unweighted sum, including for large single-centroid
+    // sensors. Weighted windows require a fused update and retain their kernel.
+    let (kernel, lanes_per_region) = if pixels.is_some() {
+        if !calibration.weights.is_empty() {
+            return Err(Error::Invalid("raw calibrated windows must be unweighted"));
+        }
+        (("calibrated_centroid_u16", 32), 32usize)
+    } else if regions == 1
+        && calibration.weights.is_empty()
+        && calibration.coordinates.len() >= 32
+        && geometry.row_stride == 0
+        && calibration.origins == [0]
+        && input_len == calibration.coordinates.len()
+    {
+        (("ordered_centroid_f32", 256), 256)
+    } else {
+        (("centroid_f32", crate::graph::operations::THREADS), 1)
+    };
+    let extent = largest_input_or_auxiliary_port.max(
+        regions
+            .checked_mul(lanes_per_region)
+            .ok_or(Error::Invalid("window grid overflow"))?,
+    );
+    ResidentVector::capture(
         device,
-        largest_input_or_auxiliary_port,
+        extent,
         2 * regions,
-        "centroid_f32",
+        kernel,
         companion,
+        None,
         |stream, _| {
             Ok(Buffers {
+                lanes_per_region,
                 input: DeviceBuffer::zeroed(stream, input_len)?,
+                pixels: if let Some(plan) = pixels {
+                    let (flat, background): (&[f32], &[f32]) = if plan.is_neutral() {
+                        (&[], &[])
+                    } else {
+                        (plan.flat(), plan.background())
+                    };
+                    Some([
+                        parameter_buffer(stream, flat)?,
+                        parameter_buffer(stream, background)?,
+                    ])
+                } else {
+                    None
+                },
                 origins: parameter_buffer(stream, calibration.origins)?,
                 coordinates: parameter_buffer(stream, calibration.coordinates)?,
                 calibration: parameter_buffer(stream, calibration.reference_and_thresholds)?,
@@ -197,6 +246,7 @@ fn prepare_selected_region(
             active: &[1],
         },
         false,
+        None,
     )
 }
 
@@ -243,6 +293,15 @@ pub(super) fn region_calibration(plan: &ShackHartmannImagePlan<f32>) -> Vec<[f32
 }
 
 impl CudaCenterOfGravity {
+    pub(crate) fn group_step(
+        &self,
+        phase: crate::group::Phase,
+    ) -> Result<crate::group::Step<'_>, Error> {
+        let mut step = self.centroid_step(phase)?;
+        step.validity = Some(slice(&self.replay.prepared.buffers.validity[phase.slot]));
+        Ok(step)
+    }
+
     /// Prepare the detector coordinates and scalar properties.
     pub fn new(device: usize, plan: &CenterOfGravityPlan<f32>) -> Result<Self, Error> {
         let coordinates = coordinates(plan.x_coordinates(), plan.y_coordinates());
@@ -391,14 +450,15 @@ impl ImagePlan for ShackHartmannWeightedCentroidPlan {
     }
 }
 
-fn prepare_image<P: ImagePlan>(
+fn prepare_image<P: ImagePlan, I: DeviceCopy>(
     device: usize,
     plan: &P,
     with_summary: bool,
-) -> Result<CudaCentroid<P>, Error> {
+    pixels: Option<&PixelCalibrationPlan<f32, u16>>,
+) -> Result<CudaCentroid<P, I>, Error> {
     let image = plan.image_plan();
     let regions = image.regions();
-    let input_len = regions.image_extent();
+    let input_len = pixels.map_or(regions.image_extent(), PixelCalibrationPlan::len);
     let (rows, columns) = regions.region_size();
     let measurement = image.measurement();
     byte_extent::<f32>(input_len)?;
@@ -410,7 +470,7 @@ fn prepare_image<P: ImagePlan>(
         } else {
             regions.row_stride() as u32
         },
-        allow_input_padding: true,
+        allow_input_padding: pixels.is_none(),
     };
     let replay = prepare(
         device,
@@ -424,6 +484,7 @@ fn prepare_image<P: ImagePlan>(
             active: cast_slice(measurement.active()),
         },
         with_summary,
+        pixels,
     )?;
     Ok(CudaCentroid {
         replay,
@@ -436,11 +497,11 @@ macro_rules! image_centroid {
         impl $graph {
             /// Prepare one ordered measurement per detector subaperture.
             pub fn new(device: usize, plan: &$plan) -> Result<Self, Error> {
-                prepare_image(device, plan, false)
+                prepare_image(device, plan, false, None)
             }
             /// Capture subaperture centroids and their summary in one graph.
             pub fn with_summary(device: usize, plan: &$plan) -> Result<Self, Error> {
-                prepare_image(device, plan, true)
+                prepare_image(device, plan, true, None)
             }
             /// Read-only address of the last complete diagnostic from a graph prepared with
             /// `with_summary`. Refresh after replay and complete reads before replay or destruction.
@@ -545,7 +606,63 @@ impl CudaShackHartmannWeightedCentroid {
     }
 }
 
-impl<P> CudaCentroid<P> {
+/// Raw UInt16 input with calibration performed at each centroid window load.
+pub type CudaCalibratedShackHartmannImage = CudaCentroid<ShackHartmannImagePlan<f32>, u16>;
+
+impl<P, I: DeviceCopy> CudaCentroid<P, I> {
+    fn centroid_step(&self, phase: crate::group::Phase) -> Result<crate::group::Step<'_>, Error> {
+        self.replay.ensure_healthy()?;
+        let p = &*self.replay.prepared;
+        let slot = phase.slot;
+        let output = &p.outputs[slot];
+        let mut step = crate::group::Step::new(&p.stream, slice(&p.buffers.input), slice(output));
+        step.kernels.push((
+            &p.function,
+            p.grid,
+            p.buffers.arguments(slot, None, output, &p.status),
+        ));
+        Ok(step)
+    }
+}
+
+impl CudaCalibratedShackHartmannImage {
+    pub(crate) fn group_step(
+        &self,
+        phase: crate::group::Phase,
+    ) -> Result<crate::group::Step<'_>, Error> {
+        self.centroid_step(phase)
+    }
+
+    /// Capture immutable raw calibration in the image plan's detector layout.
+    /// Prepare a new capture when either calibration plane changes.
+    pub fn new(
+        device: usize,
+        plan: &ShackHartmannImagePlan<f32>,
+        calibration: &PixelCalibrationPlan<f32, u16>,
+    ) -> Result<Self, Error> {
+        let expected = plan.regions().image_extent();
+        if calibration.len() < expected {
+            return Err(ProcessError::InputExtent {
+                expected,
+                actual: calibration.len(),
+            }
+            .into());
+        }
+        prepare_image(device, plan, false, Some(calibration))
+    }
+
+    /// Read-only interleaved slopes of the most recent successful frame.
+    pub fn slopes_device_address(&self) -> Result<u64, Error> {
+        self.replay.output_device_address()
+    }
+
+    /// Download the interleaved slopes without materializing a calibrated image.
+    pub fn download_slopes(&mut self, values: &mut [f32]) -> Result<(), Error> {
+        self.download_offsets(values)
+    }
+}
+
+impl<P, I: Pod> CudaCentroid<P, I> {
     /// Borrow the adopted CPU calibration plan.
     pub fn plan(&self) -> &P {
         self.plan.adopted()
@@ -559,7 +676,7 @@ impl<P> CudaCentroid<P> {
     fn replace(
         &mut self,
         update: impl FnOnce(&P) -> Result<P, Error>,
-        upload: impl FnOnce(&Buffers, &P) -> Result<(), Error>,
+        upload: impl FnOnce(&Buffers<I>, &P) -> Result<(), Error>,
     ) -> Result<(), Error> {
         self.replay.ensure_healthy()?;
         let next = update(self.plan.adopted())?;
@@ -578,7 +695,7 @@ impl<P> CudaCentroid<P> {
     }
 
     /// Upload one complete image or selected-pixel vector in the prepared input layout.
-    pub fn upload_input(&mut self, input: &[f32]) -> Result<(), Error> {
+    pub fn upload_input(&mut self, input: &[I]) -> Result<(), Error> {
         let expected = self.replay.prepared.buffers.input.len();
         let input = if self.replay.prepared.buffers.geometry.allow_input_padding {
             &input[..input.len().min(expected)]

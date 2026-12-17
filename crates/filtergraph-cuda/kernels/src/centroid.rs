@@ -39,7 +39,7 @@ impl Moments {
 
 #[inline(always)]
 fn measure_region(
-    image: &[f32],
+    image: impl Fn(usize) -> f32,
     origin: u32,
     acquisition_indices: &[u32],
     coordinates: &[[f32; 2]],
@@ -58,11 +58,11 @@ fn measure_region(
         for column in 0..columns {
             let pixel = row * columns + column;
             let index = row_offset + column;
-            let value = image[if acquisition_indices.is_empty() {
+            let value = image(if acquisition_indices.is_empty() {
                 index
             } else {
                 acquisition_indices[index] as usize
-            }];
+            });
             if !value.is_finite() || value >= parameters[2] {
                 moments.accumulate(value, coordinates[pixel], weights, weight_offset + pixel);
             }
@@ -76,6 +76,217 @@ fn measure_region(
 #[kernel]
 pub fn centroid_f32(
     image: &[f32],
+    origins: &[u32],
+    coordinates: &[[f32; 2]],
+    calibration: &[[f32; 4]],
+    weights: &[f32],
+    active: &[u8],
+    offsets: DisjointSlice<[f32; 2]>,
+    flux: DisjointSlice<f32>,
+    validity: DisjointSlice<u8>,
+    rows: u32,
+    columns: u32,
+    row_stride: u32,
+) {
+    centroid(
+        |index| image[index],
+        origins,
+        coordinates,
+        calibration,
+        weights,
+        active,
+        offsets,
+        flux,
+        validity,
+        rows,
+        columns,
+        row_stride,
+    );
+}
+
+#[launch_contract(domain = 1, block = (32, 1, 1))]
+#[kernel]
+pub fn calibrated_centroid_u16(
+    raw: &[u16],
+    flat: &[f32],
+    background: &[f32],
+    origins: &[u32],
+    coordinates: &[[f32; 2]],
+    calibration: &[[f32; 4]],
+    _weights: &[f32],
+    active: &[u8],
+    offsets: DisjointSlice<[f32; 2], thread::WarpIndex>,
+    flux: DisjointSlice<f32, thread::WarpIndex>,
+    validity: DisjointSlice<u8, thread::WarpIndex>,
+    rows: u32,
+    columns: u32,
+    row_stride: u32,
+) {
+    ordered_window(
+        |i| {
+            let raw = raw[i] as f32;
+            if flat.is_empty() {
+                raw
+            } else {
+                mul_rn_f32(flat[i], raw - background[i])
+            }
+        },
+        origins,
+        coordinates,
+        calibration,
+        active,
+        offsets,
+        flux,
+        validity,
+        rows,
+        columns,
+        row_stride,
+    );
+}
+
+/// One block for a contiguous, unweighted low-order sensor. The first
+/// three warps carry independent x, y and flux sums in detector order.
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+#[expect(
+    unsafe_code,
+    reason = "CUDA Oxide exposes block-local shared storage through raw pointers"
+)]
+pub fn ordered_centroid_f32(
+    image: &[f32],
+    _origins: &[u32],
+    coordinates: &[[f32; 2]],
+    calibration: &[[f32; 4]],
+    _weights: &[f32],
+    active: &[u8],
+    mut offsets: DisjointSlice<[f32; 2]>,
+    mut flux: DisjointSlice<f32>,
+    mut validity: DisjointSlice<u8>,
+    _rows: u32,
+    _columns: u32,
+    _row_stride: u32,
+) {
+    use cuda_device::SharedArray;
+    const TILE: usize = 256;
+    static mut TERMS: SharedArray<f32, { 3 * TILE }> = SharedArray::UNINIT;
+    // SAFETY: the launch contract reserves three TILE-wide planes in this
+    // block. No reference to the shared allocation escapes the kernel.
+    let terms = unsafe { SharedArray::as_raw_mut_ptr(&raw mut TERMS) };
+    let lane = thread::threadIdx_x() as usize;
+    let plane = lane / 32;
+    let accumulates = plane < 3 && lane % 32 == 0;
+    let params = calibration[0];
+    let mut sum = 0.;
+    let mut base = 0;
+    while base < image.len() {
+        let pixel = base + lane;
+        // Negative zero preserves either sign of a running zero on addition.
+        let mut values = [-0.; 3];
+        if pixel < image.len() {
+            let value = image[pixel];
+            if !value.is_finite() || value >= params[2] {
+                let [x, y] = coordinates[pixel];
+                values = [mul_rn_f32(value, x), mul_rn_f32(value, y), value];
+            }
+        }
+        // SAFETY: each lane writes one exclusive slot per plane. Both
+        // barriers are unconditional, including for the partial last tile.
+        unsafe {
+            terms.add(lane).write(values[0]);
+            terms.add(TILE + lane).write(values[1]);
+            terms.add(2 * TILE + lane).write(values[2]);
+        }
+        thread::sync_threads();
+        if accumulates {
+            for i in 0..TILE {
+                // SAFETY: the plane is one of 0..3, fully initialized and
+                // read-only until every accumulator reaches the barrier.
+                sum = add_rn_f32(sum, unsafe { terms.add(plane * TILE + i).read() });
+            }
+        }
+        thread::sync_threads();
+        base += TILE;
+    }
+    if accumulates {
+        // SAFETY: the three warp leaders own disjoint slots after all reads.
+        unsafe { terms.add(plane).write(sum) };
+    }
+    thread::sync_threads();
+    if lane == 0 {
+        // SAFETY: all three leaders published their sums before the barrier.
+        let moments = unsafe {
+            Moments {
+                x: terms.read(),
+                y: terms.add(1).read(),
+                flux: terms.add(2).read(),
+            }
+        };
+        let (xy, valid) = moments.offset(params, active[0] != 0);
+        *offsets.get_mut(thread::index_1d()).unwrap() = xy;
+        *flux.get_mut(thread::index_1d()).unwrap() = moments.flux;
+        *validity.get_mut(thread::index_1d()).unwrap() = u8::from(valid);
+    }
+}
+
+/// One complete warp per window. Coalesce the detector and calibration reads,
+/// then consume the rounded terms in the same row-major order as the CPU.
+/// In particular a tree reduction could change a flux threshold decision.
+#[cuda_device::device]
+fn ordered_window<F: Fn(usize) -> f32>(
+    read: F,
+    origins: &[u32],
+    coordinates: &[[f32; 2]],
+    calibration: &[[f32; 4]],
+    active: &[u8],
+    mut offsets: DisjointSlice<[f32; 2], thread::WarpIndex>,
+    mut flux: DisjointSlice<f32, thread::WarpIndex>,
+    mut validity: DisjointSlice<u8, thread::WarpIndex>,
+    rows: u32,
+    columns: u32,
+    row_stride: u32,
+) {
+    use cuda_device::warp;
+    let index = thread::index_1d().get();
+    let region = index / 32;
+    let Some(&origin) = origins.get(region) else {
+        return;
+    };
+    let params = calibration[region];
+    let mut moments = Moments::default();
+    let mut start = 0;
+    let n = rows as usize * columns as usize;
+    while start < n {
+        let pixel = start + index % 32;
+        let mut term = Moments::default();
+        if pixel < n {
+            let cols = columns as usize;
+            let i = origin as usize + (pixel / cols) * row_stride as usize + pixel % cols;
+            let value = read(i);
+            if !value.is_finite() || value >= params[2] {
+                let [x, y] = coordinates[pixel];
+                term.x = mul_rn_f32(value, x);
+                term.y = mul_rn_f32(value, y);
+                term.flux = value;
+            }
+        }
+        for lane in 0..32 {
+            moments.x = add_rn_f32(moments.x, warp::shuffle_f32(term.x, lane));
+            moments.y = add_rn_f32(moments.y, warp::shuffle_f32(term.y, lane));
+            moments.flux = add_rn_f32(moments.flux, warp::shuffle_f32(term.flux, lane));
+        }
+        start += 32;
+    }
+    if let Some(index) = thread::warp_index() {
+        let (xy, valid) = moments.offset(params, active[region] != 0);
+        *offsets.get_mut(index).unwrap() = xy;
+        *flux.get_mut(thread::warp_index().unwrap()).unwrap() = moments.flux;
+        *validity.get_mut(thread::warp_index().unwrap()).unwrap() = u8::from(valid);
+    }
+}
+
+#[cuda_device::device]
+fn centroid<F: Fn(usize) -> f32>(
+    image: F,
     origins: &[u32],
     coordinates: &[[f32; 2]],
     calibration: &[[f32; 4]],
@@ -176,7 +387,7 @@ pub fn shack_hartmann_measurement_block_f32(
         moments.offset(parameters, enabled).0
     } else {
         measure_region(
-            frame,
+            |index| frame[index],
             origin,
             acquisition_indices,
             coordinates,

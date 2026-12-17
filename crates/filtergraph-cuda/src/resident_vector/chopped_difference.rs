@@ -4,7 +4,7 @@ use crate::{Error, driver::DeviceBuffer};
 use filtergraph_algorithms::{
     AlgorithmProcessResult, ChoppedDetectorDifferencePlan,
     ChoppedImageDifferenceError as SampleError, ChoppedImageDifferencePlan, ChoppedImageKind,
-    SampleAcquisitionIdentity, SampleMetadata,
+    ChoppedPairHistory, SampleMetadata, SccChoppedResidualPlan, SccPixelResidualError,
 };
 
 #[repr(u32)]
@@ -13,6 +13,20 @@ enum Pair {
     CurrentFringed = 1,
     CurrentUnfringed = 2,
 }
+
+fn mode(role: Option<ChoppedImageKind>) -> Pair {
+    match role {
+        Some(ChoppedImageKind::Fringed) => Pair::CurrentFringed,
+        Some(ChoppedImageKind::Unfringed) => Pair::CurrentUnfringed,
+        _ => Pair::Priming,
+    }
+}
+
+const MODES: &[Option<u32>] = &[
+    Some(Pair::Priming as u32),
+    Some(Pair::CurrentFringed as u32),
+    Some(Pair::CurrentUnfringed as u32),
+];
 
 struct Exposure {
     image: DeviceBuffer<f32>,
@@ -32,11 +46,7 @@ impl Bindings for Buffers {
     const CHECK_STATUS: bool = false;
 
     fn capture_modes(&self) -> &'static [Option<u32>] {
-        &[
-            Some(Pair::Priming as u32),
-            Some(Pair::CurrentFringed as u32),
-            Some(Pair::CurrentUnfringed as u32),
-        ]
+        MODES
     }
 
     fn arguments(
@@ -76,8 +86,7 @@ pub struct CudaChoppedImageDifference {
     replay: ResidentVector<Buffers>,
     plan: ChoppedImageDifferencePlan<f32>,
     detector: bool,
-    previous: Option<(SampleAcquisitionIdentity, u64)>,
-    retained_kind: Option<ChoppedImageKind>,
+    pairs: ChoppedPairHistory,
     metadata: Option<SampleMetadata>,
 }
 
@@ -134,8 +143,7 @@ impl CudaChoppedImageDifference {
             replay,
             plan: *plan,
             detector,
-            previous: None,
-            retained_kind: None,
+            pairs: ChoppedPairHistory::default(),
             metadata: None,
         })
     }
@@ -213,16 +221,8 @@ impl CudaChoppedImageDifference {
     ) -> Result<AlgorithmProcessResult, Error> {
         self.replay.ensure_healthy()?;
         let sample = sample.ok_or(SampleError::MetadataMissing)?;
-        let (kind, adjacent, clear_history) = self.plan.admit_sample(sample, self.previous)?;
-        let pair = if adjacent && self.retained_kind.is_some_and(|old| old != kind) {
-            if kind == ChoppedImageKind::Fringed {
-                Pair::CurrentFringed
-            } else {
-                Pair::CurrentUnfringed
-            }
-        } else {
-            Pair::Priming
-        };
+        let mut pairs = self.pairs;
+        let pair = mode(pairs.admit(&self.plan, sample)?);
         let metadata = if self.detector {
             ChoppedDetectorDifferencePlan::output_metadata(sample)
         } else {
@@ -233,10 +233,7 @@ impl CudaChoppedImageDifference {
             AlgorithmProcessResult::complete_with_metadata(metadata),
             |_| None,
         )?;
-        self.retained_kind = (!clear_history).then_some(kind);
-        self.previous = sample
-            .acquisition_identity()
-            .zip(sample.exposure_duration_nanoseconds());
+        self.pairs = pairs;
         self.metadata = Some(metadata);
         Ok(result)
     }
@@ -319,12 +316,254 @@ impl CudaChoppedImageDifference {
 
     /// Drop the retained image while keeping the admitted acquisition and duration.
     pub fn recover(&mut self) {
-        self.retained_kind = None;
+        self.pairs.recover();
     }
 
     /// Reset the acquisition and retained history for subsequent frames.
     pub fn reset(&mut self) {
-        self.recover();
-        self.previous = None;
+        self.pairs = ChoppedPairHistory::default();
+    }
+}
+
+struct ResidualBuffers {
+    image: DeviceBuffer<f32>,
+    indices: DeviceBuffer<u32>,
+    reference: DeviceBuffer<f32>,
+    history: DeviceBuffer<f32>,
+    validity: [DeviceBuffer<u8>; 2],
+    fraction: [DeviceBuffer<f32>; 2],
+    minimum: u32,
+}
+
+impl Bindings for ResidualBuffers {
+    fn launch_lanes(&self) -> Option<usize> {
+        Some(self.history.len())
+    }
+
+    fn capture_modes(&self) -> &'static [Option<u32>] {
+        MODES
+    }
+    fn arguments(
+        &self,
+        slot: usize,
+        _: Option<&DeviceBuffer<f32>>,
+        output: &DeviceBuffer<f32>,
+        status: &DeviceBuffer<u32>,
+    ) -> Arguments {
+        Arguments {
+            slices: vec![
+                slice(&self.image),
+                slice(&self.indices),
+                slice(&self.reference),
+                slice(&self.history),
+                slice(output),
+                slice(&self.validity[slot]),
+                slice(status),
+            ],
+            scalars: vec![],
+        }
+    }
+    fn companion_arguments(
+        &self,
+        slot: usize,
+        _: Option<&DeviceBuffer<f32>>,
+        _: &DeviceBuffer<f32>,
+        status: &DeviceBuffer<u32>,
+    ) -> Arguments {
+        Arguments {
+            slices: vec![slice(&self.fraction[slot]), slice(status)],
+            scalars: vec![self.history.len() as u32, self.minimum],
+        }
+    }
+}
+
+/// Private SCC pixel chain with persistent exposure history and transactional
+/// publication of residuals, validity and valid fraction.
+pub struct CudaSccChoppedResidual {
+    replay: ResidentVector<ResidualBuffers>,
+    chop: ChoppedImageDifferencePlan<f32>,
+    pairs: ChoppedPairHistory,
+    metadata: Option<SampleMetadata>,
+}
+
+impl CudaSccChoppedResidual {
+    pub(crate) fn accept_detector_slot(&mut self, slot: usize, sample: Option<SampleMetadata>) {
+        self.replay.accept_group_slot(slot);
+        self.metadata = sample;
+    }
+
+    pub(crate) fn admit(&mut self, sample: Option<SampleMetadata>) -> Result<usize, Error> {
+        let sample = sample.ok_or(SampleError::MetadataMissing)?;
+        Ok(mode(self.pairs.admit(&self.chop, sample)?) as usize)
+    }
+
+    pub(crate) fn group_step(
+        &self,
+        phase: crate::group::Phase,
+        mode: u32,
+    ) -> Result<crate::group::Step<'_>, Error> {
+        self.replay.ensure_healthy()?;
+        let p = &*self.replay.prepared;
+        let Some(super::Companion::After(fraction)) = &p.companion else {
+            return Err(Error::Invalid("missing chopped fraction pass"));
+        };
+        let slot = phase.slot;
+        let output = &p.outputs[slot];
+        let b = &p.buffers;
+        let mut args = b.arguments(slot, None, output, &p.status);
+        b.bind_mode(mode, &mut args);
+        let mut step = crate::group::Step::new(&p.stream, slice(&b.image), slice(output));
+        step.status = Some(slice(&p.status));
+        step.kernels.push((&p.function, p.grid, args));
+        step.kernels.push((
+            fraction,
+            super::Grid::standard(1),
+            b.companion_arguments(slot, None, output, &p.status),
+        ));
+        Ok(step)
+    }
+
+    /// Prepare one gather and residual kernel followed by a fraction check.
+    pub fn new(device: usize, plan: &SccChoppedResidualPlan) -> Result<Self, Error> {
+        use crate::driver::parameter_buffer;
+        let selection = plan.selection();
+        let n = selection.len();
+        let extent = selection.image_extent();
+        crate::graph::byte_extent::<f32>(extent)?;
+        let indices: Vec<u32> = if selection.selected_indices().iter().copied().eq(0..n) {
+            vec![]
+        } else {
+            selection
+                .selected_indices()
+                .iter()
+                .map(|&i| i as u32)
+                .collect()
+        };
+        let replay = ResidentVector::prepare_with_companion(
+            device,
+            extent,
+            n,
+            "chopped_residual_f32",
+            Some(super::Companion::After("chopped_fraction_f32")),
+            |stream, _| {
+                Ok(ResidualBuffers {
+                    image: DeviceBuffer::zeroed(stream, extent)?,
+                    indices: parameter_buffer(stream, &indices)?,
+                    reference: parameter_buffer(stream, plan.residual().reference_image())?,
+                    history: DeviceBuffer::zeroed(stream, n)?,
+                    validity: [
+                        DeviceBuffer::zeroed(stream, n)?,
+                        DeviceBuffer::zeroed(stream, n)?,
+                    ],
+                    fraction: [
+                        DeviceBuffer::zeroed(stream, 1)?,
+                        DeviceBuffer::zeroed(stream, 1)?,
+                    ],
+                    minimum: plan.residual().minimum_valid_count() as u32,
+                })
+            },
+        )?;
+        Ok(Self {
+            replay,
+            chop: *plan.chop(),
+            pairs: ChoppedPairHistory::default(),
+            metadata: None,
+        })
+    }
+
+    /// Writable detector address. Finish external writes before replay or destruction.
+    pub fn input_device_address(&self) -> u64 {
+        self.replay.prepared.buffers.image.cu_deviceptr()
+    }
+
+    /// Upload an image in the selection plan's layout.
+    pub fn upload_input(&mut self, image: &[f32]) -> Result<(), Error> {
+        let extent = self.replay.prepared.buffers.image.len();
+        self.replay.upload_operand(
+            |b| &b.image,
+            &image[..image.len().min(extent)],
+            SccPixelResidualError::DimensionMismatch.into(),
+        )
+    }
+
+    /// Reject metadata before launching. Admitted history advances even
+    /// when the residual stage rejects, independently of the published slot.
+    pub fn process(
+        &mut self,
+        sample: Option<SampleMetadata>,
+    ) -> Result<AlgorithmProcessResult, Error> {
+        self.replay.ensure_healthy()?;
+        let sample = sample.ok_or(SampleError::MetadataMissing)?;
+        let pair = self.admit(Some(sample))?;
+        let result = self.replay.process_mode(
+            pair,
+            AlgorithmProcessResult::complete_with_metadata(sample),
+            |rank| match rank {
+                0 => Some(SccPixelResidualError::IncompletePair.into()),
+                1 => Some(SccPixelResidualError::InsufficientValidPixels.into()),
+                _ => None,
+            },
+        )?;
+        self.metadata = Some(sample);
+        Ok(result)
+    }
+
+    /// Forget the retained pixels, preserving acquisition ordering.
+    pub fn recover(&mut self) {
+        self.pairs.recover();
+    }
+
+    /// Require priming on the next admissible frame.
+    pub fn reset(&mut self) {
+        self.pairs = ChoppedPairHistory::default();
+    }
+
+    /// Metadata of the last published products when supplied by the producer.
+    pub fn published_metadata(&self) -> Option<SampleMetadata> {
+        self.metadata
+    }
+
+    /// Address of the published selected residuals in the prepared primary context.
+    /// Fetch after each success and finish external reads before replay or destruction.
+    pub fn output_device_address(&self) -> Result<u64, Error> {
+        self.replay.output_device_address()
+    }
+
+    /// Address of published selected validity bytes (0 or 1) in the prepared context.
+    /// Fetch after each success and finish external reads before replay or destruction.
+    pub fn validity_device_address(&self) -> Result<u64, Error> {
+        let slot = self.replay.published_slot()?;
+        Ok(self.replay.prepared.buffers.validity[slot].cu_deviceptr())
+    }
+
+    /// Address of the published one-element FP32 valid fraction in the prepared context.
+    /// Fetch after each success and finish external reads before replay or destruction.
+    pub fn fraction_device_address(&self) -> Result<u64, Error> {
+        let slot = self.replay.published_slot()?;
+        Ok(self.replay.prepared.buffers.fraction[slot].cu_deviceptr())
+    }
+
+    /// Download the last published selected residuals.
+    pub fn download_output(&mut self, output: &mut [f32]) -> Result<(), Error> {
+        self.replay
+            .download_output(output, SccPixelResidualError::DimensionMismatch.into())
+    }
+
+    /// Download the last published selected validity as 0 or 1 bytes.
+    pub fn download_validity(&mut self, validity: &mut [u8]) -> Result<(), Error> {
+        self.replay.download_port(
+            |b, slot| &b.validity[slot],
+            validity,
+            SccPixelResidualError::DimensionMismatch.into(),
+        )
+    }
+
+    /// Download the last published valid fraction into a one-element slice.
+    pub fn download_fraction(&mut self, fraction: &mut [f32]) -> Result<(), Error> {
+        self.replay.download_port(
+            |b, slot| &b.fraction[slot],
+            fraction,
+            SccPixelResidualError::DimensionMismatch.into(),
+        )
     }
 }

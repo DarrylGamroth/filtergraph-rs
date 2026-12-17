@@ -21,6 +21,8 @@ pub use push_pull_response::{
     SccPushPullResponsePlanError, SccPushPullResponseWorkspace,
 };
 
+mod chopped_residual;
+pub use chopped_residual::*;
 mod pixel_residual;
 pub use pixel_residual::*;
 

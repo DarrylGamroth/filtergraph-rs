@@ -406,6 +406,46 @@ where
 }
 
 impl ShackHartmannImagePlan<f32> {
+    /// Measure private calibrated windows directly from a complete raw detector
+    /// buffer. Flat and background use the same offsets and stride as the input.
+    /// Inactive windows still produce flux and validity.
+    pub fn process_calibrated(
+        &self,
+        output: ShackHartmannOutput<'_, f32>,
+        calibration: &crate::PixelCalibrationPlan<f32, u16>,
+        raw: &[u16],
+    ) -> Result<(), ProcessError> {
+        let geometry = self.regions();
+        let expected = geometry.image_extent();
+        if raw.len() != calibration.len() {
+            return Err(ProcessError::InputExtent {
+                expected: calibration.len(),
+                actual: raw.len(),
+            });
+        }
+        if raw.len() < expected {
+            return Err(ProcessError::InputExtent {
+                expected,
+                actual: raw.len(),
+            });
+        }
+        let columns = geometry.region_size().1;
+        self.measurement
+            .process_window_pixels(output, |region, offset| {
+                let (row, col) = geometry.origins()[region];
+                let i = geometry.first_pixel()
+                    + (row + offset / columns) * geometry.row_stride()
+                    + col
+                    + offset % columns;
+                let value = f32::from(raw[i]);
+                if calibration.is_neutral() {
+                    value
+                } else {
+                    calibration.flat()[i] * (value - calibration.background()[i])
+                }
+            })
+    }
+
     /// Prepares regular centered coordinates over rectangular detector
     /// subapertures with optional reference slopes and active state.
     #[allow(clippy::too_many_arguments)]

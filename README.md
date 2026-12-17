@@ -168,6 +168,32 @@ graph.process(&[0, 2, 3, 65535], &mut pixels)?;
 assert_eq!(pixels, [-2.0, 1.0]);
 ```
 
+## Private detector intermediates
+
+When the calibrated plane has no other consumer, use
+`ShackHartmannImagePlan::process_calibrated` on CPU or
+`CudaCalibratedShackHartmannImage::new(device, &image, &calibration)` on CUDA.
+The UInt16 detector buffer and both calibration arrays must have the same
+physical layout, including row padding. Each window reads its own pixels.
+A unit flat and positive-zero background need only a conversion. Inactive
+windows still report flux and validity. Prepare a new CUDA capture after
+changing the geometry or calibration.
+
+For rolling SCC measurements, `SccChoppedResidualPlan::new(selection, chop,
+residual)` checks the selected count and requires a full residual mask.
+The detector selection itself may be sparse. Use `plan.prepare()` for CPU
+or `CudaSccChoppedResidual::new(device, &plan)` for CUDA. Metadata rejection
+leaves the retained exposure unchanged. Priming and insufficient validity
+advance exposure history while withholding the residual. A reset requires
+a new priming exposure. The CUDA capture uses one kernel for pixel processing
+and one for the acceptance decision.
+
+The stock Rust CPU and CUDA plugins recognize these private prefixes when
+the PipeWireAO host offers [execution groups](docs/fgn-plugin.md#private-detector-prefixes).
+Set `execution-groups = true` inside `filter.graph` and use the existing
+declarations and links. Tapped intermediates and partial residual masks
+keep their ordinary execution paths.
+
 ## Calibrate and assemble detector readout blocks on CUDA
 
 Use `CudaBlockCalibration::row` with `PixelCalibrationRowU16F32Configuration`

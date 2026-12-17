@@ -114,6 +114,31 @@ fn nodes() -> Vec<CudaGroupNode> {
 
 #[test]
 #[ignore = "requires a CUDA device and cuBLAS 13"]
+fn rotating_registered_and_pageable_inputs_keep_the_same_history() {
+    use cuda_core::{Context, PinnedHostBuffer};
+
+    let context = Context::new(0).unwrap();
+    let mut first = PinnedHostBuffer::from_slice(&context, &[3.5f32, -4.]).unwrap();
+    let second = PinnedHostBuffer::from_slice(&context, &[-5.0f32, 1.]).unwrap();
+    let mut staged = CudaExecutionGroup::new(0, nodes()).unwrap();
+    let mut direct = CudaExecutionGroup::with_registered_inputs(0, nodes()).unwrap();
+    let mut compare = |input: &[f32]| {
+        assert!(staged.process_f32(input).unwrap());
+        assert!(direct.process_f32(input).unwrap());
+        for (node, port) in [(0, 0), (0, 1), (3, 0), (5, 0)] {
+            assert_eq!(direct.output(node, port), staged.output(node, port));
+        }
+    };
+    compare(&first);
+    first.fill(f32::NAN);
+    compare(&second);
+    compare(&[1.25, 0.5]);
+    first.copy_from_slice(&[-0.25, 2.]);
+    compare(&first);
+}
+
+#[test]
+#[ignore = "requires a CUDA device and cuBLAS 13"]
 fn grouped_feedback_and_slew_match_sequential_replay_across_reset_and_rejection() {
     let mut group = CudaExecutionGroup::new(0, nodes()).unwrap();
     let mut reference = controller();

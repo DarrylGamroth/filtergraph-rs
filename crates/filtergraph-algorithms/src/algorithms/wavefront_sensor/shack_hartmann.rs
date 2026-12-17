@@ -524,6 +524,35 @@ where
         self.process_image_subapertures_scalar(output, input, workrange, output_first);
     }
 
+    pub(crate) fn process_window_pixels(
+        &self,
+        mut output: ShackHartmannOutput<'_, T>,
+        pixel: impl Fn(usize, usize) -> T,
+    ) -> Result<(), ProcessError> {
+        if output.len() != self.len() {
+            return Err(ProcessError::OutputExtent {
+                expected: self.len(),
+                actual: output.len(),
+            });
+        }
+        for region in 0..self.len() {
+            let measured = measure_center_of_gravity(
+                self.pixel_count(),
+                |i| pixel(region, i),
+                &self.x_coordinates,
+                &self.y_coordinates,
+                [
+                    self.reference_slopes[2 * region],
+                    self.reference_slopes[2 * region + 1],
+                ],
+                Some(self.pixel_thresholds[region]),
+                self.flux_thresholds[region],
+            );
+            self.write_image_measurement(&mut output, 0, region, measured);
+        }
+        Ok(())
+    }
+
     fn process_image_subapertures_scalar(
         &self,
         output: &mut ShackHartmannOutput<'_, T>,

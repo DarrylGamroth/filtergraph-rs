@@ -677,11 +677,14 @@ fn warmed_cpu_processing_paths_allocate_no_heap_storage() {
         let selection =
             PixelSelectionPlan::with_layout((2, 32), [true; 64], row_stride, 0).unwrap();
         let mut workspace = selection.workspace();
-        selection
-            .process(&mut selected, &mut workspace, &image)
-            .unwrap();
+        // The first frame must not materialize the optional index slice.
         assert_eq!(
             allocations(|| {
+                assert!(
+                    selection
+                        .iter_indices()
+                        .eq((0..32).chain(row_stride..row_stride + 32))
+                );
                 selection
                     .process(&mut selected, &mut workspace, &image)
                     .unwrap();

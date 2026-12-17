@@ -1379,7 +1379,9 @@ static void test_pdm_system_flat(const char *plugin, bool grouped)
 #include "dm_failure_declarations.h"
 #include "streaming_metadata_declarations.h"
 #include "controller_priming.h"
+#include "pixel_groups.h"
 #include "multirate_declarations.h"
+#include "dual_controller.h"
 
 int main(int argc, char *argv[])
 {
@@ -1395,6 +1397,17 @@ int main(int argc, char *argv[])
 	if (preserve_acquisition)
 		argc--;
 
+#ifdef SPA_FGN_PREPARE_GROUP_NAME
+	if (argc >= 2) {
+		test_dual_controller(argv[1], false);
+		if (argc == 3 && strcmp(argv[2], "--cuda") == 0)
+			test_dual_controller(argv[1], true);
+		test_private_windows(argv[1], false);
+		test_private_windows(argv[1], true);
+		test_private_residual(argv[1], false, preserve_acquisition);
+		test_private_residual(argv[1], true, preserve_acquisition);
+	}
+#endif
 	if (argc == 3 && strcmp(argv[2], "--cuda") == 0) {
 		/* Use the same native fixtures and assertions for both plugins. */
 		test_pupil_flux_rejection(argv[1], false);

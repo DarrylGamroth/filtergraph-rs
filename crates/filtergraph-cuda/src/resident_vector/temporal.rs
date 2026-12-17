@@ -812,6 +812,10 @@ impl CudaClosedLoopIntegrator {
 }
 
 impl CudaClosedLoopIntegrator {
+    pub(crate) fn holds(&self, status: u32) -> bool {
+        status == HOLD_CORRECTION && self.replay.prepared.buffers.validity().is_some()
+    }
+
     pub(crate) fn group_step(
         &self,
         phase: crate::group::Phase,
@@ -821,11 +825,9 @@ impl CudaClosedLoopIntegrator {
             .closed_loop
             .as_ref()
             .ok_or(Error::Invalid("missing feedback"))?;
-        if controller.validity.is_some() {
-            return Err(Error::Invalid("controller needs a validity decision"));
-        }
         let mut step = self.replay.group_step(phase, &b.input)?;
         step.feedback = Some(slice(&controller.feedback));
+        step.validity = controller.validity.as_ref().map(slice);
         step.outputs.push(slice(&controller.state[phase.slot]));
         Ok(step)
     }

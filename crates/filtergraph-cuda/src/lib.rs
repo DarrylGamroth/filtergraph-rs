@@ -31,8 +31,8 @@ pub use command_conditioning::CudaCommandConditioning;
 pub use frame_assembler::{CudaCalibratedFrameAssembler, CudaDetectorFrameAssembler};
 pub use graph::{CudaBlockCalibration, CudaGraph, CudaGraphBuilder, CudaHostGraph, CudaPort};
 pub use group::{
-    CudaExecutionGroup, CudaGroupInput, CudaGroupNode, CudaGroupStage, CudaGroupWorker,
-    GroupCompletion,
+    CudaDualStages, CudaExecutionGroup, CudaGroupInput, CudaGroupNode, CudaGroupStage,
+    CudaGroupWorker, GroupCompletion,
 };
 pub use modal_correction::CudaModalCorrection;
 pub use pdm_offset::CudaPdmOffsetGraph;
@@ -48,10 +48,10 @@ pub use resident_vector::calibration_matrix::{
 };
 pub use resident_vector::calibration_probe::{CudaCalibrationProbe, CudaDocrimeExcitation};
 pub use resident_vector::centroid::{
-    CudaCenterOfGravity, CudaShackHartmannImage, CudaShackHartmannWeightedCentroid,
-    CudaWeightedCenterOfGravity,
+    CudaCalibratedShackHartmannImage, CudaCenterOfGravity, CudaShackHartmannImage,
+    CudaShackHartmannWeightedCentroid, CudaWeightedCenterOfGravity,
 };
-pub use resident_vector::chopped_difference::CudaChoppedImageDifference;
+pub use resident_vector::chopped_difference::{CudaChoppedImageDifference, CudaSccChoppedResidual};
 pub use resident_vector::corrector_allocation::CudaCorrectorAllocation;
 pub use resident_vector::curvature::CudaCurvature;
 pub use resident_vector::differential_pupils::{CudaBiOEdgeImage, CudaPyramidImage};
