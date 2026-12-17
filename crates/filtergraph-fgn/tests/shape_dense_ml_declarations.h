@@ -190,12 +190,17 @@ static void test_shape_dense_ml_declarations(const char *plugin)
 	assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 2) == SPA_FGN_PROCESS_RESULT_PROPS_CHANGED);
 	assert(shape[0] == 4 && current[0] == 0.5f && current[1] == 1);
 	requested[0] = INFINITY; input.header.seq = 212;
-	assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 2) < 0);
+	res = spa_fgn_graph_process(graph, inputs, 3, outputs, 2);
+#ifdef SPA_FGN_SAMPLE_REJECTED
+	assert(res == SPA_FGN_PROCESS_RESULT_SAMPLE_REJECTED);
+#else
+	assert(res == -ENODATA);
+#endif
 	assert(shape[0] == 4 && current[0] == 0.5f && output.header.seq == 0 && current_buffer.header.seq == 0);
 	offset[1] = NAN; assert(spa_fgn_graph_update_parameter(graph, 1, &offset_buffer.buffer) < 0);
-	requested[0] = 1; assert(spa_fgn_graph_reset(graph) == 0);
+	requested[0] = 1; input.header.seq = 213;
 	assert(spa_fgn_graph_process(graph, inputs, 3, outputs, 2) == 0);
-	assert(shape[0] == 5 && current[0] == 0.5f && current[1] == 1 && output.header.seq == 212);
+	assert(shape[0] == 5 && current[0] == 0.5f && current[1] == 1 && output.header.seq == 213);
 	assert(spa_fgn_graph_deactivate(graph) == 0); spa_fgn_graph_free(graph);
 
 	res = snprintf(config, sizeof(config),

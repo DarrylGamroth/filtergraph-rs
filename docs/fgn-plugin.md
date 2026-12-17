@@ -564,6 +564,13 @@ latency under the target load before considering instrument use.
 
 ## Sample rejection
 
+For `vdm-shape-offset-f32`, a nonfinite value in the requested vector
+withdraws the sample, including command and feedback. CPU and CUDA can
+process the next valid request without reset. The first error in coordinate
+order governs the result. In particular, a sum that overflows before a
+later invalid request remains a process failure. Calibration adoption
+errors do not enter this recovery path.
+
 `dense-vector-reconstructor-f32` rejects NaN or infinity in its input
 vector on both CPU and CUDA. Pixels excluded by an upstream selection
 do not enter that vector. The host withdraws all outputs for that cycle,

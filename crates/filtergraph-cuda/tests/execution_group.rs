@@ -1860,3 +1860,51 @@ fn progressive_controller_keeps_private_feedback_across_drops_and_rejections() {
         assert!(CudaGroupWorker::new(group).is_err());
     }
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn bad_shape_request_does_not_retire_capture_or_hide_earlier_overflow() {
+    use filtergraph_algorithms::{
+        AlgorithmInput::F32, VdmShapeOffsetPlan, VectorLinearCombinationError,
+    };
+    use filtergraph_cuda::CudaVdmShapeOffset;
+
+    let identity = [1., 0., 0., 1.];
+    let plan = VdmShapeOffsetPlan::new(2, 2, 2, &identity, &identity, &[f32::MAX, 1.]).unwrap();
+    let mut group = CudaExecutionGroup::new(
+        0,
+        vec![
+            CudaGroupNode {
+                stage: CudaGroupStage::Shape(Box::new(CudaVdmShapeOffset::new(0, &plan).unwrap())),
+                inputs: vec![External],
+                outputs: vec![false],
+            },
+            CudaGroupNode {
+                stage: copy(2),
+                inputs: vec![Link { node: 0, port: 0 }],
+                outputs: vec![true],
+            },
+        ],
+    )
+    .unwrap();
+    for publish in [
+        CudaExecutionGroup::process_members,
+        CudaExecutionGroup::process_publication,
+    ] {
+        assert!(matches!(
+            publish(&mut group, F32(&[0., f32::NAN])),
+            Err(Error::Vector(VectorLinearCombinationError::NonFiniteInput))
+        ));
+        assert_eq!(group.rejected_member(), Some(0));
+        assert_eq!(group.output(1, 0), None);
+        assert!(publish(&mut group, F32(&[-f32::MAX, 1.])).unwrap());
+        assert_eq!(group.output(1, 0).unwrap(), [0., 2.]);
+    }
+    assert!(
+        !group
+            .process_publication(F32(&[f32::MAX, f32::NAN]))
+            .unwrap()
+    );
+    assert!(group.uses_standalone());
+    assert_eq!(group.rejected_member(), None);
+}

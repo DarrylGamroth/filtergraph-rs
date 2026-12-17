@@ -1473,6 +1473,16 @@ impl CudaExecutionGroup {
                 self.rejection = Some(index);
                 return Err(PyramidPixelError::InsufficientFlux.into());
             }
+            // A bad request has no state to commit. In member mode only
+            // reject directly at ingress, where no prefix needs replay.
+            if publication != Publication::Sequential
+                && (index == 0 || publication == Publication::Whole)
+                && let CudaGroupStage::Shape(shape) = &p.nodes[index].stage
+                && let Some(error) = shape.request_rejection(rank)
+            {
+                self.rejection = Some(index);
+                return Err(error);
+            }
             // Only nonfinite input is recoverable. Finite input overflowing
             // the projection still requires the ordinary error path. Whole
             // publication discards every candidate together. Member callbacks
