@@ -12,7 +12,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # A main run can be between draft creation and publication.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   catalog:
@@ -155,6 +156,9 @@ jobs:
           cargo llvm-cov report --lcov --output-path target/cpu.lcov \
             --ignore-filename-regex '(^|/)(tests|examples|benches|filtergraph-cuda|filtergraph-fgn-bundle/cuda)/'
 
+      - name: Check offline PTX cache and override handling
+        run: python3 scripts/test_ptx.py "$FILTERGRAPH_PTX"
+
       - name: Require CPU line coverage above 90%
         run: |
           awk -F '[:,]' '
@@ -195,3 +199,51 @@ jobs:
           flags: cpu
           files: target/cpu.lcov
           fail_ci_if_error: true
+
+  publish-ptx:
+    name: Publish verified CUDA kernels
+    needs: [catalog, kernels, coverage]
+    if: >-
+      github.repository == 'DarrylGamroth/filtergraph-rs' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.kernels.outputs.artifact }}
+      - name: Create the release only for a new digest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ needs.kernels.outputs.artifact }}
+        run: |
+          set -euo pipefail
+          sha256sum filtergraph.ptx | cmp - filtergraph.ptx.sha256
+          digest=$(cut -d ' ' -f 1 filtergraph.ptx.sha256)
+          test "$ARTIFACT" = "filtergraph-ptx-$digest"
+          tag="ptx-$digest"
+          if draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft); then
+            if [[ "$draft" == true ]]; then
+              echo "::error::Inspect the interrupted $tag draft. Verify and publish both assets or discard the draft and rerun CI."
+              exit 1
+            fi
+          else
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --latest=false --title "CUDA Oxide PTX ${digest:0:12}" \
+              --notes "CUDA kernels for $GITHUB_SHA. SHA-256 $digest" \
+              filtergraph.ptx filtergraph.ptx.sha256
+          fi
+          echo "PTX_TAG=$tag" >> "$GITHUB_ENV"
+      - name: Verify both public downloads without credentials
+        shell: bash
+        run: |
+          for file in filtergraph.ptx filtergraph.ptx.sha256; do
+            curl --disable --fail --silent --show-error --location --proto '=https' \
+              --retry 4 --retry-all-errors --output "$file.public" \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/$PTX_TAG/$file"
+            cmp "$file" "$file.public"
+          done
