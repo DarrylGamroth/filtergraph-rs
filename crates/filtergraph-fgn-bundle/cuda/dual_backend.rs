@@ -2,8 +2,8 @@ use super::{
     Failure,
     context::{Device, preserve},
 };
-use filtergraph_algorithms::{DualControlPlan, DualController};
-use filtergraph_cuda::{CudaDualStages, Error};
+use filtergraph_algorithms::{DualControlPlan, DualController, ExecutionStrategy};
+use filtergraph_cuda::{CentroidExecution, CudaDualStages, CudaGroupOptions, Error};
 use filtergraph_fgn::abi;
 
 type Controller = DualController<CudaDualStages>;
@@ -20,23 +20,27 @@ pub(super) fn prepare(
     plan: DualControlPlan<'_>,
     domain: [u8; 16],
     device: usize,
+    strategy: ExecutionStrategy,
     host_centroid: bool,
     parallel_cog: bool,
     registered_inputs: bool,
 ) -> Result<Workspace, i32> {
-    if host_centroid && parallel_cog {
-        return Err(abi::EINVAL);
-    }
+    let centroid = match (host_centroid, parallel_cog) {
+        (true, true) => return Err(abi::EINVAL),
+        (true, false) => CentroidExecution::Host,
+        (false, true) => CentroidExecution::Guarded,
+        (false, false) => CentroidExecution::Ordered,
+    };
     Device::capture(|| {
-        let stages = if parallel_cog {
-            CudaDualStages::with_parallel_centroid(device, plan, registered_inputs)?
-        } else if registered_inputs {
-            CudaDualStages::with_registered_inputs(device, plan, host_centroid)?
-        } else if host_centroid {
-            CudaDualStages::with_host_centroid(device, plan)?
-        } else {
-            CudaDualStages::new(device, plan)?
-        };
+        let stages = CudaDualStages::with_options(
+            device,
+            plan,
+            centroid,
+            CudaGroupOptions {
+                strategy,
+                registered_inputs,
+            },
+        )?;
         DualController::new(stages, domain).map_err(|_| Error::Invalid("invalid command domain"))
     })
     .map_err(errno)

@@ -1399,9 +1399,12 @@ int main(int argc, char *argv[])
 
 #ifdef SPA_FGN_PREPARE_GROUP_NAME
 	if (argc >= 2) {
-		test_dual_controller(argv[1], false);
-		if (argc == 3 && strcmp(argv[2], "--cuda") == 0)
-			test_dual_controller(argv[1], true);
+		test_dual_controller(argv[1], false, "");
+		test_dual_controller(argv[1], false, "strategy = materialized");
+		if (argc == 3 && strcmp(argv[2], "--cuda") == 0) {
+			test_dual_controller(argv[1], true, "strategy = auto");
+			test_dual_controller(argv[1], true, "strategy = materialized");
+		}
 		test_private_windows(argv[1], false);
 		test_private_windows(argv[1], true);
 		test_private_residual(argv[1], false, preserve_acquisition);

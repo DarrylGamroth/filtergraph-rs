@@ -888,8 +888,8 @@ fn compact_pupil_ingress_matches_full_calibration_and_retains_fallback() {
 
 fn check_compact_pupil_ingress(parallel_sum: bool) {
     use filtergraph_algorithms::{
-        PixelCalibrationPlan, PyramidPixelError, PyramidPupilImageF32,
-        PyramidPupilImageF32Configuration,
+        ExecutionStrategy, IntermediateStorage, PixelCalibrationPlan, PyramidPixelError,
+        PyramidPupilImageF32, PyramidPupilImageF32Configuration,
     };
     use filtergraph_cuda::{CudaHostGraph, CudaPyramidPupils};
 
@@ -913,7 +913,7 @@ fn check_compact_pupil_ingress(parallel_sum: bool) {
         pupil_mask: Some(vec![true, false, true, true]),
     })
     .unwrap();
-    let prepare_group = |show_calibration, root_fanout| {
+    let prepare_group = |show_calibration, root_fanout, strategy| {
         let mut builder = CudaGraphBuilder::new(0).unwrap();
         let raw = builder.input_u16(IMAGE_PIXELS).unwrap();
         let calibrated = builder
@@ -943,11 +943,34 @@ fn check_compact_pupil_ingress(parallel_sum: bool) {
                 outputs: vec![true],
             });
         }
-        CudaExecutionGroup::new(0, nodes).unwrap()
+        CudaExecutionGroup::with_options(
+            0,
+            nodes,
+            filtergraph_cuda::CudaGroupOptions {
+                strategy,
+                ..Default::default()
+            },
+        )
+        .unwrap()
     };
-    let mut compact = prepare_group(false, false);
-    let mut full = prepare_group(true, false);
-    let mut fanout = prepare_group(false, true);
+    let mut compact = prepare_group(false, false, ExecutionStrategy::Auto);
+    let mut forced = prepare_group(false, false, ExecutionStrategy::Materialized);
+    assert_eq!(
+        compact.detector_storage(),
+        Some(IntermediateStorage::Compact)
+    );
+    assert_eq!(
+        forced.detector_storage(),
+        Some(IntermediateStorage::Materialized)
+    );
+    let mut full = prepare_group(true, false, ExecutionStrategy::Auto);
+    let mut fanout = prepare_group(false, true, ExecutionStrategy::Auto);
+    for graph in [&full, &fanout] {
+        assert_eq!(
+            graph.detector_storage(),
+            Some(IntermediateStorage::Materialized)
+        );
+    }
     let mut frame = [0; IMAGE_PIXELS];
     let mut last = [Vec::new(), Vec::new()];
     for sample in 0..3 {
@@ -957,6 +980,7 @@ fn check_compact_pupil_ingress(parallel_sum: bool) {
         frame[MASKED_PIXEL] = 1;
         frame[OUTSIDE_PUPILS] = [u16::MIN, 1, u16::MAX][sample];
         assert!(compact.process_u16(&frame).unwrap());
+        assert!(forced.process_u16(&frame).unwrap());
         assert!(full.process_u16(&frame).unwrap());
         assert!(fanout.process_u16(&frame).unwrap());
         assert_eq!(compact.output(0, 0), None);
@@ -970,6 +994,7 @@ fn check_compact_pupil_ingress(parallel_sum: bool) {
         for (port, expected) in last.iter_mut().enumerate() {
             let actual = compact.output(1, port).unwrap();
             assert_eq!(actual, full.output(1, port).unwrap());
+            assert_eq!(actual, forced.output(1, port).unwrap());
             *expected = actual.to_vec();
         }
     }

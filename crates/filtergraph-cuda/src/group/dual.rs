@@ -4,7 +4,7 @@
 use super::{
     CudaExecutionGroup as Group,
     CudaGroupInput::{External, Link},
-    CudaGroupNode as Node, CudaGroupStage as Stage, Publication, Slice, Step,
+    CudaGroupNode as Node, CudaGroupOptions, CudaGroupStage as Stage, Publication, Slice, Step,
 };
 use crate::{
     CudaCenterOfGravity, CudaClosedLoopIntegrator, CudaCommandConditioning,
@@ -13,8 +13,8 @@ use crate::{
     driver::{DeviceBuffer, kernel_stream, write_parameter},
 };
 use filtergraph_algorithms::{
-    CameraFrame, DenseVectorReconstructorPlan, DualControlPlan, DualStages, LowOrderCentroid,
-    SccPixelResidualError, VectorLinearCombinationPlan,
+    CameraFrame, DenseVectorReconstructorPlan, DualControlPlan, DualStages, IntermediateStorage,
+    LowOrderCentroid, SccPixelResidualError, VectorLinearCombinationPlan,
 };
 use std::sync::Arc;
 
@@ -114,23 +114,54 @@ fn push(nodes: &mut Vec<Node>, stage: Stage, source: Option<(usize, usize)>) {
     });
 }
 
-enum Centroid {
+/// Location and numerical order for a dual controller's centroid.
+/// A storage strategy must never change the reference calibration.
+#[derive(Clone, Copy, Debug, Default)]
+pub enum CentroidExecution {
+    /// Ordered CPU measurement followed by device control.
     Host,
+    /// Calibrated detector order on the device.
+    #[default]
     Ordered,
+    /// Opt into the guarded parallel reduction on eligible windows.
     Guarded,
 }
 
 impl CudaDualStages {
+    /// Effective selected-pixel storage for SCC and the low-order camera.
+    /// On CUDA an identity selection already occupies the full input port.
+    pub fn selection_storage(&self) -> [IntermediateStorage; 2] {
+        [
+            self.cameras[0]
+                .detector_storage()
+                .expect("SCC is the first camera stage"),
+            self.host_centroid.as_ref().map_or(
+                IntermediateStorage::Materialized,
+                LowOrderCentroid::selection_storage,
+            ),
+        ]
+    }
+
     /// Capture a full-support SCC residual, a selected-pixel centroid and
     /// one shared DM with per-camera anti-windup. Bind calibration up front.
     pub fn new(device: usize, plan: DualControlPlan<'_>) -> Result<Self, Error> {
-        Self::prepare(device, plan, Centroid::Ordered, false)
+        Self::with_options(
+            device,
+            plan,
+            CentroidExecution::Ordered,
+            CudaGroupOptions::default(),
+        )
     }
 
     /// Measure the ordered low-order centroid on the host, then run all
     /// control, SCC and mirror stages on the selected CUDA device.
     pub fn with_host_centroid(device: usize, plan: DualControlPlan<'_>) -> Result<Self, Error> {
-        Self::prepare(device, plan, Centroid::Host, false)
+        Self::with_options(
+            device,
+            plan,
+            CentroidExecution::Host,
+            CudaGroupOptions::default(),
+        )
     }
 
     /// Accept rotating page-locked camera sources for synchronous replay.
@@ -140,15 +171,18 @@ impl CudaDualStages {
         plan: DualControlPlan<'_>,
         host_centroid: bool,
     ) -> Result<Self, Error> {
-        Self::prepare(
+        Self::with_options(
             device,
             plan,
             if host_centroid {
-                Centroid::Host
+                CentroidExecution::Host
             } else {
-                Centroid::Ordered
+                CentroidExecution::Ordered
             },
-            true,
+            CudaGroupOptions {
+                registered_inputs: true,
+                ..Default::default()
+            },
         )
     }
 
@@ -158,16 +192,26 @@ impl CudaDualStages {
         plan: DualControlPlan<'_>,
         registered_inputs: bool,
     ) -> Result<Self, Error> {
-        Self::prepare(device, plan, Centroid::Guarded, registered_inputs)
+        Self::with_options(
+            device,
+            plan,
+            CentroidExecution::Guarded,
+            CudaGroupOptions {
+                registered_inputs,
+                ..Default::default()
+            },
+        )
     }
 
-    fn prepare(
+    /// Capture with independent storage, registration and centroid policies.
+    pub fn with_options(
         device: usize,
         plan: DualControlPlan<'_>,
-        centroid: Centroid,
-        registered_inputs: bool,
+        centroid: CentroidExecution,
+        options: CudaGroupOptions,
     ) -> Result<Self, Error> {
-        let host_centroid = matches!(centroid, Centroid::Host);
+        let registered_inputs = options.registered_inputs;
+        let host_centroid = matches!(centroid, CentroidExecution::Host);
         if !plan.compatible() {
             return Err(Error::Invalid("dual controller dimensions"));
         }
@@ -202,7 +246,10 @@ impl CudaDualStages {
                     camera,
                     host_centroid,
                 }),
-                registered_inputs && !(host_centroid && camera == Some(1)),
+                CudaGroupOptions {
+                    registered_inputs: registered_inputs && !(host_centroid && camera == Some(1)),
+                    ..options
+                },
             )
         };
         let camera = |i: usize| -> Result<Group, Error> {
@@ -236,11 +283,13 @@ impl CudaDualStages {
                     );
                     push(
                         &mut nodes,
-                        Stage::Centroid(Box::new(if matches!(centroid, Centroid::Guarded) {
-                            CudaCenterOfGravity::with_parallel_reduction(device, plan.centroid)?
-                        } else {
-                            CudaCenterOfGravity::new(device, plan.centroid)?
-                        })),
+                        Stage::Centroid(Box::new(
+                            if matches!(centroid, CentroidExecution::Guarded) {
+                                CudaCenterOfGravity::with_parallel_reduction(device, plan.centroid)?
+                            } else {
+                                CudaCenterOfGravity::new(device, plan.centroid)?
+                            },
+                        )),
                         Some((0, 0)),
                     );
                 }
@@ -314,7 +363,13 @@ impl CudaDualStages {
             ports,
             lengths,
             host_centroid: host_centroid
-                .then(|| LowOrderCentroid::new(plan.low_order_pixels, plan.centroid))
+                .then(|| {
+                    LowOrderCentroid::with_strategy(
+                        plan.low_order_pixels,
+                        plan.centroid,
+                        options.strategy,
+                    )
+                })
                 .transpose()
                 .map_err(|_| Error::Invalid("host centroid calibration"))?,
         })

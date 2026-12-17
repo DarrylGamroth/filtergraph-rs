@@ -307,6 +307,22 @@ moments and flux in separate warps, preserving the selected pixel order
 and separately rounded products. The CPU library accepts only default
 CUDA settings.
 
+Both libraries accept `strategy = "auto"` (default) or
+`strategy = "materialized"` in the dual controller configuration. Auto lets
+the SCC residual and CPU centroid read private pixels in detector order
+directly. Materialized gathers the selected values first. The CUDA centroid
+always consumes a complete selected port. A full identity selection on CUDA
+can use the original image in either case. This setting keeps the same
+arithmetic, camera metadata, command supervision and feedback.
+
+For direct callers use `CpuDualStages::with_strategy` or
+`CudaDualStages::with_options` and inspect `selection_storage()` for the SCC and
+low-order cameras, respectively. `CudaExecutionGroup::with_options` also accepts a
+`CudaGroupOptions` with this strategy. Inspect `detector_storage()` to see
+whether a calibrated pyramid input uses compact staging. Publishing or
+sharing that intermediate can require a full plane even with Auto.
+Select the strategy before starting the processing loop.
+
 Set `parallel_cog = true` to opt into the CUDA parallel centroid for
 4,096 through 65,536 selected pixels. Other sizes retain ordered processing.
 The device recomputes the sums in detector order when rounding could change
