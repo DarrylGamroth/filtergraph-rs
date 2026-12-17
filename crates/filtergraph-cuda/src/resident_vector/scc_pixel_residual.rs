@@ -243,3 +243,20 @@ impl CudaSccPixelResidual {
     /// Preserve calibration and the last publication. Selection carries no history.
     pub fn reset(&mut self) {}
 }
+
+impl CudaSccPixelResidual {
+    /// Read only the pair status on the CPU. Publish all products after acceptance.
+    pub(crate) fn process_device(&mut self, io: &crate::DeviceFrame<'_>) -> Result<(), Error> {
+        let p = &self.replay.prepared;
+        let n = p.buffers.difference.len();
+        let m = p.outputs[0].len();
+        io.check(&p.stream, &[4 * n, n, 1], &[4 * m, m, 4])?;
+        io.load(0, &p.buffers.difference)?;
+        io.load(1, &p.buffers.difference_validity)?;
+        let pair = io.status(2, &mut self.replay.prepared.host_status)?;
+        self.process(pair, None)?;
+        io.publish(0, self.output_device_address()?)?;
+        io.publish(1, self.validity_device_address()?)?;
+        io.publish(2, self.fraction_device_address()?)
+    }
+}

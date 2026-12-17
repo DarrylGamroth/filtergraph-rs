@@ -255,10 +255,18 @@ unsafe fn install<D: Execution>(workspace: *mut c_void, member: Member) {
     drop(workspace.device.take());
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Admission {
+    Member,
+    Publication,
+    Device,
+    Sensor,
+}
+
 unsafe fn capture<D: Execution, S>(
     node: &abi::GroupNode,
     wrap: fn(Box<D::Device>) -> S,
-    direct: bool,
+    admission: Admission,
 ) -> Result<Captured<S>, ()>
 where
     D::Plan: Send + Sync,
@@ -299,7 +307,7 @@ where
             }
             // Every output must inherit the current sample. A delay is
             // allowed for data, but cannot be a metadata source.
-            if direct
+            if matches!(admission, Admission::Publication | Admission::Device)
                 && !D::PORTS.iter().enumerate().all(|(index, port)| {
                     if port.direction() == PortDirection::Input {
                         return D::required_sample_metadata(&plan.scientific, index).is_empty();
@@ -311,14 +319,26 @@ where
                                 .iter()
                                 .filter(|p| p.direction() == PortDirection::Input)
                                 .zip(inputs)
-                                .any(|(p, link)| p.name() == name && link.flags == 0)
+                                .filter(|(_, link)| link.flags == 0)
+                                .take(if admission == Admission::Device {
+                                    1
+                                } else {
+                                    usize::MAX
+                                })
+                                .any(|(p, _)| p.name() == name)
                         })
                 })
             {
                 return Err(());
             }
+            // Device admission is terminal. Transfer the prepared operation
+            // instead of allocating a duplicate calibration and workspace.
             let stage = wrap(Box::new(
-                D::capture(&plan.scientific, plan.initial.clone()).map_err(|_| ())?,
+                if matches!(admission, Admission::Device | Admission::Sensor) {
+                    workspace.device.take().ok_or(())?.into_inner()
+                } else {
+                    D::capture(&plan.scientific, plan.initial.clone()).map_err(|_| ())?
+                },
             ));
             Ok(Captured {
                 recoverable: D::RECOVERABLE,
@@ -346,39 +366,46 @@ fn descriptor_name(node: &abi::GroupNode) -> Result<&'static str, ()> {
 
 unsafe fn capture_readout(
     node: &abi::GroupNode,
+    admission: Admission,
 ) -> Result<Captured<Box<CudaProgressiveReadout>>, ()> {
     // SAFETY: The registry selects the matching typed declaration. The
     // host lends the quiescent instance and port arrays for admission.
     unsafe {
         match descriptor_name(node)? {
             PyramidRowReconstructorF32::NAME => {
-                capture::<PyramidRowReconstructorF32, _>(node, std::convert::identity, false)
+                capture::<PyramidRowReconstructorF32, _>(node, std::convert::identity, admission)
             }
-            PyramidReadoutReconstructorF32::NAME => {
-                capture::<PyramidReadoutReconstructorF32, _>(node, std::convert::identity, false)
-            }
+            PyramidReadoutReconstructorF32::NAME => capture::<PyramidReadoutReconstructorF32, _>(
+                node,
+                std::convert::identity,
+                admission,
+            ),
             ShackHartmannRowReconstructorF32::NAME => {
-                capture::<ShackHartmannRowReconstructorF32, _>(node, std::convert::identity, false)
+                capture::<ShackHartmannRowReconstructorF32, _>(
+                    node,
+                    std::convert::identity,
+                    admission,
+                )
             }
             ShackHartmannReadoutReconstructorF32::NAME => capture::<
                 ShackHartmannReadoutReconstructorF32,
                 _,
             >(
-                node, std::convert::identity, false
+                node, std::convert::identity, admission
             ),
             _ => Err(()),
         }
     }
 }
 
-unsafe fn capture_named(node: &abi::GroupNode, direct: bool) -> Result<Captured, ()> {
+unsafe fn capture_named(node: &abi::GroupNode, admission: Admission) -> Result<Captured, ()> {
     let name = descriptor_name(node)?;
     macro_rules! declarations {
         ($($d:ty => $stage:ident),* $(,)?) => { match name {
             $(<$d>::NAME => {
                 // SAFETY: the registry identifies the exact declaration, and
                 // the host supplies its matching live and quiescent instance.
-                unsafe { capture::<$d, _>(node, CudaGroupStage::$stage, direct) }
+                unsafe { capture::<$d, _>(node, CudaGroupStage::$stage, admission) }
             },)*
             _ => Err(()),
         } };
@@ -516,7 +543,7 @@ unsafe fn prepare(
                 return Err(());
             }
             // SAFETY: The root has the same live instance contract as the suffix.
-            let root = unsafe { capture_readout(node) }?;
+            let root = unsafe { capture_readout(node, Admission::Member) }?;
             let visible = *outputs.last().ok_or(())? != 0;
             readout = Some((root.stage, visible));
             members.push(PreparedMember {
@@ -536,7 +563,16 @@ unsafe fn prepare(
             continue;
         }
         // SAFETY: every node follows the hook's live, typed instance contract.
-        let mut capture = unsafe { capture_named(node, direct) }?;
+        let mut capture = unsafe {
+            capture_named(
+                node,
+                if direct {
+                    Admission::Publication
+                } else {
+                    Admission::Member
+                },
+            )
+        }?;
         if progressive && capture.recoverable {
             return Err(());
         }
@@ -1089,6 +1125,183 @@ unsafe extern "C" fn reset_async(data: *mut c_void) -> i32 {
         // The outstanding sample is consumed by completion, even after expiry.
         if reset { Ok(0) } else { Err(-abi::EBUSY) }
     })
+}
+
+pub(super) unsafe fn prepare_resident(node: &abi::GroupNode) -> Option<super::device::Device> {
+    let name = descriptor_name(node).ok()?;
+    if name == "dual-controller-f32" {
+        // SAFETY: the plugin registry identifies the concrete dual adapter
+        // and the host excludes all callbacks during terminal admission.
+        return unsafe { super::dual_backend::admit(node) };
+    }
+    if matches!(
+        name,
+        ShackHartmannImageF32::NAME
+            | ChoppedImageDifferenceF32::NAME
+            | SccPixelResidualF32::NAME
+            | PyramidRowReconstructorF32::NAME
+            | PyramidReadoutReconstructorF32::NAME
+            | ShackHartmannRowReconstructorF32::NAME
+            | ShackHartmannReadoutReconstructorF32::NAME
+    ) {
+        let sensor = Device::capture(|| {
+            let invalid = |_| Error::Invalid("device sensor admission");
+            // SAFETY: descriptor identity selects the exact live instance and
+            // the host lends every port for exclusive, terminal preparation.
+            unsafe {
+                match name {
+                    ShackHartmannImageF32::NAME => Ok(Sensor::Image(
+                        capture::<ShackHartmannImageF32, _>(
+                            node,
+                            |d| Box::new(d.0),
+                            Admission::Sensor,
+                        )
+                        .map_err(invalid)?
+                        .stage,
+                    )),
+                    ChoppedImageDifferenceF32::NAME => Ok(Sensor::Chop(
+                        capture::<ChoppedImageDifferenceF32, _>(
+                            node,
+                            |d| Box::new(d.0),
+                            Admission::Sensor,
+                        )
+                        .map_err(invalid)?
+                        .stage,
+                    )),
+                    SccPixelResidualF32::NAME => Ok(Sensor::Residual(
+                        capture::<SccPixelResidualF32, _>(
+                            node,
+                            |d| Box::new(d.0),
+                            Admission::Sensor,
+                        )
+                        .map_err(invalid)?
+                        .stage,
+                    )),
+                    _ => Ok(Sensor::Readout(Box::new(
+                        capture_readout(node, Admission::Sensor)
+                            .map_err(invalid)?
+                            .stage
+                            .into_device()?,
+                    ))),
+                }
+            }
+        })
+        .ok()?;
+        return Some(super::device::Device::resident(sensor));
+    }
+    let mut recoverable = false;
+    let stage = Device::capture(|| {
+        // SAFETY: the device hook checks the descriptor and the host lends
+        // the matching quiescent instance exclusively until admission returns.
+        let captured = unsafe { capture_named(node, Admission::Device) }
+            .map_err(|_| Error::Invalid("unsupported device operation"))?;
+        recoverable = captured.recoverable;
+        let constant = match captured.constant {
+            Some(Constant::F32(values)) => Some(
+                values
+                    .iter()
+                    .flat_map(|v| v.to_ne_bytes())
+                    .collect::<Vec<_>>(),
+            ),
+            Some(Constant::U8(values)) => Some(values.into_vec()),
+            None => None,
+        };
+        DeviceStage::prepare(super::DEVICE, captured.stage, constant.as_deref())
+    })
+    .ok()?;
+    Some(super::device::Device::resident(Resident {
+        stage,
+        recoverable,
+    }))
+}
+
+pub(super) struct Resident {
+    stage: Box<Device<DeviceStage>>,
+    recoverable: bool,
+}
+impl super::device::Operation for Resident {
+    fn reset(&mut self) -> i32 {
+        self.stage.get_mut().reset();
+        0
+    }
+    unsafe fn run(
+        &mut self,
+        stream: u64,
+        inputs: &[[u64; 2]],
+        outputs: &[[u64; 2]],
+        _: *mut filtergraph_fgn::DeviceMetadata,
+    ) -> i32 {
+        // SAFETY: the FGN host guarantees exclusive device spans and drains the
+        // borrowed stream before any subsequent submission or destruction.
+        match unsafe { self.stage.get_mut().submit(stream, inputs, outputs) } {
+            Ok(true) => 0,
+            Ok(false) if self.recoverable => abi::SAMPLE_REJECTED,
+            _ => -5,
+        }
+    }
+}
+
+use filtergraph_cuda::DeviceSensor as Sensor;
+
+impl super::device::Operation for Box<Device<Sensor>> {
+    fn reset(&mut self) -> i32 {
+        match self.get_mut() {
+            Sensor::Readout(d) => {
+                return context::preserve(|| d.reset().map_err(Failure::from))
+                    .map_or(-abi::EFAULT, |_| 0);
+            }
+            Sensor::Chop(d) => d.reset(),
+            _ => {}
+        }
+        0
+    }
+    fn abandon(&mut self) {
+        if let Sensor::Readout(d) = self.get_mut() {
+            d.abandon_sample();
+        }
+    }
+    unsafe fn run(
+        &mut self,
+        stream: u64,
+        inputs: &[[u64; 2]],
+        outputs: &[[u64; 2]],
+        source: *mut filtergraph_fgn::DeviceMetadata,
+    ) -> i32 {
+        // SAFETY: the native host retains the borrowed device operands and
+        // the metadata table through this operation and drains before reuse.
+        let Ok(io) = (unsafe { DeviceFrame::new(stream, inputs, outputs) }) else {
+            return -abi::EINVAL;
+        };
+        // SAFETY: the native host retains these admitted tables and grants
+        // exclusive metadata publication to this callback.
+        let records = unsafe { &mut *source };
+        let sample = records.sample(0).map_err(|_| Failure::Invalid);
+        context::preserve(|| {
+            let sensor = self.get_mut();
+            // SAFETY: direct admission allows Bool8 only from typed device
+            // producers. The host drains this stream before reuse or teardown.
+            let result = unsafe { io.sensor(sensor, sample?) }.map_err(|error| match sensor {
+                Sensor::Residual(_) => super::residual_failure(error),
+                Sensor::Readout(_) => super::readout_failure(error),
+                _ => Failure::from(error),
+            })?;
+            if !result.is_complete() {
+                return Ok(1);
+            }
+            if let Some(metadata) = result.metadata() {
+                for i in 0..outputs.len() {
+                    records.publish(i, metadata).map_err(|_| Failure::Invalid)?;
+                }
+                return Ok(2);
+            }
+            Ok(0)
+        })
+        .unwrap_or_else(|e| match e {
+            Failure::Rejected => abi::SAMPLE_REJECTED,
+            Failure::Invalid => -abi::EINVAL,
+            Failure::Device => -abi::EFAULT,
+        })
+    }
 }
 
 #[cfg(test)]

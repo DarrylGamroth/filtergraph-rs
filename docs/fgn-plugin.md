@@ -769,11 +769,31 @@ that library preloaded. The test checks the stand-in marker before creating a po
 
 ### Direct device processing
 
-With the same scoped pool and fixed synchronous configuration, select
-`pipewireao.ndarray.device-rdma = true` alone. The stock host requires
-`spa_fgn_prepare_device_v1` on every node. The Rust bundle supports
-`ndarray-copy-f32` using one device copy per invocation. The CUDA bundle
-adds direct `pixel-validity-f32` submission on the pool stream. Intermediate
-payloads stay in pool device storage. Ordinary descriptor preparation can
-still reserve unused host buffers. Unsupported operations, groups and feedback
-require a different execution path. No fallback stages data implicitly.
+Select `pipewireao.ndarray.device-rdma = true` alone with a scoped pool and
+synchronous execution. Build the host and bundle together against the
+`spa_fgn_prepare_device_v2` extension. The CPU bundle provides a device copy
+through the pool. The CUDA bundle also admits fixed-configuration processing,
+including multi-input nodes, progressive reconstructors and the native dual
+controller. Device admission takes ownership of the prepared operation.
+Rebuild the graph to change parameters or switch execution modes.
+
+| Operation | Per-frame data movement |
+| --- | --- |
+| Copy and identity selection | One device copy |
+| Pixel validity | Direct input and output loans |
+| Fixed-address captures | Device copies into capture operands and out to loans, with status readback where required |
+| Progressive reconstruction | Device block assembly, control and status transfers, device output on completion only |
+| Dual controller | Device camera inputs and command copy, internal device feedback and host supervision |
+
+Internal links use pool device scratch. Ordinary preparation can still reserve
+host buffers. Metadata, acceptance decisions and state transitions remain on
+the host. This mode avoids host payload staging but still uses device bandwidth.
+A rejected sample publishes no command. Incomplete progressive inputs defer
+publication. Stopping abandons unfinished assembly.
+
+External Bool8 inputs are unsupported because canonical values cannot be
+assumed. Connect a trusted validity producer in the same library. Use GPU
+centroid processing for the dual controller. External feedback links, separate
+execution groups and runtime property updates are unsupported. An unsupported
+binding fails preparation without an implicit host fallback. Verify device
+execution and numerical parity on the target hardware before deployment.

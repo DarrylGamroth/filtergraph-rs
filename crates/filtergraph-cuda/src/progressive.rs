@@ -17,13 +17,24 @@ use filtergraph_algorithms::{
 };
 use std::sync::Arc;
 
+enum BlockIo<'a> {
+    Host {
+        input: &'a [f32],
+        output: &'a mut [f32],
+        pupils: Option<(&'a mut [f32], &'a mut [f32])>,
+    },
+    Device(&'a crate::DeviceFrame<'a>),
+}
+
 struct PupilReadback {
+    addresses: [u64; 2],
     graph: Graph,
     pixels: PinnedHostBuffer<f32>,
     mean: PinnedHostBuffer<f32>,
 }
 
 struct Block {
+    dest: u64,
     input: PinnedHostBuffer<f32>,
     execution: Option<PinnedHostBuffer<u32>>,
     _control: Option<DeviceBuffer<u32>>,
@@ -104,6 +115,7 @@ impl Pipeline {
             let word = kernel_slice::<u32>(status.cu_deviceptr() + 4 * i as u64, 1);
             let (measure, accumulate) = stages(i, control.as_ref(), word, &sensing, stream)?;
             blocks.push(Block {
+                dest,
                 input,
                 execution,
                 _control: control,
@@ -155,6 +167,7 @@ impl Pipeline {
             })?;
             graph.upload()?;
             Some(PupilReadback {
+                addresses: [pixels.cu_deviceptr(), mean.cu_deviceptr()],
                 graph,
                 pixels: host_pixels,
                 mean: host_mean,
@@ -190,15 +203,11 @@ impl Pipeline {
         })
     }
 
-    fn submit(
-        &mut self,
-        i: usize,
-        input: &[f32],
-        gain: Option<u32>,
-        include_pupils: bool,
-    ) -> Result<(), Error> {
+    fn submit(&mut self, i: usize, io: &BlockIo<'_>, gain: Option<u32>) -> Result<(), Error> {
         let block = &mut self.blocks[i];
-        block.input.copy_from_slice(input);
+        if let BlockIo::Host { input, .. } = io {
+            block.input.copy_from_slice(input);
+        }
         if let Some(control) = &mut block.execution {
             control.copy_from_slice(&[i as u32, gain.unwrap_or(2), gain.map_or(0, |g| 1 - g)]);
         }
@@ -208,7 +217,26 @@ impl Pipeline {
         // is subsequently re-recorded. Reconstruction consumes disjoint WFS
         // ranges in arrival order. The owner retains all storage until drain.
         unsafe {
-            block.transfer.launch()?;
+            match io {
+                BlockIo::Host { .. } => block.transfer.launch()?,
+                BlockIo::Device(frame) => {
+                    // Complete the borrowed read before the loan can return.
+                    // Sensing and reconstruction still overlap later blocks.
+                    frame.load_range(0, block.dest, block.input.len() * 4)?;
+                    frame.wait()?;
+                    if i == 0 {
+                        memset_d8_async(
+                            self.device_status.cu_deviceptr(),
+                            if self.pupils.is_some() { 255 } else { 0 },
+                            self.status.len() * 4,
+                            &self.transfer,
+                        )?;
+                    }
+                    if let (Some(src), Some(dst)) = (&block.execution, &block._control) {
+                        memcpy_htod_async(dst.cu_deviceptr(), src.as_ptr(), 3, &self.transfer)?;
+                    }
+                }
+            }
             self.uploaded.record(&self.transfer)?;
             self.sensing.wait_event(&self.uploaded)?;
             if let Some(g) = &block.sensing {
@@ -220,7 +248,13 @@ impl Pipeline {
                 g.launch()?;
             }
             if i + 1 == self.blocks.len() {
-                if include_pupils {
+                if matches!(
+                    io,
+                    BlockIo::Host {
+                        pupils: Some(_),
+                        ..
+                    }
+                ) {
                     self.pupils.as_ref().unwrap().graph.launch()?;
                 }
                 self.readback.launch()?;
@@ -445,17 +479,66 @@ impl CudaProgressiveReadout {
         output: &mut [f32],
         pupils: Option<(&mut [f32], &mut [f32])>,
     ) -> Result<AlgorithmProcessResult, Error> {
+        self.process_io(
+            BlockIo::Host {
+                input,
+                output,
+                pupils,
+            },
+            sample,
+        )
+    }
+
+    /// Consume this owner and specialize terminal readback to status only.
+    pub fn into_device(mut self) -> Result<DeviceReadout, Error> {
+        let stream = self
+            .resources
+            .as_ref()
+            .unwrap()
+            .pipeline
+            .reconstruction
+            .clone();
+        self.bind_group(&stream, false)?;
+        Ok(DeviceReadout(self))
+    }
+
+    fn process_io(
+        &mut self,
+        io: BlockIo<'_>,
+        sample: Option<SampleMetadata>,
+    ) -> Result<AlgorithmProcessResult, Error> {
         if self.faulted {
             return Err(Error::Faulted);
         }
         let Resources { pipeline, sensor } = self.resources.as_deref_mut().unwrap();
-        let valid = pupils.as_ref().is_none_or(|(pixels, mean)| {
-            pipeline
-                .pupils
-                .as_ref()
-                .is_some_and(|p| pixels.len() == p.pixels.len() && mean.len() == p.mean.len())
-        }) && input.len() == pipeline.blocks[0].input.len()
-            && output.len() == pipeline.output.len();
+        let valid = match &io {
+            BlockIo::Host {
+                input,
+                output,
+                pupils,
+            } => {
+                pupils.as_ref().is_none_or(|(pixels, mean)| {
+                    pipeline.pupils.as_ref().is_some_and(|p| {
+                        pixels.len() == p.pixels.len() && mean.len() == p.mean.len()
+                    })
+                }) && input.len() == pipeline.blocks[0].input.len()
+                    && output.len() == pipeline.output.len()
+            }
+            BlockIo::Device(frame) => {
+                let input = [pipeline.blocks[0].input.len() * 4];
+                let result = pipeline.output.len() * 4;
+                if let Some(p) = &pipeline.pupils {
+                    frame.check(
+                        &pipeline.transfer,
+                        &input,
+                        &[p.pixels.len() * 4, p.mean.len() * 4, result],
+                    )?;
+                } else {
+                    frame.check(&pipeline.transfer, &input, &[result])?;
+                }
+                true
+            }
+        };
         let Some(sample) = sample.filter(|_| valid) else {
             self.frame.abandon();
             return Err(Error::Invalid(
@@ -489,7 +572,7 @@ impl CudaProgressiveReadout {
         if i == 0 {
             pipeline.drain()?;
         }
-        pipeline.submit(i, input, self.gain, pupils.is_some())?;
+        pipeline.submit(i, &io, self.gain)?;
         self.faulted = false;
         if !sample.is_terminal() {
             return Ok(AlgorithmProcessResult::deferred());
@@ -508,13 +591,27 @@ impl CudaProgressiveReadout {
             .with_discontinuity(self.frame.discontinuity());
         self.frame.complete();
         self.gain = Some(self.gain.map_or(0, |g| 1 - g));
-        if let Some((pixels, mean)) = pupils {
-            let host = pipeline.pupils.as_ref().unwrap();
-            pixels.copy_from_slice(&host.pixels);
-            mean.copy_from_slice(&host.mean);
-        }
-        if pipeline.publish_result {
-            output.copy_from_slice(&pipeline.output);
+        match io {
+            BlockIo::Host { output, pupils, .. } => {
+                if let Some((pixels, mean)) = pupils {
+                    let host = pipeline.pupils.as_ref().unwrap();
+                    pixels.copy_from_slice(&host.pixels);
+                    mean.copy_from_slice(&host.mean);
+                }
+                if pipeline.publish_result {
+                    output.copy_from_slice(&pipeline.output);
+                }
+            }
+            BlockIo::Device(frame) => {
+                let index = if let Some(p) = &pipeline.pupils {
+                    frame.publish(0, p.addresses[0])?;
+                    frame.publish(1, p.addresses[1])?;
+                    2
+                } else {
+                    0
+                };
+                frame.publish(index, pipeline.result[0])?;
+            }
         }
         Ok(AlgorithmProcessResult::complete_with_metadata(metadata))
     }
@@ -527,5 +624,26 @@ impl Drop for CudaProgressiveReadout {
             // A failed drain leaves the driver potentially using any of the three streams.
             std::mem::forget(resources);
         }
+    }
+}
+
+/// Progressive owner whose terminal capture reads only block status words.
+pub struct DeviceReadout(CudaProgressiveReadout);
+impl DeviceReadout {
+    /// Submit one device block using the ordinary acquisition and rejection rules.
+    pub(crate) fn process(
+        &mut self,
+        io: &crate::DeviceFrame<'_>,
+        sample: Option<SampleMetadata>,
+    ) -> Result<AlgorithmProcessResult, Error> {
+        self.0.process_io(BlockIo::Device(io), sample)
+    }
+    /// Discard an interrupted acquisition while retaining accepted history.
+    pub fn abandon_sample(&mut self) {
+        self.0.abandon_sample();
+    }
+    /// Drain all pipeline streams and reset normalization.
+    pub fn reset(&mut self) -> Result<(), Error> {
+        self.0.reset()
     }
 }

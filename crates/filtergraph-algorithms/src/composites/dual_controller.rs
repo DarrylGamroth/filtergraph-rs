@@ -100,9 +100,9 @@ pub trait DualStages {
 
 /// A successful update retains the last contributing exposure of each camera.
 #[derive(Debug)]
-pub struct MirrorPublication<'a> {
+pub struct CommandPublication<T> {
     /// Conditioned physical command.
-    pub demanded: &'a [f32],
+    pub demanded: T,
     /// Independent command identity and reference timestamp.
     pub metadata: SampleMetadata,
     /// True for each branch that contributed a new correction.
@@ -110,6 +110,9 @@ pub struct MirrorPublication<'a> {
     /// Most recent contributing exposure of each camera.
     pub contributors: [Option<SampleMetadata>; 2],
 }
+
+/// Host view of a published mirror command.
+pub type MirrorPublication<'a> = CommandPublication<&'a [f32]>;
 
 /// Failure to admit or complete a dual-camera update.
 #[derive(Debug, PartialEq)]
@@ -190,12 +193,49 @@ impl<S: DualStages> DualController<S> {
         scc: Option<CameraFrame<'_>>,
         low_order: Option<CameraFrame<'_>>,
     ) -> Result<Option<MirrorPublication<'_>>, DualControlError<S::Error>> {
+        let frames = [scc, low_order];
+        self.process_with(
+            frames.map(|frame| frame.map(|f| (f.metadata, f.pixels.len()))),
+            |stages, i, _| {
+                let frame = frames[i].expect("admitted arrival");
+                if i == 0 {
+                    stages.scc(frame)
+                } else {
+                    stages.low_order(frame).map(|()| true)
+                }
+            },
+            |stages| stages.demanded().ok_or(DualControlError::MissingCommand),
+        )
+    }
+
+    /// Bind transport-specific storage before the first arrival.
+    pub fn prepare_storage(
+        &mut self,
+        prepare: impl FnOnce(&mut S) -> Result<(), S::Error>,
+    ) -> Result<(), DualControlError<S::Error>> {
+        if self.failed || self.previous != [None; 2] || self.sequence != 0 || self.generation != 1 {
+            return Err(DualControlError::RequiresReset);
+        }
+        self.failed = true;
+        prepare(&mut self.stages).map_err(DualControlError::Stage)?;
+        self.failed = false;
+        Ok(())
+    }
+
+    /// Apply the same acquisition and mirror transaction to externally held
+    /// frames. The update callback runs only for fresh, usable arrivals. It
+    /// returns false for a priming exposure that contributes no correction.
+    pub fn process_with<'a, T>(
+        &'a mut self,
+        arrivals: [Option<(SampleMetadata, usize)>; 2],
+        mut update: impl FnMut(&mut S, usize, SampleMetadata) -> Result<bool, S::Error>,
+        publish: impl FnOnce(&'a S) -> Result<T, DualControlError<S::Error>>,
+    ) -> Result<Option<CommandPublication<T>>, DualControlError<S::Error>> {
         if self.failed {
             return Err(DualControlError::RequiresReset);
         }
-        let arrivals = [scc, low_order];
         for (frame, n) in arrivals.into_iter().zip(self.stages.image_lengths()) {
-            if frame.is_some_and(|f| f.pixels.len() != n) {
+            if frame.is_some_and(|(_, len)| len != n) {
                 return Err(DualControlError::ImageExtent);
             }
         }
@@ -203,20 +243,13 @@ impl<S: DualStages> DualController<S> {
         let mut reference = None;
         self.failed = true;
         for (i, frame) in arrivals.into_iter().enumerate() {
-            let Some(frame) = frame else { continue };
-            let meta = frame.metadata;
+            let Some((meta, _)) = frame else { continue };
             if meta.is_corrupted() || !newer(self.previous[i], meta) {
                 continue;
             }
             self.previous[i] = Some(meta);
-            if i == 0 {
-                if !self.stages.scc(frame).map_err(DualControlError::Stage)? {
-                    continue;
-                }
-            } else {
-                self.stages
-                    .low_order(frame)
-                    .map_err(DualControlError::Stage)?;
+            if !update(&mut self.stages, i, meta).map_err(DualControlError::Stage)? {
+                continue;
             }
             self.contributors[i] = Some(meta);
             updated[i] = true;
@@ -233,17 +266,14 @@ impl<S: DualStages> DualController<S> {
         let identity = SampleAcquisitionIdentity::new(self.domain, self.generation, sequence)
             .map_err(|_| DualControlError::InvalidDomain)?;
         self.stages.mirror().map_err(DualControlError::Stage)?;
-        let demanded = self
-            .stages
-            .demanded()
-            .ok_or(DualControlError::MissingCommand)?;
+        let demanded = publish(&self.stages)?;
         self.sequence = sequence;
         self.failed = false;
         let metadata = SampleMetadata::new(sequence, 0)
             .with_terminal(true)
             .with_acquisition_identity(Some(identity))
             .with_reference_timestamp(reference);
-        Ok(Some(MirrorPublication {
+        Ok(Some(CommandPublication {
             demanded,
             metadata,
             updated,

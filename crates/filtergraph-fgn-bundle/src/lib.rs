@@ -220,3 +220,8 @@ mod tests {
         assert!(matcher.get_port_metadata.is_some());
     }
 }
+
+// The portable bundle only needs the host's stream-ordered copy callback.
+unsafe fn prepare_resident(_: &filtergraph_fgn::abi::GroupNode) -> Option<device::Device> {
+    None
+}

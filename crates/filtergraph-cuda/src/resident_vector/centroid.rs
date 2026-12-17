@@ -834,3 +834,32 @@ impl<P, I: Pod> CudaCentroid<P, I> {
     /// Retain adopted calibration and the last publication. Centroiding has no temporal state.
     pub fn reset(&mut self) {}
 }
+
+impl CudaShackHartmannImage {
+    /// Publish slopes, flux and byte validity without host payload transfers.
+    pub(crate) fn process_device(&mut self, io: &crate::DeviceFrame<'_>) -> Result<(), Error> {
+        let p = &self.replay.prepared;
+        let bytes = 4 * p.buffers.input.len();
+        let input = if p.buffers.geometry.allow_input_padding && io.input_bytes().is_multiple_of(4)
+        {
+            bytes.max(io.input_bytes() as usize)
+        } else {
+            bytes
+        };
+        io.check(
+            &p.stream,
+            &[input],
+            &[
+                4 * p.outputs[0].len(),
+                4 * p.buffers.flux[0].len(),
+                p.buffers.validity[0].len(),
+            ],
+        )?;
+        io.load(0, &p.buffers.input)?;
+        io.wait()?;
+        self.process()?;
+        io.publish(0, self.slopes_device_address()?)?;
+        io.publish(1, self.flux_device_address()?)?;
+        io.publish(2, self.validity_device_address()?)
+    }
+}

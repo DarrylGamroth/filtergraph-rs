@@ -6,6 +6,8 @@ mod block_input;
 #[forbid(unsafe_code)]
 mod command_conditioning;
 mod cublas;
+mod device_frame;
+pub use device_frame::{DeviceFrame, DeviceSensor};
 mod device_validity;
 mod driver;
 pub use device_validity::DevicePixelValidity;
@@ -19,7 +21,7 @@ mod modal_correction;
 mod pdm_offset;
 mod progressive;
 mod pyramid;
-pub use progressive::CudaProgressiveReadout;
+pub use progressive::{CudaProgressiveReadout, DeviceReadout};
 mod pyramid_blocks;
 mod replay;
 mod resident_vector;
@@ -34,7 +36,7 @@ pub use frame_assembler::{CudaCalibratedFrameAssembler, CudaDetectorFrameAssembl
 pub use graph::{CudaBlockCalibration, CudaGraph, CudaGraphBuilder, CudaHostGraph, CudaPort};
 pub use group::{
     CentroidExecution, CudaDualStages, CudaExecutionGroup, CudaGroupInput, CudaGroupNode,
-    CudaGroupOptions, CudaGroupStage, CudaGroupWorker, GroupCompletion,
+    CudaGroupOptions, CudaGroupStage, CudaGroupWorker, DeviceDual, DeviceStage, GroupCompletion,
 };
 pub use modal_correction::CudaModalCorrection;
 pub use pdm_offset::CudaPdmOffsetGraph;

@@ -98,6 +98,8 @@ impl Binding {
 /// returns status only. Mirror publication reads back the demanded command.
 /// A failed stage requires reset. A driver fault requires a new controller.
 pub struct CudaDualStages {
+    device: usize,
+    options: CudaGroupOptions,
     cameras: [Group; 2],
     shared: Group,
     ports: Arc<Ports>,
@@ -358,6 +360,8 @@ impl CudaDualStages {
         }
         let shared = capture(nodes, None)?;
         Ok(Self {
+            device,
+            options,
             cameras,
             shared,
             ports,
@@ -429,5 +433,147 @@ impl DualStages for CudaDualStages {
             write_parameter(buffer, &vec![0.; buffer.len()])?;
         }
         Ok(())
+    }
+}
+
+impl CudaDualStages {
+    /// Reuse the configured stages, omitting camera uploads and command
+    /// readback from the captures. Called before the first exposure.
+    pub(crate) fn prepare_device(&mut self) -> Result<(), Error> {
+        if self.host_centroid.is_some() {
+            return Err(Error::Invalid("device frames require a device centroid"));
+        }
+        for (index, group) in self
+            .cameras
+            .iter_mut()
+            .chain([&mut self.shared])
+            .enumerate()
+        {
+            group.stream.synchronize()?;
+            let mut prepared = group.prepared.take().ok_or(Error::Faulted)?;
+            let binding = prepared.boundary.dual.clone();
+            let mut nodes = std::mem::take(&mut prepared.nodes);
+            drop(prepared);
+            if index == 2 {
+                nodes[3].outputs[0] = false;
+            }
+            *group = Group::prepare(
+                self.device,
+                nodes,
+                None,
+                false,
+                binding,
+                CudaGroupOptions {
+                    registered_inputs: true,
+                    ..self.options
+                },
+            )?;
+            if index < 2 && group.prepared.as_ref().unwrap().boundary.upload.is_none() {
+                return Err(Error::Invalid("missing device input"));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn update_device(
+        &mut self,
+        io: &crate::DeviceFrame<'_>,
+        index: usize,
+        sample: filtergraph_algorithms::SampleMetadata,
+    ) -> Result<bool, Error> {
+        let group = &mut self.cameras[index];
+        if group.fallback || group.faulted {
+            return Err(Error::Faulted);
+        }
+        let boundary = &group.prepared.as_ref().unwrap().boundary;
+        let dst = boundary
+            .upload
+            .ok_or(Error::Invalid("expected detached input"))?;
+        io.load_range(index, dst, boundary.input.len())?;
+        io.wait()?;
+        if index == 0 {
+            group.chopped_staged = true;
+            match group.finish_chopped(Some(sample), super::FrameInput::Device) {
+                Ok(true) => Ok(true),
+                Err(Error::SccPixelResidual(SccPixelResidualError::IncompletePair)) => Ok(false),
+                Ok(false) => Err(Error::Invalid("SCC control rejected")),
+                Err(e) => Err(e),
+            }
+        } else {
+            group.launch_mode(0, super::FrameInput::Device)?;
+            if !group.complete_staged(Publication::Sequential)? {
+                return Err(Error::Invalid("low-order branch rejected"));
+            }
+            Ok(true)
+        }
+    }
+
+    pub(crate) fn publish_device(&self, io: &crate::DeviceFrame<'_>) -> Result<(), Error> {
+        let p = self.shared.prepared.as_ref().ok_or(Error::Faulted)?;
+        let Stage::Command(command) = &p.nodes[3].stage else {
+            return Err(Error::Invalid("missing mirror command"));
+        };
+        io.publish(0, command.demanded_device_address()?)
+    }
+
+    pub(crate) fn check_device(&self, io: &crate::DeviceFrame<'_>) -> Result<(), Error> {
+        let p = self.shared.prepared.as_ref().ok_or(Error::Faulted)?;
+        let bytes = p.paired_publications[3]
+            .first()
+            .ok_or(Error::Invalid("missing command size"))?
+            .bytes;
+        io.check(
+            &self.shared.stream,
+            &std::array::from_fn::<_, 2, _>(|i| {
+                if io.present(i) {
+                    4 * self.lengths[i]
+                } else {
+                    0
+                }
+            }),
+            &[bytes],
+        )
+    }
+}
+
+/// A dual-camera controller with device inputs and a device mirror command.
+pub struct DeviceDual(filtergraph_algorithms::DualController<CudaDualStages>);
+impl DeviceDual {
+    /// Retain the existing camera calibrations and command identity domain.
+    pub fn prepare(
+        mut owner: filtergraph_algorithms::DualController<CudaDualStages>,
+    ) -> Result<Self, Error> {
+        owner
+            .prepare_storage(CudaDualStages::prepare_device)
+            .map_err(|_| Error::Invalid("dual device preparation"))?;
+        Ok(Self(owner))
+    }
+
+    /// Reset camera histories, controller state and command generation together.
+    pub fn reset(&mut self) -> Result<(), Error> {
+        self.0.reset().map_err(|_| Error::Faulted)
+    }
+
+    pub(crate) fn process(
+        &mut self,
+        io: &crate::DeviceFrame<'_>,
+        samples: [Option<filtergraph_algorithms::SampleMetadata>; 2],
+    ) -> Result<Option<filtergraph_algorithms::SampleMetadata>, Error> {
+        use filtergraph_algorithms::DualControlError;
+        let arrivals = std::array::from_fn(|i| samples[i].map(|meta| (meta, io.elements(i))));
+        self.0
+            .process_with(
+                arrivals,
+                |stages, i, sample| {
+                    stages.check_device(io)?;
+                    stages.update_device(io, i, sample)
+                },
+                |stages| stages.publish_device(io).map_err(DualControlError::Stage),
+            )
+            .map(|publication| publication.map(|p| p.metadata))
+            .map_err(|e| match e {
+                DualControlError::Stage(error) => error,
+                _ => Error::Invalid("dual camera frame"),
+            })
     }
 }

@@ -150,6 +150,23 @@ pub struct DeclaredPlugin<D: PluginDeclaration> {
 // overlap processing. Control callbacks never access the workspace.
 unsafe impl<D: PluginDeclaration> Sync for DeclaredPlugin<D> {}
 
+impl<D: PluginDeclaration> DeclaredPlugin<D> {
+    /// Borrow a prepared workspace for exclusive control-thread admission.
+    ///
+    /// # Safety
+    /// The descriptor must belong to this concrete declaration and the host
+    /// must prevent every other callback through the end of the borrow.
+    pub unsafe fn with_quiescent_workspace<R>(
+        data: *mut c_void,
+        borrow: impl FnOnce(&mut D::Workspace) -> R,
+    ) -> Result<R, i32> {
+        // SAFETY: the caller supplies the matching instance under exclusive admission.
+        let instance = unsafe { crate::instance::<Self>(data) }.ok_or(abi::EINVAL)?;
+        // SAFETY: the workspace cannot be reached by another callback.
+        Ok(borrow(unsafe { &mut *instance.workspace.get() }))
+    }
+}
+
 fn positive_errno(error: i32) -> i32 {
     match error {
         1.. => error,
