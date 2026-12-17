@@ -77,9 +77,11 @@ fn rolling_residual_matches_separate_chop_and_reference_through_rejection() {
         )
         .is_none()
     );
-    let mut fused = SccChoppedResidualPlan::new(selection.clone(), *chop.plan(), residual.clone())
-        .unwrap()
-        .prepare();
+    let plan =
+        SccChoppedResidualPlan::new(selection.clone(), *chop.plan(), residual.clone()).unwrap();
+    let mut fused = plan.clone().prepare();
+    let mut packed =
+        plan.prepare_with_strategy(filtergraph_algorithms::ExecutionStrategy::Materialized);
     for (i, level) in [1., 4., f32::NAN, 1., 2., f32::MAX, -f32::MAX, 3., 5.]
         .into_iter()
         .enumerate()
@@ -120,6 +122,7 @@ fn rolling_residual_matches_separate_chop_and_reference_through_rejection() {
             (&diff, &valid, pair[0]),
         );
         let result = fused.process(&image, sample);
+        assert_eq!(result, packed.process(&image, sample));
         match status {
             Err(e) => assert_eq!(result.unwrap_err(), SccChoppedResidualError::Residual(e)),
             Ok(()) => assert_eq!(

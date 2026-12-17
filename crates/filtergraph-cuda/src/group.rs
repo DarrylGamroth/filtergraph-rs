@@ -4,7 +4,7 @@
 mod dependencies;
 #[forbid(unsafe_code)]
 mod dual;
-pub use dual::CudaDualStages;
+pub use dual::{CentroidExecution, CudaDualStages};
 mod pupil_gemv;
 mod pupil_ingress;
 mod readback;
@@ -16,7 +16,8 @@ use std::{any::Any, sync::Arc};
 
 use cuda_core::{DriverError, bytemuck::cast_slice};
 use filtergraph_algorithms::{
-    AlgorithmInput, AlgorithmProcessResult, GemvError, PyramidPixelError, SampleMetadata,
+    AlgorithmInput, AlgorithmProcessResult, ExecutionStrategy, GemvError, IntermediateStorage,
+    PyramidPixelError, SampleMetadata,
 };
 
 use crate::{
@@ -38,6 +39,16 @@ use crate::{
 use dependencies::CaptureDependencies;
 use pupil_ingress::PupilIngress;
 use readback::Readback;
+
+/// Cold preparation settings. Storage, numerical policy and host registration
+/// are independent. No timing or device probing takes place during replay.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CudaGroupOptions {
+    /// Use compact pupil calibration and direct SCC selection when eligible.
+    pub strategy: ExecutionStrategy,
+    /// Permit borrowing a page-locked source for synchronous replay.
+    pub registered_inputs: bool,
+}
 
 /// Data sources in group order. Parameter ports are already bound at preparation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -875,14 +886,44 @@ impl CudaExecutionGroup {
     /// Only the first stage may read an external data input. Projected feedback
     /// edges are delayed by one accepted frame.
     pub fn new(device: usize, nodes: Vec<CudaGroupNode>) -> Result<Self, Error> {
-        Self::prepare(device, nodes, None, false, None, false)
+        Self::with_options(device, nodes, CudaGroupOptions::default())
     }
 
     /// Allow synchronous calls to borrow a contiguous page-locked input
     /// through completion. Ordinary memory, packed ingress, split staging
     /// and worker submissions continue to use private storage.
     pub fn with_registered_inputs(device: usize, nodes: Vec<CudaGroupNode>) -> Result<Self, Error> {
-        Self::prepare(device, nodes, None, false, None, true)
+        Self::with_options(
+            device,
+            nodes,
+            CudaGroupOptions {
+                registered_inputs: true,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Prepare the same graph with an explicit policy for private detector data.
+    pub fn with_options(
+        device: usize,
+        nodes: Vec<CudaGroupNode>,
+        options: CudaGroupOptions,
+    ) -> Result<Self, Error> {
+        Self::prepare(device, nodes, None, false, None, options)
+    }
+
+    /// Effective calibration or SCC selection storage at the detector input.
+    /// Other graph roots have no such choice.
+    pub fn detector_storage(&self) -> Option<IntermediateStorage> {
+        let prepared = self.prepared.as_ref()?;
+        match &prepared.nodes.first()?.stage {
+            CudaGroupStage::Calibration(_) if prepared.ingress.is_some() => {
+                Some(IntermediateStorage::Compact)
+            }
+            CudaGroupStage::Calibration(_) => Some(IntermediateStorage::Materialized),
+            CudaGroupStage::Chopped(sensor) => Some(sensor.group_storage()),
+            _ => None,
+        }
     }
 
     /// Bind a progressive reconstruction directly to a controller. Only a
@@ -900,7 +941,14 @@ impl CudaExecutionGroup {
         ) {
             return Err(Error::Invalid("expected a controller after the readout"));
         }
-        Self::prepare(device, nodes, Some(readout), visible, None, false)
+        Self::prepare(
+            device,
+            nodes,
+            Some(readout),
+            visible,
+            None,
+            CudaGroupOptions::default(),
+        )
     }
 
     fn prepare(
@@ -909,8 +957,12 @@ impl CudaExecutionGroup {
         mut readout: Option<Box<CudaProgressiveReadout>>,
         visible: bool,
         dual: Option<dual::Binding>,
-        registered_inputs: bool,
+        options: CudaGroupOptions,
     ) -> Result<Self, Error> {
+        let CudaGroupOptions {
+            strategy,
+            registered_inputs,
+        } = options;
         if nodes.len() < 2 {
             return Err(Error::Invalid("a group requires at least two operations"));
         }
@@ -933,9 +985,15 @@ impl CudaExecutionGroup {
             .as_mut()
             .map(|r| r.bind_group(&stream, visible))
             .transpose()?;
+        if let CudaGroupStage::Chopped(sensor) = &mut nodes[0].stage {
+            sensor.prepare_group_storage(device, &stream, strategy)?;
+        }
         let gemvs = GroupGemvs::new(&stream, &mut nodes)?;
         let lifecycle = lock_lifecycle();
-        let ingress = PupilIngress::prepare(&nodes, &stream)?;
+        let ingress = match strategy {
+            ExecutionStrategy::Auto => PupilIngress::prepare(&nodes, &stream)?,
+            ExecutionStrategy::Materialized => None,
+        };
         let bounded_pupil_output = pupil_gemv::bounded_pupil_output(&nodes);
         let mut execution = Vec::new();
         let mut graphs = Vec::new();

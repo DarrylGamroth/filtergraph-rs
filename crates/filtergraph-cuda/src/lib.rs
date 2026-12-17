@@ -31,8 +31,8 @@ pub use command_conditioning::CudaCommandConditioning;
 pub use frame_assembler::{CudaCalibratedFrameAssembler, CudaDetectorFrameAssembler};
 pub use graph::{CudaBlockCalibration, CudaGraph, CudaGraphBuilder, CudaHostGraph, CudaPort};
 pub use group::{
-    CudaDualStages, CudaExecutionGroup, CudaGroupInput, CudaGroupNode, CudaGroupStage,
-    CudaGroupWorker, GroupCompletion,
+    CentroidExecution, CudaDualStages, CudaExecutionGroup, CudaGroupInput, CudaGroupNode,
+    CudaGroupOptions, CudaGroupStage, CudaGroupWorker, GroupCompletion,
 };
 pub use modal_correction::CudaModalCorrection;
 pub use pdm_offset::CudaPdmOffsetGraph;

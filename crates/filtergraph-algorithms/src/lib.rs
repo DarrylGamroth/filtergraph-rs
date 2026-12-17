@@ -9,6 +9,8 @@ extern crate alloc;
 pub mod algorithms;
 pub mod composites;
 mod declaration;
+mod execution;
+pub use execution::{ExecutionStrategy, IntermediateStorage};
 mod interface;
 mod scheduled_inputs;
 pub mod schemas;

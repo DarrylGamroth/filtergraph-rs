@@ -100,6 +100,8 @@ pub(super) struct Configuration {
     #[serde(default)]
     device: usize,
     #[serde(default)]
+    strategy: ExecutionStrategy,
+    #[serde(default)]
     host_centroid: bool,
     #[serde(default)]
     parallel_cog: bool,
@@ -254,6 +256,7 @@ impl PluginDeclaration for DualControllerF32 {
             plan,
             c.domain,
             c.device,
+            c.strategy,
             c.host_centroid,
             c.parallel_cog,
             c.registered_inputs,

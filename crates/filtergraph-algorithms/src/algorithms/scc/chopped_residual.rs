@@ -1,7 +1,8 @@
 //! Private image selection, optical differencing and full-support SCC residuals.
 use crate::{
-    ChoppedImageDifferenceError, ChoppedImageDifferencePlan, ChoppedImageKind, PixelSelectionPlan,
-    SampleAcquisitionIdentity, SampleMetadata, SccPixelResidualError, SccPixelResidualPlan,
+    AlgorithmPlan, ChoppedImageDifferenceError, ChoppedImageDifferencePlan, ChoppedImageKind,
+    ExecutionStrategy, IntermediateStorage, PixelSelectionPlan, SampleAcquisitionIdentity,
+    SampleMetadata, SccPixelResidualError, SccPixelResidualPlan,
 };
 use alloc::{boxed::Box, vec};
 
@@ -74,9 +75,16 @@ impl SccChoppedResidualPlan {
 
     /// Prepare private storage once for a stream of detector images.
     pub fn prepare(self) -> SccChoppedResidual {
+        self.prepare_with_strategy(ExecutionStrategy::Auto)
+    }
+
+    /// Decide whether to pack the selection before differencing. The packed
+    /// path reuses the unpublished residual array, including during staging.
+    pub fn prepare_with_strategy(self, strategy: ExecutionStrategy) -> SccChoppedResidual {
         let n = self.selection.len();
         SccChoppedResidual {
             plan: self,
+            strategy,
             pairs: ChoppedPairHistory::default(),
             fraction: None,
             candidate: None,
@@ -118,6 +126,7 @@ impl core::error::Error for SccChoppedResidualError {
 /// Rolling SCC history and private residual storage.
 pub struct SccChoppedResidual {
     plan: SccChoppedResidualPlan,
+    strategy: ExecutionStrategy,
     pairs: ChoppedPairHistory,
     fraction: Option<f32>,
     candidate: Option<Box<[f32]>>,
@@ -132,6 +141,14 @@ pub struct SccChoppedResidual {
 }
 
 impl SccChoppedResidual {
+    /// Prepared storage for the selected image, independent of optical history.
+    pub fn selection_storage(&self) -> IntermediateStorage {
+        match self.strategy {
+            ExecutionStrategy::Auto => IntermediateStorage::Direct,
+            ExecutionStrategy::Materialized => IntermediateStorage::Materialized,
+        }
+    }
+
     /// Forget the retained pixels, preserving acquisition ordering.
     pub fn recover(&mut self) {
         self.pending = None;
@@ -194,15 +211,15 @@ impl SccChoppedResidual {
         let mut next = self.pairs;
         let pair = next.admit(&self.plan.chop, sample).map_err(Admission)?;
         let mut count = 0;
-        for (i, index) in self.plan.selection.iter_indices().enumerate() {
-            let current = image[index];
+        let selection = &self.plan.selection;
+        let mut update = |i: usize, current: f32| {
             let previous = self.history[i];
             if let Some(candidate) = &mut self.candidate {
                 candidate[i] = current;
             } else {
                 self.history[i] = current;
             }
-            let Some(kind) = pair else { continue };
+            let Some(kind) = pair else { return 0. };
             let delta = if kind == ChoppedImageKind::Fringed {
                 current - previous
             } else {
@@ -210,9 +227,25 @@ impl SccChoppedResidual {
             };
             let value = delta - self.plan.residual.reference_image()[i];
             let valid = value.is_finite();
-            self.values[i] = if valid { value } else { 0.0 };
             self.validity[i] = valid;
             count += usize::from(valid);
+            if valid { value } else { 0.0 }
+        };
+        match self.strategy {
+            ExecutionStrategy::Auto => {
+                for (i, index) in selection.iter_indices().enumerate() {
+                    self.values[i] = update(i, image[index]);
+                }
+            }
+            ExecutionStrategy::Materialized => {
+                // measure() withdrew the previous result before reaching here.
+                selection
+                    .process(&mut self.values, &mut selection.workspace(), image)
+                    .map_err(|_| Residual(Error::DimensionMismatch))?;
+                for (i, value) in self.values.iter_mut().enumerate() {
+                    *value = update(i, *value);
+                }
+            }
         }
         let result = if pair.is_none() {
             Err(Error::IncompletePair)

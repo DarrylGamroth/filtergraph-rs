@@ -3,11 +3,11 @@ use super::{CameraControl, CameraFrame, DualControlPlan, DualStages};
 use crate::{
     AlgorithmPlan, CenterOfGravityOutput, CenterOfGravityPlan, ClosedLoopCorrectionInput,
     ClosedLoopCorrectionPlan, ClosedLoopCorrectionWorkspace, DenseVectorReconstructorPlan,
-    DenseVectorReconstructorWorkspace, PdmCommandF32, PdmCommandInput, PdmCommandOutput,
-    PdmCommandPlan, PdmCommandWorkspace, PixelSelectionPlan, SccChoppedResidual,
-    SccChoppedResidualError, SccPixelResidualError, VdmShapeOffsetPlan, VdmShapeOffsetWorkspace,
-    VdmToPdmPlan, VdmToPdmWorkspace, VectorLinearCombinationPlan, VectorLinearCombinationWorkspace,
-    VectorOffsetPlan,
+    DenseVectorReconstructorWorkspace, ExecutionStrategy, IntermediateStorage, PdmCommandF32,
+    PdmCommandInput, PdmCommandOutput, PdmCommandPlan, PdmCommandWorkspace, PixelSelectionPlan,
+    SccChoppedResidual, SccChoppedResidualError, SccPixelResidualError, VdmShapeOffsetPlan,
+    VdmShapeOffsetWorkspace, VdmToPdmPlan, VdmToPdmWorkspace, VectorLinearCombinationPlan,
+    VectorLinearCombinationWorkspace, VectorOffsetPlan,
 };
 use alloc::{vec, vec::Vec};
 
@@ -117,6 +117,7 @@ impl Camera {
 pub struct LowOrderCentroid {
     selection: PixelSelectionPlan<f32>,
     centroid: CenterOfGravityPlan<f32>,
+    packed: Option<alloc::boxed::Box<[f32]>>,
 }
 
 impl LowOrderCentroid {
@@ -125,13 +126,34 @@ impl LowOrderCentroid {
         selection: &PixelSelectionPlan<f32>,
         centroid: &CenterOfGravityPlan<f32>,
     ) -> Result<Self, DualStageError> {
+        Self::with_strategy(selection, centroid, ExecutionStrategy::Auto)
+    }
+
+    /// Choose how to feed the ordered centroid. Reserve scratch only for
+    /// explicit materialization. Both paths use the same calibrated plan.
+    pub fn with_strategy(
+        selection: &PixelSelectionPlan<f32>,
+        centroid: &CenterOfGravityPlan<f32>,
+        strategy: ExecutionStrategy,
+    ) -> Result<Self, DualStageError> {
         if selection.len() != centroid.len() {
             return Err(DualStageError::Dimensions);
         }
         Ok(Self {
             selection: selection.clone(),
             centroid: centroid.clone(),
+            packed: (strategy == ExecutionStrategy::Materialized)
+                .then(|| vec![0.; selection.len()].into_boxed_slice()),
         })
+    }
+
+    /// Storage selected for the private pixel vector.
+    pub fn selection_storage(&self) -> IntermediateStorage {
+        if self.packed.is_some() {
+            IntermediateStorage::Materialized
+        } else {
+            IntermediateStorage::Direct
+        }
     }
 
     /// Return the two offsets and their measurement gate for this exposure.
@@ -140,13 +162,18 @@ impl LowOrderCentroid {
             return Err(DualStageError::Dimensions);
         }
         let (mut xy, mut flux, mut valid) = ([0.; 2], 0., false);
-        self.centroid
-            .process_selected(
-                CenterOfGravityOutput::new(&mut xy, &mut flux, &mut valid),
-                &self.selection,
-                frame,
-            )
-            .map_err(|_| DualStageError::Centroid)?;
+        let output = CenterOfGravityOutput::new(&mut xy, &mut flux, &mut valid);
+        if let Some(pixels) = &mut self.packed {
+            self.selection
+                .process(pixels, &mut self.selection.workspace(), frame)
+                .map_err(|_| DualStageError::Dimensions)?;
+            self.centroid
+                .process(output, &mut self.centroid.workspace(), pixels)
+        } else {
+            self.centroid
+                .process_selected(output, &self.selection, frame)
+        }
+        .map_err(|_| DualStageError::Centroid)?;
         Ok((xy, valid))
     }
 }
@@ -180,6 +207,22 @@ pub struct CpuDualStages {
 impl CpuDualStages {
     /// Prepare buffers and validate command limits before accepting frames.
     pub fn new(plan: DualControlPlan<'_>) -> Result<Self, DualStageError> {
+        Self::with_strategy(plan, ExecutionStrategy::Auto)
+    }
+
+    /// Effective storage of the SCC and low-order selections in camera order.
+    pub fn selection_storage(&self) -> [IntermediateStorage; 2] {
+        [
+            self.residual.selection_storage(),
+            self.measurement.selection_storage(),
+        ]
+    }
+
+    /// Apply one detector storage policy to both camera branches.
+    pub fn with_strategy(
+        plan: DualControlPlan<'_>,
+        strategy: ExecutionStrategy,
+    ) -> Result<Self, DualStageError> {
         if !plan.compatible() {
             return Err(DualStageError::Dimensions);
         }
@@ -196,8 +239,12 @@ impl CpuDualStages {
             .map_err(|_| DualStageError::Command)?;
         Ok(Self {
             cameras: core::array::from_fn(|i| Camera::new(&plan.cameras[i], plan.selectors[i])),
-            measurement: LowOrderCentroid::new(plan.low_order_pixels, plan.centroid)?,
-            residual: plan.scc.clone().prepare(),
+            measurement: LowOrderCentroid::with_strategy(
+                plan.low_order_pixels,
+                plan.centroid,
+                strategy,
+            )?,
+            residual: plan.scc.clone().prepare_with_strategy(strategy),
             sum_workspace: sum.workspace(),
             sum,
             combined: vec![0.; n],

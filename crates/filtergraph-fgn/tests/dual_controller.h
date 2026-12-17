@@ -7,21 +7,21 @@
 	" selector = " DUAL_MATRIX(modes) " }"
 #define DUAL_SENSOR "{ shape = [ 1 2 ] schema = test/camera-f32/1 mask = [ true true ] rate = [ 100 1 ] }"
 
-static void test_dual_controller(const char *plugin, bool host_centroid)
+static void test_dual_controller(const char *plugin, bool host_centroid, const char *strategy)
 {
 	struct spa_fgn_graph *graph = NULL;
 	char config[8192];
 	int n = snprintf(config, sizeof(config),
 		"{ independent-inputs = true nodes = [ { type = ndarray name = control plugin = \"%s\""
 		" label = dual-controller-f32 config = { domain = [ 3 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ]"
-		" rate = [ 100 1 ] host_centroid = %s scc = " DUAL_SENSOR " low_order = " DUAL_SENSOR
+		" rate = [ 100 1 ] host_centroid = %s %s scc = " DUAL_SENSOR " low_order = " DUAL_SENSOR
 		" reference_difference = [ 0 0 ] x = [ 0 0 ] y = [ 0 1 ] origin = [ 0 0 ] flux_threshold = 0"
 		" controls = [ " DUAL_CONTROL("1 0 0 0") " " DUAL_CONTROL("0 0 0 1") " ]"
 		" full_size = 2 active_to_full = [ 1 0 0 1 ] pdm_to_vdm = [ 1 0 0 1 ]"
 		" shape_offset = [ 0 0 ] vdm_to_pdm = [ 1 0 0 1 ] feedback = " DUAL_MATRIX("1 0 0 1")
 		" command = { actuator_count = 2 command_limits = [ -0.5 0.5 ] slew_limit = null initial_current = null } } } ]"
 		" inputs = [ \"control:scc\" \"control:low-order\" ] outputs = [ \"control:demanded\" ] }",
-		plugin, host_centroid ? "true" : "false");
+		plugin, host_centroid ? "true" : "false", strategy);
 	assert(n > 0 && (size_t)n < sizeof(config));
 	assert(spa_fgn_graph_new(config, &graph) == 0);
 	assert(spa_fgn_graph_activate(graph) == 0);

@@ -4,7 +4,8 @@ use crate::{Error, driver::DeviceBuffer};
 use filtergraph_algorithms::{
     AlgorithmProcessResult, ChoppedDetectorDifferencePlan,
     ChoppedImageDifferenceError as SampleError, ChoppedImageDifferencePlan, ChoppedImageKind,
-    ChoppedPairHistory, SampleMetadata, SccChoppedResidualPlan, SccPixelResidualError,
+    ChoppedPairHistory, ExecutionStrategy, IntermediateStorage, PixelSelectionPlan, SampleMetadata,
+    SccChoppedResidualPlan, SccPixelResidualError,
 };
 
 #[repr(u32)]
@@ -380,6 +381,8 @@ impl Bindings for ResidualBuffers {
 /// Private SCC pixel chain with persistent exposure history and transactional
 /// publication of residuals, validity and valid fraction.
 pub struct CudaSccChoppedResidual {
+    selection: PixelSelectionPlan<f32>,
+    packed: Option<crate::CudaHostGraph<f32, f32>>,
     replay: ResidentVector<ResidualBuffers>,
     chop: ChoppedImageDifferencePlan<f32>,
     pairs: ChoppedPairHistory,
@@ -387,6 +390,41 @@ pub struct CudaSccChoppedResidual {
 }
 
 impl CudaSccChoppedResidual {
+    pub(crate) fn prepare_group_storage(
+        &mut self,
+        device: usize,
+        stream: &crate::driver::Stream,
+        strategy: ExecutionStrategy,
+    ) -> Result<(), Error> {
+        // A packed step presents the gather's stream to the group. Check the
+        // residual's own context before combining kernels from both owners.
+        if self.replay.prepared.stream.context().cu_ctx() != stream.context().cu_ctx() {
+            return Err(Error::Invalid("SCC residual and group contexts differ"));
+        }
+        if strategy == ExecutionStrategy::Materialized && !self.identity_selection() {
+            let mut builder = crate::CudaGraphBuilder::new(device)?;
+            let input = builder.input_f32(self.selection.image_extent())?;
+            let output = builder.pixel_selection_f32(&input, &self.selection)?;
+            self.packed = Some(builder.build_host(input, output)?);
+        }
+        Ok(())
+    }
+
+    // A contiguous prefix can omit the kernel index table without being
+    // the complete image. Only a full physical identity needs no gather.
+    fn identity_selection(&self) -> bool {
+        self.selection.len() == self.selection.image_extent()
+            && self.replay.prepared.buffers.indices.len() == 0
+    }
+
+    pub(crate) fn group_storage(&self) -> IntermediateStorage {
+        if self.packed.is_some() || self.identity_selection() {
+            IntermediateStorage::Materialized
+        } else {
+            IntermediateStorage::Direct
+        }
+    }
+
     pub(crate) fn accept_detector_slot(&mut self, slot: usize, sample: Option<SampleMetadata>) {
         self.replay.accept_group_slot(slot);
         self.metadata = sample;
@@ -412,7 +450,17 @@ impl CudaSccChoppedResidual {
         let b = &p.buffers;
         let mut args = b.arguments(slot, None, output, &p.status);
         b.bind_mode(mode, &mut args);
-        let mut step = crate::group::Step::new(&p.stream, slice(&b.image), slice(output));
+        let mut step = if let Some(selection) = &self.packed {
+            // Reuse the ordinary gather in the same captured step. Its output
+            // is private and already ordered, so the residual uses identity
+            // indexing. The original standalone replay remains untouched.
+            let mut step = selection.selection_step()?;
+            args.slices[0] = core::mem::replace(&mut step.outputs[0], slice(output));
+            args.slices[1] = kernel_slice::<u32>(0, 0);
+            step
+        } else {
+            crate::group::Step::new(&p.stream, slice(&b.image), slice(output))
+        };
         step.status = Some(slice(&p.status));
         step.kernels.push((&p.function, p.grid, args));
         step.kernels.push((
@@ -465,6 +513,8 @@ impl CudaSccChoppedResidual {
         )?;
         Ok(Self {
             replay,
+            selection: selection.clone(),
+            packed: None,
             chop: *plan.chop(),
             pairs: ChoppedPairHistory::default(),
             metadata: None,

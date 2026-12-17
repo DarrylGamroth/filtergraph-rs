@@ -338,6 +338,26 @@ fn fused_residual_commits_history_independently_of_publication() {
 #[test]
 #[ignore = "requires a CUDA device"]
 fn captured_chop_rejects_without_advancing_the_controller() {
+    use filtergraph_algorithms::{ExecutionStrategy, IntermediateStorage};
+    for (strategy, storage) in [
+        (ExecutionStrategy::Auto, IntermediateStorage::Direct),
+        (
+            ExecutionStrategy::Materialized,
+            IntermediateStorage::Materialized,
+        ),
+    ] {
+        // Both masks produce two samples. Only the second can elide the
+        // index table, and neither is a physical identity.
+        check_chop(strategy, storage, [true, false, true]);
+        check_chop(strategy, storage, [true, true, false]);
+    }
+}
+
+fn check_chop(
+    strategy: filtergraph_algorithms::ExecutionStrategy,
+    storage: filtergraph_algorithms::IntermediateStorage,
+    mask: [bool; 3],
+) {
     use filtergraph_algorithms::{
         LeakyIntegratorPlan, PixelSelectionPlan, SccChoppedResidualPlan,
         SccPixelResidualError as Reject, SccPixelResidualPlan,
@@ -355,13 +375,20 @@ fn captured_chop_rejects_without_advancing_the_controller() {
     })
     .unwrap();
     let plan = SccChoppedResidualPlan::new(
-        PixelSelectionPlan::new((1, 2), [true; 2]).unwrap(),
+        PixelSelectionPlan::new((1, 3), mask).unwrap(),
         *chop.plan(),
         SccPixelResidualPlan::new([0.; 2], [true; 2], 1.).unwrap(),
     )
     .unwrap();
+    let frame = |value| {
+        if mask[1] {
+            [value, 0., f32::NAN]
+        } else {
+            [value, f32::NAN, 0.]
+        }
+    };
     let controller = LeakyIntegratorPlan::new(2., 1.).unwrap();
-    let mut group = CudaExecutionGroup::new(
+    let mut group = CudaExecutionGroup::with_options(
         0,
         vec![
             CudaGroupNode {
@@ -377,8 +404,13 @@ fn captured_chop_rejects_without_advancing_the_controller() {
                 outputs: vec![true],
             },
         ],
+        filtergraph_cuda::CudaGroupOptions {
+            strategy,
+            ..Default::default()
+        },
     )
     .unwrap();
+    assert_eq!(group.detector_storage(), Some(storage));
     // The invalid exposure poisons its own and the following pair. Their
     // raw optical history advances independently of the accepted integral.
     for (seq, value, expected) in [
@@ -394,12 +426,12 @@ fn captured_chop_rejects_without_advancing_the_controller() {
             Kind::Unfringed
         };
         let sample = optical(seq, 1, kind);
-        group.stage_chopped(&[value, 0.]).unwrap();
+        group.stage_chopped(&frame(value)).unwrap();
         let result = group.commit_chopped(Some(sample));
         if let Some(expected) = expected {
             result.unwrap();
             assert_eq!(group.output(1, 0), Some(&[2. * expected, 0.][..]));
-            group.stage_chopped(&[99.; 2]).unwrap();
+            group.stage_chopped(&[99.; 3]).unwrap();
             assert!(matches!(
                 group.commit_chopped(Some(sample)),
                 Err(Error::ChoppedImageDifference(Disposition::SequenceInvalid))
@@ -417,7 +449,7 @@ fn captured_chop_rejects_without_advancing_the_controller() {
     }
     // A finite residual can still overflow the downstream integrator.
     // Keep the admitted pair and retry only the suffix in member order.
-    group.stage_chopped(&[-f32::MAX, 0.]).unwrap();
+    group.stage_chopped(&frame(-f32::MAX)).unwrap();
     group
         .commit_chopped(Some(optical(6, 1, Kind::Unfringed)))
         .unwrap();
@@ -425,7 +457,7 @@ fn captured_chop_rejects_without_advancing_the_controller() {
     let mut residual = [0.; 2];
     group.download_detector(&mut residual).unwrap();
     assert_eq!(residual, [f32::MAX, 0.]);
-    group.stage_chopped(&[-f32::MAX, 0.]).unwrap();
+    group.stage_chopped(&frame(-f32::MAX)).unwrap();
     assert!(
         !group
             .commit_chopped(Some(optical(7, 1, Kind::Fringed)))
@@ -434,7 +466,7 @@ fn captured_chop_rejects_without_advancing_the_controller() {
     group.download_detector(&mut residual).unwrap();
     assert_eq!(residual, [0.; 2]);
     group.reset();
-    group.stage_chopped(&[1.; 2]).unwrap();
+    group.stage_chopped(&[1.; 3]).unwrap();
     assert!(matches!(
         group.commit_chopped(Some(optical(1, 1, Kind::Fringed))),
         Err(Error::SccPixelResidual(Reject::IncompletePair))
