@@ -8,9 +8,10 @@ pub(super) fn prepare(
     domain: [u8; 16],
     device: usize,
     host_centroid: bool,
+    parallel_cog: bool,
     registered_inputs: bool,
 ) -> Result<Workspace, i32> {
-    if device != 0 || host_centroid || registered_inputs {
+    if device != 0 || host_centroid || parallel_cog || registered_inputs {
         return Err(abi::EINVAL);
     }
     let stages = CpuDualStages::new(plan).map_err(|_| abi::EINVAL)?;

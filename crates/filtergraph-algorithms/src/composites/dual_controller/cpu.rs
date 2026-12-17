@@ -117,7 +117,6 @@ impl Camera {
 pub struct LowOrderCentroid {
     selection: PixelSelectionPlan<f32>,
     centroid: CenterOfGravityPlan<f32>,
-    pixels: Vec<f32>,
 }
 
 impl LowOrderCentroid {
@@ -132,7 +131,6 @@ impl LowOrderCentroid {
         Ok(Self {
             selection: selection.clone(),
             centroid: centroid.clone(),
-            pixels: vec![0.; centroid.len()],
         })
     }
 
@@ -141,15 +139,12 @@ impl LowOrderCentroid {
         if frame.len() != self.selection.image_extent() {
             return Err(DualStageError::Dimensions);
         }
-        self.selection
-            .process(&mut self.pixels, &mut self.selection.workspace(), frame)
-            .map_err(|_| DualStageError::Dimensions)?;
         let (mut xy, mut flux, mut valid) = ([0.; 2], 0., false);
         self.centroid
-            .process(
+            .process_selected(
                 CenterOfGravityOutput::new(&mut xy, &mut flux, &mut valid),
-                &mut self.centroid.workspace(),
-                &self.pixels,
+                &self.selection,
+                frame,
             )
             .map_err(|_| DualStageError::Centroid)?;
         Ok((xy, valid))

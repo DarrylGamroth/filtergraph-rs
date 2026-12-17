@@ -4,8 +4,8 @@ use filtergraph_algorithms::{
     AlgorithmDeclaration, AlgorithmInput, AlgorithmPlan, AlgorithmProperties, ArrayLayout,
     CenterOfGravityF32, CenterOfGravityF32Configuration, CenterOfGravityOutput,
     CenterOfGravityPlan, CenterOfGravityPlanError, ConfigurationUpdate,
-    DeclarationPreparationError, ElementType, PortRole, ProcessError, PropertyAssignment,
-    PropertyPolicy, PropertyValue,
+    DeclarationPreparationError, ElementType, PixelSelectionPlan, PortRole, ProcessError,
+    PropertyAssignment, PropertyPolicy, PropertyValue,
 };
 
 #[test]
@@ -352,4 +352,25 @@ fn declaration_rejects_an_initial_coordinate_count_mismatch() {
             }
         ))
     ));
+}
+
+#[test]
+fn selected_f64_measurement_checks_both_extents_before_publication() {
+    let mask = PixelSelectionPlan::with_layout((2, 2), [false, true, false, true], 3, 0).unwrap();
+    let plan = CenterOfGravityPlan::new([0f64, 1.], [1., 1.], [0.; 2], None, 4.).unwrap();
+    let mut xy = [-1.; 2];
+    let (mut flux, mut valid) = (-1., false);
+    let frame = [f64::NAN, 1., f64::NAN, 0., 3., f64::NAN];
+    let wrong = PixelSelectionPlan::new((1, 1), [true]).unwrap();
+    for (selection, image) in [(&mask, &frame[..4]), (&wrong, &frame[..])] {
+        let out = CenterOfGravityOutput::new(&mut xy, &mut flux, &mut valid);
+        assert!(matches!(
+            plan.process_selected(out, selection, image),
+            Err(ProcessError::InputExtent { .. })
+        ));
+        assert_eq!((xy, flux, valid), ([-1.; 2], -1., false));
+    }
+    let out = CenterOfGravityOutput::new(&mut xy, &mut flux, &mut valid);
+    plan.process_selected(out, &mask, &frame).unwrap();
+    assert_eq!((xy, flux, valid), ([0.75, 1.], 4., true));
 }

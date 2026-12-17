@@ -126,6 +126,12 @@ impl<'a, T> CenterOfGravityOutput<'a, T> {
         }
     }
 
+    fn publish(self, measurement: CenterOfGravityMeasurement<T>) {
+        *self.centroid_offset = measurement.centroid_offset;
+        *self.flux = measurement.flux;
+        *self.validity = measurement.validity;
+    }
+
     /// Returns the `x, y` centroid offset.
     pub fn centroid_offset(&self) -> &[T; 2] {
         self.centroid_offset
@@ -198,17 +204,17 @@ where
     let mut flux = T::zero();
     let mut index = 0;
     for row in rows {
-        for &value in row {
-            let selected = pixel_threshold.is_none_or(|threshold| value >= threshold);
-            // Preserve non-finite input so validity rejects the measurement
-            // instead of silently turning the input into zero.
-            if !value.is_finite() || selected {
-                x_moment = x_moment + value * x_coordinates[index];
-                y_moment = y_moment + value * y_coordinates[index];
+        let end = index + row.len();
+        let xs = &x_coordinates[index..end];
+        let ys = &y_coordinates[index..end];
+        for ((&value, &x), &y) in row.iter().zip(xs).zip(ys) {
+            if !value.is_finite() || pixel_threshold.is_none_or(|threshold| value >= threshold) {
+                x_moment = x_moment + value * x;
+                y_moment = y_moment + value * y;
                 flux = flux + value;
             }
-            index += 1;
         }
+        index = end;
     }
     debug_assert_eq!(index, x_coordinates.len());
     debug_assert_eq!(index, y_coordinates.len());
@@ -316,6 +322,53 @@ where
             pixel_threshold,
             flux_threshold,
         })
+    }
+
+    /// Measure a detector selection directly in calibration order without
+    /// allocating or writing the intermediate pixel vector. Image padding
+    /// follows the selection plan. An extent error leaves every output intact.
+    pub fn process_selected(
+        &self,
+        output: CenterOfGravityOutput<'_, T>,
+        selection: &crate::PixelSelectionPlan<T>,
+        frame: &[T],
+    ) -> Result<(), ProcessError> {
+        if frame.len() < selection.image_extent() {
+            return Err(ProcessError::InputExtent {
+                expected: selection.image_extent(),
+                actual: frame.len(),
+            });
+        }
+        if self.len() != selection.len() {
+            return Err(ProcessError::InputExtent {
+                expected: self.len(),
+                actual: selection.len(),
+            });
+        }
+        let result = if let Some(rows) = selection.selected_rows(frame) {
+            measure_center_of_gravity_rows(
+                rows,
+                self.x_coordinates(),
+                self.y_coordinates(),
+                self.reference_centroid(),
+                self.pixel_threshold(),
+                self.flux_threshold(),
+            )
+        } else {
+            // Nonrectangular plans already own this table.
+            let indices = selection.selected_indices();
+            measure_center_of_gravity(
+                indices.len(),
+                |i| frame[indices[i]],
+                self.x_coordinates(),
+                self.y_coordinates(),
+                self.reference_centroid(),
+                self.pixel_threshold(),
+                self.flux_threshold(),
+            )
+        };
+        output.publish(result);
+        Ok(())
     }
 
     /// Returns X detector coordinates in selected-pixel order.
@@ -508,9 +561,7 @@ where
             self.pixel_threshold(),
             self.flux_threshold,
         );
-        *output.centroid_offset = measurement.centroid_offset;
-        *output.flux = measurement.flux;
-        *output.validity = measurement.validity;
+        output.publish(measurement);
         Ok(())
     }
 }

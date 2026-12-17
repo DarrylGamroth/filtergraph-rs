@@ -536,6 +536,43 @@ fn ordered_centroid_includes_the_partial_tile_and_preserves_threshold_decisions(
 
 #[test]
 #[ignore = "requires a CUDA device"]
+fn guarded_centroid_replays_ambiguous_flux_but_parallelizes_clear_frames() {
+    // The leading value swallows every sequential addition of 1. A
+    // parallel reduction crosses the threshold with the same inputs.
+    let n = 4097;
+    let mut x = vec![0.; n];
+    x[n - 1] = 2.;
+    let plan = CenterOfGravityPlan::new(x, vec![1.; n], [0.; 2], Some(1.), 16_777_218.).unwrap();
+    let mut gpu = CudaCenterOfGravity::with_parallel_reduction(0, &plan).unwrap();
+    let mut pixels = vec![1.; n];
+    pixels[0] = 16_777_216.;
+    let mut replay = |pixels: &[f32]| {
+        gpu.upload_input(pixels).unwrap();
+        gpu.process().unwrap();
+        let (mut xy, mut flux, mut valid) = ([0.; 2], [0.], [0]);
+        gpu.download_centroid_offset(&mut xy).unwrap();
+        gpu.download_flux(&mut flux).unwrap();
+        gpu.download_validity(&mut valid).unwrap();
+        (xy, flux[0], valid[0] != 0)
+    };
+    for tail in [1., 2., f32::NAN, f32::NEG_INFINITY, f32::MAX, 4.] {
+        pixels[n - 1] = tail;
+        let expected = center_of_gravity(&plan, &pixels);
+        let actual = replay(&pixels);
+        assert_f32(&actual.0, &expected.0);
+        assert_f32(&[actual.1], &[expected.1]);
+        assert_eq!(actual.2, expected.2);
+    }
+    pixels[0] *= 2.;
+    pixels[n - 1] = 1.;
+    let (xy, flux, valid) = replay(&pixels);
+    assert!(valid);
+    assert!(flux > center_of_gravity(&plan, &pixels).1);
+    assert_eq!(xy, [2. / flux, 1.]);
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
 fn calibrated_window_fallback_preserves_the_private_measurement() {
     use filtergraph_algorithms::{LeakyIntegratorPlan, PixelCalibrationPlan, ShackHartmannOutput};
     use filtergraph_cuda::{

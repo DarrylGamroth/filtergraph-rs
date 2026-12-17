@@ -114,17 +114,23 @@ fn push(nodes: &mut Vec<Node>, stage: Stage, source: Option<(usize, usize)>) {
     });
 }
 
+enum Centroid {
+    Host,
+    Ordered,
+    Guarded,
+}
+
 impl CudaDualStages {
     /// Capture a full-support SCC residual, a selected-pixel centroid and
     /// one shared DM with per-camera anti-windup. Bind calibration up front.
     pub fn new(device: usize, plan: DualControlPlan<'_>) -> Result<Self, Error> {
-        Self::prepare(device, plan, false, false)
+        Self::prepare(device, plan, Centroid::Ordered, false)
     }
 
     /// Measure the ordered low-order centroid on the host, then run all
     /// control, SCC and mirror stages on the selected CUDA device.
     pub fn with_host_centroid(device: usize, plan: DualControlPlan<'_>) -> Result<Self, Error> {
-        Self::prepare(device, plan, true, false)
+        Self::prepare(device, plan, Centroid::Host, false)
     }
 
     /// Accept rotating page-locked camera sources for synchronous replay.
@@ -134,15 +140,34 @@ impl CudaDualStages {
         plan: DualControlPlan<'_>,
         host_centroid: bool,
     ) -> Result<Self, Error> {
-        Self::prepare(device, plan, host_centroid, true)
+        Self::prepare(
+            device,
+            plan,
+            if host_centroid {
+                Centroid::Host
+            } else {
+                Centroid::Ordered
+            },
+            true,
+        )
+    }
+
+    /// Opt into [CudaCenterOfGravity::with_parallel_reduction] for the low-order sensor.
+    pub fn with_parallel_centroid(
+        device: usize,
+        plan: DualControlPlan<'_>,
+        registered_inputs: bool,
+    ) -> Result<Self, Error> {
+        Self::prepare(device, plan, Centroid::Guarded, registered_inputs)
     }
 
     fn prepare(
         device: usize,
         plan: DualControlPlan<'_>,
-        host_centroid: bool,
+        centroid: Centroid,
         registered_inputs: bool,
     ) -> Result<Self, Error> {
+        let host_centroid = matches!(centroid, Centroid::Host);
         if !plan.compatible() {
             return Err(Error::Invalid("dual controller dimensions"));
         }
@@ -211,7 +236,11 @@ impl CudaDualStages {
                     );
                     push(
                         &mut nodes,
-                        Stage::Centroid(Box::new(CudaCenterOfGravity::new(device, plan.centroid)?)),
+                        Stage::Centroid(Box::new(if matches!(centroid, Centroid::Guarded) {
+                            CudaCenterOfGravity::with_parallel_reduction(device, plan.centroid)?
+                        } else {
+                            CudaCenterOfGravity::new(device, plan.centroid)?
+                        })),
                         Some((0, 0)),
                     );
                 }

@@ -144,6 +144,148 @@ pub fn calibrated_centroid_u16(
     );
 }
 
+// One warp owns a 256-sample tile. Each lane visits eight samples 32 apart.
+// The six partials keep the same operation order as Julia's CUDA centroid.
+#[inline(always)]
+fn reduce_centroid(mut sums: [f32; 6]) -> [f32; 6] {
+    use cuda_device::warp;
+    for stride in [16, 8, 4, 2, 1] {
+        for value in &mut sums {
+            *value = add_rn_f32(*value, warp::shuffle_down_f32(*value, stride));
+        }
+    }
+    sums
+}
+
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+pub fn centroid_partials_f32(
+    image: &[f32],
+    coordinates: &[[f32; 2]],
+    calibration: &[[f32; 4]],
+    mut partials: DisjointSlice<[f32; 6], thread::WarpIndex>,
+) {
+    let index = thread::index_1d().get();
+    let start = (index / 32) * 256;
+    if start >= image.len() {
+        return;
+    }
+    let mut sums = [0.; 6];
+    let mut pixel = start + index % 32;
+    while pixel < start + 256 && pixel < image.len() {
+        let value = image[pixel];
+        if !value.is_finite() || value >= calibration[0][2] {
+            let [x, y] = coordinates[pixel];
+            let vx = mul_rn_f32(value, x);
+            let vy = mul_rn_f32(value, y);
+            sums[0] = add_rn_f32(sums[0], vx);
+            sums[1] = add_rn_f32(sums[1], vy);
+            sums[2] = add_rn_f32(sums[2], value);
+            sums[3] = add_rn_f32(sums[3], vx.abs());
+            sums[4] = add_rn_f32(sums[4], vy.abs());
+            sums[5] = add_rn_f32(sums[5], value.abs());
+        }
+        pixel += 32;
+    }
+    let sums = reduce_centroid(sums);
+    if let Some(i) = thread::warp_index() {
+        *partials.get_mut(i).unwrap() = sums;
+    }
+}
+
+// For n <= 65536, allow for rounding of both sums and the computed sum
+// of magnitudes. Recompute in detector order if either validity boundary
+// is reachable, or moment, division or reference subtraction might overflow.
+#[inline(always)]
+fn requires_ordered(sums: [f32; 6], params: [f32; 4], count: f32) -> bool {
+    let [x, y, flux, ax, ay, absolute] = sums;
+    let limit = f32::from_bits(253 << 23); // 2^126
+    if !(ax < limit
+        && ay < limit
+        && absolute < limit
+        && x.is_finite()
+        && y.is_finite()
+        && flux.is_finite())
+    {
+        return true;
+    }
+    if absolute == 0. {
+        return false;
+    }
+    let margin = add_rn_f32(
+        mul_rn_f32(2. * count * f32::EPSILON, absolute),
+        mul_rn_f32(count, f32::MIN_POSITIVE),
+    );
+    let threshold = params[3];
+    if flux.abs() <= margin || (flux - threshold).abs() <= margin {
+        return true;
+    }
+    if flux > 0. && flux >= threshold {
+        let lower = flux - margin;
+        return !(div_rn_f32(2. * ax, lower) < limit
+            && div_rn_f32(2. * ay, lower) < limit
+            && params[0].abs() < limit
+            && params[1].abs() < limit);
+    }
+    false
+}
+
+/// A single finishing warp can take the ordered path without another
+/// launch, a global fallback flag or a host synchronization.
+#[launch_contract(domain = 1, block = (32, 1, 1))]
+#[kernel]
+pub fn guarded_centroid_f32(
+    image: &[f32],
+    origins: &[u32],
+    coordinates: &[[f32; 2]],
+    calibration: &[[f32; 4]],
+    partials: &[[f32; 6]],
+    active: &[u8],
+    mut offsets: DisjointSlice<[f32; 2], thread::WarpIndex>,
+    mut flux: DisjointSlice<f32, thread::WarpIndex>,
+    mut validity: DisjointSlice<u8, thread::WarpIndex>,
+    rows: u32,
+    columns: u32,
+    row_stride: u32,
+) {
+    let lane = thread::threadIdx_x() as usize;
+    let mut sums = [0.; 6];
+    let mut i = lane;
+    while i < partials.len() {
+        for j in 0..6 {
+            sums[j] = add_rn_f32(sums[j], partials[i][j]);
+        }
+        i += 32;
+    }
+    let sums = reduce_centroid(sums);
+    let fallback = lane == 0 && requires_ordered(sums, calibration[0], columns as f32);
+    if cuda_device::warp::shuffle(u32::from(fallback), 0) != 0 {
+        ordered_window(
+            |i| image[i],
+            origins,
+            coordinates,
+            calibration,
+            active,
+            offsets,
+            flux,
+            validity,
+            rows,
+            columns,
+            row_stride,
+        );
+    } else if let Some(index) = thread::warp_index() {
+        let moments = Moments {
+            x: sums[0],
+            y: sums[1],
+            flux: sums[2],
+        };
+        let (xy, valid) = moments.offset(calibration[0], active[0] != 0);
+        *offsets.get_mut(index).unwrap() = xy;
+        *flux.get_mut(thread::warp_index().unwrap()).unwrap() = moments.flux;
+        *validity.get_mut(thread::warp_index().unwrap()).unwrap() = u8::from(valid);
+    }
+}
+
 /// One block for a contiguous, unweighted low-order sensor. The first
 /// three warps carry independent x, y and flux sums in detector order.
 #[launch_contract(domain = 1, block = (256, 1, 1))]
