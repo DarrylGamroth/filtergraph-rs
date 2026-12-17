@@ -31,8 +31,9 @@ The CPU threshold is 90.01%. The GPU report covers `filtergraph-cuda` and
 `filtergraph-fgn-bundle/cuda`. Hosted CI runs the portable configuration
 test for the CUDA plugin in its all-features build.
 
-On a CUDA host with the driver and toolkit described below, collect a
-separate CUDA report. `--include-ignored` runs the tests that require a GPU.
+On a CUDA host, [stage the PTX](crates/filtergraph-cuda/kernels/README.md)
+and install the driver and toolkit described below to collect a separate
+CUDA report. `--include-ignored` runs the tests that require a GPU.
 
 ```sh
 cargo llvm-cov --locked -p filtergraph-cuda -p filtergraph-fgn-bundle \
@@ -52,14 +53,18 @@ Build the optional CUDA backend with libclang and CUDA 13 development headers
 (including cuRAND). Set `CUDA_TOOLKIT_PATH` to the toolkit root if needed.
 At runtime, use a CUDA 13 driver, an NVIDIA GPU with compute capability 7.5 or
 newer, and cuBLAS 13 on the dynamic loader path for pyramid reconstruction.
-The driver loads the [embedded PTX compiled from Rust](crates/filtergraph-cuda/kernels/README.md).
-The default CPU build has no CUDA requirement.
+Before a CUDA, cuTile or all-features build, fetch the kernels once with
+an authenticated GitHub CLI. Cargo checks the SHA-256 pinned in this
+checkout and embeds the verified bytes. The default CPU build skips this
+step. See the [kernel guide](crates/filtergraph-cuda/kernels/README.md)
+for offline builds and local compilation.
 
 When updating code that matches `filtergraph_cuda::Error`, `Driver` now
 contains `cuda_core::DriverError` and `Blas` contains the integer cuBLAS
 status. The runtime compilation error variant (`Compile`) was removed.
 
 ```sh
+sh crates/filtergraph-cuda/kernels/fetch-ptx.sh
 cargo run --release --locked -p filtergraph-cuda --features cuda --example pwfs
 cargo test --locked -p filtergraph-cuda --features device-buffers -- --include-ignored
 ```

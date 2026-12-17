@@ -37,7 +37,7 @@ pub(crate) fn kernel_stream(device: usize) -> Result<Arc<Stream>, Error> {
 }
 
 pub(crate) fn load_kernels(stream: &Stream) -> Result<Arc<Module>, Error> {
-    let ptx = include_bytes!("../kernels/filtergraph.ptx");
+    let ptx = include_bytes!(concat!(env!("OUT_DIR"), "/filtergraph.ptx"));
     Ok(stream.context().load_module_from_image(ptx)?)
 }
 
