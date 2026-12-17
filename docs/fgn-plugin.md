@@ -734,8 +734,9 @@ formats and a vector of byte capacities, including room for offsets. Slot
 indices are zero-based. Give the peer only the owned FDs from `export`.
 
 Call `process` on a dedicated coordinator with exclusive FD-only SPA buffers
-in port order after peer completion. Its closure receives input and output
-device addresses. For example, a device pyramid graph takes the image address
+in port order after peer completion. Its closure receives a borrowed nonblocking
+CUDA stream handle, then input and output device addresses. Submit work on
+that stream or join other work to it before returning. For example, a device pyramid graph takes the image address
 and three disjoint destinations for normalized pixels, mean and reconstruction.
 Validate the graph's port shapes and roles before invoking its device entry point.
 Return true only for an accepted frame. A rejection or panic requests discard.
@@ -745,7 +746,21 @@ after peer deregistration and closing all duplicates.
 
 This API does not route ordinary FGN host slices to the device. The owner must
 supply a device executor and handle queueing, frame identity and peer completion.
-The native finish synchronizes the whole primary context and may block.
+The native finish waits for the pool stream and may block.
+
+For the stock synchronous FGN module, create 2 to 64 complete slot sets, each
+in input then output port order. Export the input slots before attachment.
+Call `RdmaPool::with_fgn_context` on the context owner thread and load
+`libpipewire-module-ndarray-filter-chain` inside the closure with
+`pipewireao.ndarray.staged-rdma = true`. The module allocates the output
+buffers. Both peers must complete DMA before queueing or returning buffers.
+Destroy the module before closing the pool. Use complete data ports and
+fixed calibration, without deferred completion or feedback bridges.
+
+This mode uses pinned staging for the stock plugin ABI. Each valid input
+moves D2H and each published output moves H2D, in addition to any plugin
+transfers. The data loop waits for both phases. Use the direct executor for
+device-only handoff. Neither path performs NIC registration.
 
 The opt-in `rdma` test requires a CPU-only PipeWireAO build with the
 `rdma-test-driver.c` stand-in visible in the process. Run

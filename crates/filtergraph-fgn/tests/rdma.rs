@@ -49,16 +49,20 @@ fn device_loans() {
     // SAFETY: local FD-only fixtures and their nested records live throughout
     // all calls. No peer or CUDA work is active in the CPU double.
     unsafe {
-        assert!(pool.process(&loans, false, |_, _| unreachable!()).is_err());
+        assert!(
+            pool.process(&loans, false, |_, _, _| unreachable!())
+                .is_err()
+        );
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            pool.process(&loans, true, |_, _| panic!("injected"))
+            pool.process(&loans, true, |_, _, _| panic!("injected"))
         }));
         assert!(panicked.is_err());
         assert_eq!(chunks[1].size, 0);
-        assert!(!pool.process(&loans, true, |_, _| false).unwrap());
+        assert!(!pool.process(&loans, true, |_, _, _| false).unwrap());
         assert_eq!(chunks[1].size, 0);
         assert!(
-            pool.process(&loans, true, |i, o| {
+            pool.process(&loans, true, |stream, i, o| {
+                assert_ne!(stream, 0);
                 assert_ne!(i[0], o[0]);
                 assert_eq!(i[0] % 4096, 8);
                 true

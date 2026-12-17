@@ -15,6 +15,7 @@ struct Port {
     bytes: u32,
     alignment: u32,
     address: u64,
+    stream: u64,
 }
 
 // Resolve the existing host once on the preparation thread. A CPU-only
@@ -37,7 +38,7 @@ impl Api {
             Ok(Self {
                 new: *host.get(b"pw_rdma_pool_new").map_err(missing)?,
                 export: *host.get(b"pw_rdma_pool_export").map_err(missing)?,
-                begin: *host.get(b"pw_rdma_begin").map_err(missing)?,
+                begin: *host.get(b"pw_rdma_begin_stream").map_err(missing)?,
                 finish: *host.get(b"pw_rdma_finish").map_err(missing)?,
                 destroy: *host.get(b"pw_rdma_pool_destroy").map_err(missing)?,
             })
@@ -86,6 +87,7 @@ impl RdmaPool {
                 bytes: (f.elements() * f.element_type().size()) as u32,
                 alignment: f.element_type().size() as u32,
                 address: 0,
+                stream: 0,
             })
             .collect();
         let mut pool = Self {
@@ -119,12 +121,13 @@ impl RdmaPool {
     /// # Safety
     /// Lend valid, exclusive, format-matched SPA buffers and nested storage until
     /// return. Signal completion only after the peer stopped accessing the frame.
-    /// Submit work only in the owning context and retain no address after return.
+    /// Submit all work on the supplied nonblocking CUDA stream or join it there
+    /// before returning. Never retain the borrowed stream or addresses.
     pub unsafe fn process(
         &mut self,
         buffers: &[*mut SpaBuffer],
         peer_complete: bool,
-        execute: impl FnOnce(&[u64], &[u64]) -> bool,
+        execute: impl FnOnce(u64, &[u64], &[u64]) -> bool,
     ) -> io::Result<bool> {
         if buffers.len() != self.ports.len() {
             return Err(io::ErrorKind::InvalidInput.into());
@@ -146,11 +149,52 @@ impl RdmaPool {
             *address = port.address;
         }
         let (inputs, outputs) = self.addresses.split_at(self.inputs);
-        let result = catch_unwind(AssertUnwindSafe(|| execute(inputs, outputs)));
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            execute(self.ports[0].stream, inputs, outputs)
+        }));
         // SAFETY: exactly one finish per successful begin, including on callback panic.
         let status = unsafe { (self.api.finish)(self.handle, matches!(result, Ok(true))) };
         // A transport fault requires quarantine even if the executor panicked.
         check(status)?;
+        Ok(result.unwrap_or_else(|err| resume_unwind(err)))
+    }
+
+    /// Install this pool while loading the stock ndarray filter chain with
+    /// `pipewireao.ndarray.staged-rdma = true`. The synchronous module takes
+    /// an exclusive loan until destruction. The context entry is temporary.
+    ///
+    /// # Safety
+    /// Supply a live, exclusively controlled PipeWireAO context on its control
+    /// thread. Keep it alive throughout `load`, including unwinding. The peer
+    /// must complete DMA before queueing each loan for the loaded module.
+    pub unsafe fn with_fgn_context<T>(
+        &mut self,
+        context: *mut c_void,
+        load: impl FnOnce() -> T,
+    ) -> io::Result<T> {
+        use std::ffi::c_char;
+        type Get = unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void;
+        type Set = unsafe extern "C" fn(*mut c_void, *const c_char, *mut c_void) -> i32;
+        if context.is_null() || self.handle.is_null() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let host = libloading::os::unix::Library::this();
+        let missing = |e| io::Error::new(io::ErrorKind::Unsupported, e);
+        let key = c"PipeWireAO:RDMA:Pool".as_ptr();
+        // SAFETY: PipeWireAO exports these signatures from pipewire/context.h.
+        // The caller owns the context and the key has static lifetime.
+        let set = unsafe {
+            let get = *host.get::<Get>(b"pw_context_get_object").map_err(missing)?;
+            let set = *host.get::<Set>(b"pw_context_set_object").map_err(missing)?;
+            if !get(context, key).is_null() {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            check(set(context, key, self.handle))?;
+            set
+        };
+        let result = catch_unwind(AssertUnwindSafe(load));
+        // SAFETY: the context remains exclusive until this function returns.
+        check(unsafe { set(context, key, ptr::null_mut()) })?;
         Ok(result.unwrap_or_else(|err| resume_unwind(err)))
     }
 
