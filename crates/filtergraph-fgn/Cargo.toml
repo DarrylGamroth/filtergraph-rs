@@ -7,6 +7,7 @@ license.workspace = true
 description = "FGN C ABI adapter for FilterGraph algorithms"
 
 [features]
+rdma = ["dep:libloading"]
 default = []
 preserve-acquisition-metadata = []
 blas = ["filtergraph-algorithms/blas"]
@@ -14,6 +15,7 @@ blas = ["filtergraph-algorithms/blas"]
 oxiblas = ["blas"]
 
 [dependencies]
+libloading = { version = "0.8", optional = true }
 filtergraph-algorithms = { path = "../filtergraph-algorithms", default-features = false }
 serde.workspace = true
 serde_json.workspace = true

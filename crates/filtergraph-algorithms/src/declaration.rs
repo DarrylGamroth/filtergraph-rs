@@ -57,7 +57,8 @@ pub enum ArrayLayout {
 }
 
 impl ElementType {
-    pub(crate) const fn size(self) -> usize {
+    /// Byte width of one packed scalar.
+    pub const fn size(self) -> usize {
         match self {
             Self::Bool8 | Self::I8 | Self::U8 => 1,
             Self::I16 | Self::U16 => 2,

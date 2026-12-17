@@ -1,0 +1,72 @@
+//! Run only with PipeWireAO's CPU test double.
+#![cfg(all(feature = "rdma", target_os = "linux"))]
+use filtergraph_algorithms::AlgorithmFormat;
+use filtergraph_fgn::{
+    abi::{SpaBuffer, SpaChunk, SpaData},
+    rdma::RdmaPool,
+};
+use std::{os::fd::AsRawFd, ptr::null_mut};
+
+#[test]
+#[ignore = "requires PipeWireAO rdma-test-driver"]
+fn device_loans() {
+    let host = libloading::os::unix::Library::this();
+    // SAFETY: check only for the test marker. Never dereference its address.
+    assert!(unsafe { host.get::<*const i32>(b"test_flushes") }.is_ok());
+    let format = AlgorithmFormat::packed::<f32>(&[2], "test.vector/1").unwrap();
+    let mut pool = RdmaPool::new(
+        std::slice::from_ref(&format),
+        std::slice::from_ref(&format),
+        &[64, 64],
+    )
+    .unwrap();
+    let fds = [pool.export(0).unwrap(), pool.export(1).unwrap()];
+    let mut chunks = [8, 0].map(|size| SpaChunk {
+        offset: 4,
+        size,
+        stride: 4,
+        flags: 0,
+    });
+    let mut planes = chunks.each_mut().map(|chunk| SpaData {
+        type_: 3,
+        flags: 3,
+        fd: -1,
+        mapoffset: 4,
+        maxsize: 60,
+        data: null_mut(),
+        chunk,
+    });
+    for (p, fd) in planes.iter_mut().zip(&fds) {
+        p.fd = fd.as_raw_fd().into();
+    }
+    let mut buffers = planes.each_mut().map(|datas| SpaBuffer {
+        n_metas: 0,
+        n_datas: 1,
+        metas: null_mut(),
+        datas,
+    });
+    let loans = buffers.each_mut().map(std::ptr::from_mut);
+    // SAFETY: local FD-only fixtures and their nested records live throughout
+    // all calls. No peer or CUDA work is active in the CPU double.
+    unsafe {
+        assert!(pool.process(&loans, false, |_, _| unreachable!()).is_err());
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            pool.process(&loans, true, |_, _| panic!("injected"))
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(chunks[1].size, 0);
+        assert!(!pool.process(&loans, true, |_, _| false).unwrap());
+        assert_eq!(chunks[1].size, 0);
+        assert!(
+            pool.process(&loans, true, |i, o| {
+                assert_ne!(i[0], o[0]);
+                assert_eq!(i[0] % 4096, 8);
+                true
+            })
+            .unwrap()
+        );
+        assert_eq!(chunks[1].size, 8);
+        drop(fds);
+        pool.close().unwrap();
+    }
+}

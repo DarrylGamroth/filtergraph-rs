@@ -21,6 +21,8 @@ mod priming;
 mod properties;
 mod property_parameter;
 mod publication;
+#[cfg(all(feature = "rdma", target_os = "linux"))]
+pub mod rdma;
 mod source;
 mod unary;
 

@@ -714,3 +714,40 @@ cargo test --release --locked -p filtergraph-cuda --features cuda \
 The tests exercise the public host's ABI, graph preparation, and numerical
 callbacks with synthetic data. Device delivery and real-time timing are
 qualified by each downstream deployment.
+
+## Mapped DMA-BUF inputs and outputs
+
+On Linux, a PipeWireAO host implementing mapped ndarray DMA-BUFs accepts
+`pipewireao.ndarray.mapped-dmabuf = true` in the module arguments. A peer must
+provide CPU-mappable linear storage. Check the actual negotiated buffer type.
+FGN receives normal host payloads under the existing borrow rules. CUDA
+transfers may still be required. Device-only GPUDirect allocations require
+a separate device-address interface.
+
+## Device-only RDMA coordinator
+
+On Linux, enable the `filtergraph-fgn` feature `rdma` for
+`filtergraph_fgn::rdma::RdmaPool`. The process must expose the five functions
+from PipeWireAO's `pipewire/rdma.h` throughout the pool lifetime. Preparation
+resolves the API once. Create the pool from the negotiated input and output
+formats and a vector of byte capacities, including room for offsets. Slot
+indices are zero-based. Give the peer only the owned FDs from `export`.
+
+Call `process` on a dedicated coordinator with exclusive FD-only SPA buffers
+in port order after peer completion. Its closure receives input and output
+device addresses. For example, a device pyramid graph takes the image address
+and three disjoint destinations for normalized pixels, mean and reconstruction.
+Validate the graph's port shapes and roles before invoking its device entry point.
+Return true only for an accepted frame. A rejection or panic requests discard.
+Keep device submission errors distinct from numerical rejection in the caller.
+A finish failure requires quarantine and teardown. Explicitly call `close`
+after peer deregistration and closing all duplicates.
+
+This API does not route ordinary FGN host slices to the device. The owner must
+supply a device executor and handle queueing, frame identity and peer completion.
+The native finish synchronizes the whole primary context and may block.
+
+The opt-in `rdma` test requires a CPU-only PipeWireAO build with the
+`rdma-test-driver.c` stand-in visible in the process. Run
+`cargo test -p filtergraph-fgn --features rdma --test rdma -- --ignored` with
+that library preloaded. The test checks the stand-in marker before creating a pool.
