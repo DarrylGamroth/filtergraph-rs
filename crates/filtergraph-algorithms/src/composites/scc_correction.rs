@@ -27,7 +27,7 @@ pub enum SccCorrectionPlanError {
     Exposure,
     /// Bias and limits must be finite, ordered, and include the bias.
     Limits,
-    /// Gain must be nonnegative and finite; pole must lie in [0,1].
+    /// Gain must be nonnegative and finite. The pole must lie in `[0, 1]`.
     Integrator,
 }
 impl fmt::Display for SccCorrectionPlanError {

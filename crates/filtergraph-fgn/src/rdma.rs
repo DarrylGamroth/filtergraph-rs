@@ -160,7 +160,9 @@ impl RdmaPool {
     }
 
     /// Install this pool while loading the stock ndarray filter chain with
-    /// `pipewireao.ndarray.staged-rdma = true`. The synchronous module takes
+    /// either `pipewireao.ndarray.staged-rdma = true` for host callbacks or
+    /// `pipewireao.ndarray.device-rdma = true` for device callbacks.
+    /// Export producer slots before attaching the pool. The synchronous module takes
     /// an exclusive loan until destruction. The context entry is temporary.
     ///
     /// # Safety

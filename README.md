@@ -8,6 +8,12 @@ The workspace contains the numerical library, the OpenBLAS backend, the FGN
 adapter, the shared-library bundle, and an opt-in CUDA Oxide backend for
 [all 88 scientific declarations](#cpu-and-cuda-algorithm-coverage).
 
+For PipeWire deployments, see [FGN buffer selection](docs/fgn-plugin.md#mapped-dma-buf-inputs-and-outputs)
+and [direct device processing](docs/fgn-plugin.md#direct-device-processing).
+The CUDA examples below can run with ordinary host input and output.
+Only applications that coordinate GPUDirect pools need the Linux
+`filtergraph-fgn/rdma` feature.
+
 ## Build and test
 
 The default build requires Rust, Make, a C compiler, and a Fortran compiler.
@@ -334,7 +340,8 @@ The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
 declarations. All 88 have CUDA Oxide execution paths through the Rust API.
 The default FGN library runs all 88 on CPU. The optional
 [CUDA FGN plugin](docs/fgn-plugin.md#cuda-nodes-in-a-pipewire-filter-chain)
-exposes 26 declarations to PipeWireAO. Select the library per node.
+exposes 31 scientific declarations plus the native `dual-controller-f32`
+adapter to PipeWireAO. Select the library per node.
 Hosts with the optional [execution group extension](docs/fgn-plugin.md#connected-cuda-replay)
 can replay compatible connected nodes in a single CUDA Graph.
 
