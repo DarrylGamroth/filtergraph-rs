@@ -14,9 +14,13 @@ cuda = [
     "dep:libloading",
     "dep:thiserror",
     "dep:rustix",
+    "dep:sha2",
 ]
 device-buffers = ["cuda"]
 cutile = ["cuda", "dep:cutile"]
+
+[build-dependencies]
+sha2 = { version = "0.10", optional = true }
 
 [dependencies]
 crossbeam-utils = { version = "0.8", optional = true }

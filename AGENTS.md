@@ -127,6 +127,11 @@ to CUDA Oxide device code.
 
 ### CUDA
 
+For CUDA, cuTile or all-features builds, follow the
+[kernel artifact guide](crates/filtergraph-cuda/kernels/README.md).
+Review kernel source and checksum changes together. Keep generated PTX
+out of Git. CPU-only builds require no artifact.
+
 Use device events around warmed work and Nsight Systems or CUPTI to locate
 copies, idle gaps, submission delays and hidden waits. Synchronize at the
 measurement boundary. Use Nsight Compute on a specific hot kernel when

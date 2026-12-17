@@ -1,32 +1,58 @@
 name: CUDA kernels
 
 on:
-  pull_request:
-    paths:
-      - 'crates/filtergraph-cuda/kernels/**'
-      - '.github/workflows/cuda-kernels.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'crates/filtergraph-cuda/kernels/**'
-      - '.github/workflows/cuda-kernels.yml'
   workflow_dispatch:
+  workflow_call:
+    outputs:
+      artifact:
+        description: PTX artifact for this run
+        value: ${{ jobs.rebuild.outputs.artifact }}
 
 permissions:
   contents: read
 
 jobs:
   rebuild:
-    name: Rebuild embedded PTX from Rust
+    name: Package CUDA Oxide PTX
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    outputs:
+      artifact: ${{ steps.package.outputs.artifact }}
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
-      - run: |
-          kernels=crates/filtergraph-cuda/kernels
-          sh "$kernels/build-ptx.sh" "$RUNNER_TEMP/oxide" "$RUNNER_TEMP/filtergraph.ptx"
-          cmp "$kernels/filtergraph.ptx" "$RUNNER_TEMP/filtergraph.ptx"
+      # Manual runs always rebuild. Cache only the device output, never the compiler.
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        if: github.event_name != 'workflow_dispatch'
+        id: ptx
+        with:
+          path: ${{ runner.temp }}/ptx/filtergraph.ptx
+          key: ptx-${{ hashFiles('crates/filtergraph-cuda/kernels/**', '.cargo/config.toml', '.github/workflows/cuda-kernels.yml') }}
+      - name: Compile kernels with the pinned toolchain
+        if: steps.ptx.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/ptx"
+          sh crates/filtergraph-cuda/kernels/build-ptx.sh "$RUNNER_TEMP/oxide" "$RUNNER_TEMP/ptx/filtergraph.ptx"
+      - name: Compute the artifact checksum
+        id: package
+        run: |
+          cd "$RUNNER_TEMP/ptx"
+          sha256sum filtergraph.ptx > filtergraph.ptx.sha256
+          echo "artifact=filtergraph-ptx-$(cut -d ' ' -f 1 filtergraph.ptx.sha256)" >> "$GITHUB_OUTPUT"
+          cat filtergraph.ptx.sha256 >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ steps.package.outputs.artifact }}
+          path: |
+            ${{ runner.temp }}/ptx/filtergraph.ptx
+            ${{ runner.temp }}/ptx/filtergraph.ptx.sha256
+          if-no-files-found: error
+          overwrite: true
+      # Upload first so maintainers can inspect intentional codegen changes.
+      - name: Verify the reviewed checksum
+        run: |
+          cd "$RUNNER_TEMP/ptx"
+          sha256sum --check "$GITHUB_WORKSPACE/crates/filtergraph-cuda/kernels/filtergraph.ptx.sha256"

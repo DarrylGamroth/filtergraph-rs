@@ -47,7 +47,11 @@ jobs:
           julia --startup-file=no --project="$project" "$julia_repo/.github/scripts/prepare_cpu_tests.jl"
           python3 scripts/check_julia_catalog.py "$julia_repo" --project "$project"
 
+  kernels:
+    uses: ./.github/workflows/cuda-kernels.yml
+
   coverage:
+    needs: kernels
     name: Tests and CPU coverage
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -66,6 +70,18 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+
+      - name: Download this run's PTX for the all-features build
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.kernels.outputs.artifact }}
+          path: ${{ runner.temp }}/ptx
+      - name: Verify the download before the CUDA build
+        run: |
+          cd "$RUNNER_TEMP/ptx"
+          cmp filtergraph.ptx.sha256 "$GITHUB_WORKSPACE/crates/filtergraph-cuda/kernels/filtergraph.ptx.sha256"
+          sha256sum --check filtergraph.ptx.sha256
+          echo "FILTERGRAPH_PTX=$RUNNER_TEMP/ptx/filtergraph.ptx" >> "$GITHUB_ENV"
 
       - name: Install build dependencies
         run: |

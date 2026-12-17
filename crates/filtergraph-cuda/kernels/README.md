@@ -6,26 +6,50 @@ native CUDA Oxide codegen backend from [NVIDIA/cuda-rust] at revision
 its LLVM tools to emit PTX ISA 7.0 for `sm_75`. The pinned backend requires
 `sm_75` for the normalization kernel's explicit round-to-nearest division.
 
-On Linux with Git, Rustup and a native linker, run this from the repository
-root to regenerate the embedded `filtergraph.ptx`.
+## Use the Actions artifact
+
+[GitHub Actions](../../../.github/workflows/cuda-kernels.yml) builds the
+device code and packages `filtergraph.ptx` and `filtergraph.ptx.sha256`
+together. The artifact name is `filtergraph-ptx-<SHA-256 of the PTX>`.
+From the repository root, use an authenticated GitHub CLI and GNU coreutils
+to fetch the artifact matching this checkout. An optional run ID selects a
+specific producer. To fetch from a fork, set `GH_REPO=owner/repository`.
+
+```sh
+sh crates/filtergraph-cuda/kernels/fetch-ptx.sh
+```
+
+The helper checks the sidecar and the bytes against the [reviewed
+checksum](filtergraph.ptx.sha256) before replacing the ignored local PTX.
+Run it again when the pin changes. For an offline machine, transfer the
+extracted PTX and set `FILTERGRAPH_PTX` to its absolute path. Cargo verifies
+the bytes against the same pin and embeds a verified copy in the CUDA
+library. It never fetches kernels. CPU builds skip this step. Running a
+built plugin requires neither a network connection nor a separate PTX file.
+
+## Rebuild or change kernels
+
+If the artifact has expired, dispatch **CUDA kernels** on the matching
+branch or tag. Manual runs always compile from source. Normal CI can reuse
+the PTX for identical device sources, manifests, build recipe and workflow.
+The producer uploads the generated checksum before comparing it with the
+pin so an intentional change is available for review even when CI fails.
+
+For a kernel change, inspect the output of the matching workflow run.
+Verify the new digest and update `filtergraph.ptx.sha256` in the same PR.
+Keep the generated PTX out of Git. To rebuild independently on Linux with
+Git, Rustup and a native linker, run
 
 ```sh
 sh crates/filtergraph-cuda/kernels/build-ptx.sh /var/tmp/filtergraph-oxide
+(cd crates/filtergraph-cuda/kernels && sha256sum --check filtergraph.ptx.sha256)
 ```
 
-The build needs network access to fetch the locked dependencies and toolchain
-on first use. The build directory holds the compiler checkout, isolated Rust
-toolchain and intermediate artifacts. Cargo uses its usual package cache. PTX
-generation does not require a CUDA toolkit or a GPU.
-
-To verify the embedded artifact without modifying it, build to a separate
-path and compare it byte for byte.
-
-```sh
-sh crates/filtergraph-cuda/kernels/build-ptx.sh /var/tmp/filtergraph-oxide \
-    /var/tmp/filtergraph-oxide/filtergraph.ptx
-cmp crates/filtergraph-cuda/kernels/filtergraph.ptx /var/tmp/filtergraph-oxide/filtergraph.ptx
-```
+The optional second argument to `build-ptx.sh` selects a different PTX
+output path. The first build downloads the pinned toolchain and locked
+dependencies. The build directory holds the compiler checkout, isolated
+toolchain and intermediates. Generation requires neither a GPU nor CUDA
+development headers.
 
 ## ML-LLOWFS inference
 

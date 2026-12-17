@@ -92,6 +92,7 @@ Install alongside the CPU plugin and render the existing four-node example
 with the CUDA library for every node.
 
 ```sh
+sh crates/filtergraph-cuda/kernels/fetch-ptx.sh
 python3 scripts/install_fgn_bundle.py --cuda --prefix "$HOME/.local"
 plugin="$HOME/.local/lib/pipewire-ao/filter-graph/libfiltergraph-fgn-cuda.so"
 sed "s|@FILTERGRAPH_FGN_PLUGIN@|$plugin|g" examples/shwfs-filter-chain.conf > shwfs-cuda.conf
@@ -701,7 +702,8 @@ shared library against the same C host. A host with
 pyramid priming and rejection of incomplete SCC pairs. The workspace
 all-features test runs the portable configuration check on hosts without a GPU.
 
-Run the full CUDA adapter suite with
+After [staging the verified PTX](../crates/filtergraph-cuda/kernels/README.md),
+run the full CUDA adapter suite with
 
 ```sh
 cargo test --release --locked -p filtergraph-fgn-bundle \
