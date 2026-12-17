@@ -776,6 +776,21 @@ that library preloaded. The test checks the stand-in marker before creating a po
 
 ### Direct device processing
 
+Use the [native device-loan API](https://github.com/DarrylGamroth/PipeWireAO/blob/4b9ab5c85f3146bdafc8f9f10915f89321582cc2/doc/dox/internals/ndarray-rdma.md)
+built with `-Dgpudirect=true`. The original 4.0.13 binary predates these
+symbols. A compatible host, the device entry point in **each** loaded
+plugin and a capable peer are separate requirements. Enabling the Rust
+`rdma` feature supplies coordinator bindings. It does not select a transport.
+
+For example, a packed 1024-element Float32 input and 64-element Float32
+output with two rotations and zero offsets use capacities
+`[4096, 256, 4096, 256]` in bytes. Export slots 0 and 2 to the producer
+before attachment. The module supplies slots 1 and 3. Include only active
+external data ports, omitting internal edges and fixed parameter inputs.
+Load the module inside `RdmaPool::with_fgn_context` as for staged execution,
+changing the module setting below. A configuration file alone cannot supply
+the process-local pool.
+
 Select `pipewireao.ndarray.device-rdma = true` alone with a scoped pool and
 synchronous execution. Build the host and bundle together against the
 `spa_fgn_prepare_device_v2` extension. The CPU bundle provides a device copy

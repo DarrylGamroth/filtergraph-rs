@@ -8,6 +8,12 @@ The workspace contains the numerical library, the OpenBLAS backend, the FGN
 adapter, the shared-library bundle, and an opt-in CUDA Oxide backend for
 [all 88 scientific declarations](#cpu-and-cuda-algorithm-coverage).
 
+For PipeWire deployments, see [FGN buffer selection](docs/fgn-plugin.md#mapped-dma-buf-inputs-and-outputs)
+and [direct device processing](docs/fgn-plugin.md#direct-device-processing).
+The CUDA examples below can run with ordinary host input and output.
+Only applications that coordinate GPUDirect pools need the Linux
+`filtergraph-fgn/rdma` feature.
+
 ## Build and test
 
 The default build requires Rust, Make, a C compiler, and a Fortran compiler.
