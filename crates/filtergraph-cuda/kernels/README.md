@@ -6,31 +6,53 @@ native CUDA Oxide codegen backend from [NVIDIA/cuda-rust] at revision
 its LLVM tools to emit PTX ISA 7.0 for `sm_75`. The pinned backend requires
 `sm_75` for the normalization kernel's explicit round-to-nearest division.
 
-## Use the Actions artifact
+## Build with the public PTX
 
-[GitHub Actions](../../../.github/workflows/cuda-kernels.yml) builds the
-device code and packages `filtergraph.ptx` and `filtergraph.ptx.sha256`
-together. The artifact name is `filtergraph-ptx-<SHA-256 of the PTX>`.
-From the repository root, use an authenticated GitHub CLI and GNU coreutils
-to fetch the artifact matching this checkout. An optional run ID selects a
-specific producer. To fetch from a fork, set `GH_REPO=owner/repository`.
+From the repository root, run
 
 ```sh
-sh crates/filtergraph-cuda/kernels/fetch-ptx.sh
+cargo build --locked --release -p filtergraph-cuda --features cuda
 ```
 
-The helper checks the sidecar and the bytes against the [reviewed
-checksum](filtergraph.ptx.sha256) before replacing the ignored local PTX.
-Run it again when the pin changes. For an offline machine, transfer the
-extracted PTX and set `FILTERGRAPH_PTX` to its absolute path. Cargo verifies
-the bytes against the same pin and embeds a verified copy in the CUDA
-library. It never fetches kernels. CPU builds skip this step. Running a
-built plugin requires neither a network connection nor a separate PTX file.
+The CUDA build script reads the [reviewed SHA-256](filtergraph.ptx.sha256).
+On a cache miss it downloads `filtergraph.ptx` from the public GitHub release
+`ptx-<SHA-256>` over HTTPS. No GitHub login or CLI is required. It checks the
+bytes before caching them and verifies cached files before embedding them.
+The trust anchor is the checksum in this checkout. The release also includes
+a checksum file for manual downloads.
+
+The cache defaults to `$CARGO_HOME/filtergraph-rs/ptx/<SHA-256>.ptx`
+(under `~/.cargo` when `CARGO_HOME` is unset). Set `FILTERGRAPH_PTX_CACHE` to an absolute
+directory to relocate it. A corrupt entry fails the build. Remove that
+entry and rebuild online to replace it. CPU-only builds skip PTX. The
+compiled plugin needs no network access or separate PTX at runtime.
+
+### Offline builds
+
+Run the CUDA build once online to populate the cache. `cargo fetch` alone
+only fetches Cargo dependencies. The PTX cache survives `cargo clean`.
+With dependencies available locally, run
+
+```sh
+CARGO_NET_OFFLINE=true cargo build --locked --offline --release -p filtergraph-cuda --features cuda
+```
+
+Set `CARGO_NET_OFFLINE=true` to prohibit downloads even on a cache miss.
+Cargo 1.100 does not pass the `--offline` flag through to build scripts.
+To supply a file directly, set `FILTERGRAPH_PTX` to its absolute path.
+This bypasses the cache and download. A missing or mismatched file fails
+the build even if a valid cache entry exists.
 
 ## Rebuild or change kernels
 
-If the artifact has expired, dispatch **CUDA kernels** on the matching
-branch or tag. Manual runs always compile from source. Normal CI can reuse
+[GitHub Actions](../../../.github/workflows/cuda-kernels.yml) packages the
+device code and checksum as `filtergraph-ptx-<SHA-256>`. Each CI run tests
+its own output via `FILTERGRAPH_PTX`. After the checks pass on upstream
+`main`, [CI](../../../.github/workflows/ci.yml) publishes new digests as
+public release assets and verifies both downloads anonymously. It leaves
+existing assets and the latest software release in place.
+
+Dispatch **CUDA kernels** to force a fresh compilation. Normal CI can reuse
 the PTX for identical device sources, manifests, build recipe and workflow.
 The producer uploads the generated checksum before comparing it with the
 pin so an intentional change is available for review even when CI fails.
@@ -43,6 +65,7 @@ Git, Rustup and a native linker, run
 ```sh
 sh crates/filtergraph-cuda/kernels/build-ptx.sh /var/tmp/filtergraph-oxide
 (cd crates/filtergraph-cuda/kernels && sha256sum --check filtergraph.ptx.sha256)
+export FILTERGRAPH_PTX="$PWD/crates/filtergraph-cuda/kernels/filtergraph.ptx"
 ```
 
 The optional second argument to `build-ptx.sh` selects a different PTX

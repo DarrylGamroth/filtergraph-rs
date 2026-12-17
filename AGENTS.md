@@ -127,8 +127,9 @@ to CUDA Oxide device code.
 
 ### CUDA
 
-For CUDA, cuTile or all-features builds, follow the
-[kernel artifact guide](crates/filtergraph-cuda/kernels/README.md).
+CUDA builds download and verify the pinned public PTX automatically.
+For offline builds or unpublished kernels, follow the
+[kernel guide](crates/filtergraph-cuda/kernels/README.md).
 Review kernel source and checksum changes together. Keep generated PTX
 out of Git. CPU-only builds require no artifact.
 

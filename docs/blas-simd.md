@@ -232,8 +232,7 @@ shape retain it. Replay never compiles, times candidates or selects kernels.
 Rebuilding the node measures again. Check end-to-end deadlines separately.
 
 To test every candidate, including group rebinding, on a CUDA host with
-one-warp compiler support, [stage the PTX](../crates/filtergraph-cuda/kernels/README.md)
-and run
+one-warp compiler support, run
 
 ```sh
 cargo test --locked -p filtergraph-cuda --features cutile --lib \
