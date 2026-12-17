@@ -248,6 +248,56 @@ pub(crate) fn copy_device_history<T: DeviceCopy>(
     Ok(submission?)
 }
 
+/// Check one registration covering the entire input. Probing both endpoints
+/// alone also accepts two separately pinned regions with a pageable gap.
+pub(crate) fn pinned_input(stream: &Stream, input: &[u8]) -> Result<bool, DriverError> {
+    stream.context().bind_to_thread()?;
+    let address = input.as_ptr() as cuda::CUdeviceptr;
+    let mut kind: cuda::CUmemorytype = 0;
+    let mut base: cuda::CUdeviceptr = 0;
+    let mut size: usize = 0;
+    let mut attributes = [
+        cuda::CUpointer_attribute_enum_CU_POINTER_ATTRIBUTE_MEMORY_TYPE,
+        cuda::CUpointer_attribute_enum_CU_POINTER_ATTRIBUTE_RANGE_START_ADDR,
+        cuda::CUpointer_attribute_enum_CU_POINTER_ATTRIBUTE_RANGE_SIZE,
+    ];
+    let mut outputs = [
+        ptr::from_mut(&mut kind).cast(),
+        ptr::from_mut(&mut base).cast(),
+        ptr::from_mut(&mut size).cast(),
+    ];
+    // SAFETY: Each attribute has the corresponding driver output type.
+    // CUDA writes these local variables during the call. Unregistered
+    // host addresses return default attributes in the plural query.
+    unsafe {
+        cuda::cuPointerGetAttributes(
+            attributes.len() as u32,
+            attributes.as_mut_ptr(),
+            outputs.as_mut_ptr(),
+            address,
+        )
+    }
+    .result()?;
+    Ok(kind == cuda::CUmemorytype_enum_CU_MEMORYTYPE_HOST
+        && !input.is_empty()
+        && address >= base
+        && input.len() <= size
+        && address - base <= (size - input.len()) as u64)
+}
+
+/// # Safety
+/// The device destination must be idle and cover this page-locked input.
+/// No reference to the borrowed source may survive the synchronous copy.
+pub(crate) unsafe fn upload_registered(
+    dst: cuda::CUdeviceptr,
+    input: &[u8],
+    stream: &Stream,
+) -> Result<(), DriverError> {
+    stream.context().bind_to_thread()?;
+    // SAFETY: The caller validated both extents and the complete registration.
+    unsafe { cuda::cuMemcpyHtoD_v2(dst, input.as_ptr().cast(), input.len()) }.result()
+}
+
 /// # Safety
 /// `src` and `dst` must cover `len` elements and remain alive until completion.
 /// The pinned host source must stay unchanged, and the device destination is exclusively

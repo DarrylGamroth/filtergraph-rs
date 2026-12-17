@@ -50,6 +50,7 @@ struct Buffers<I = f32> {
     coordinates: DeviceBuffer<[f32; 2]>,
     calibration: DeviceBuffer<[f32; 4]>,
     weights: DeviceBuffer<f32>,
+    lanes_per_region: usize,
     active: DeviceBuffer<u8>,
     flux: [DeviceBuffer<f32>; 2],
     validity: [DeviceBuffer<u8>; 2],
@@ -61,7 +62,7 @@ impl<I> Bindings for Buffers<I> {
     const CHECK_STATUS: bool = false;
 
     fn launch_lanes(&self) -> Option<usize> {
-        Some(self.calibration.len())
+        Some(self.calibration.len() * self.lanes_per_region)
     }
 
     fn companion_arguments(
@@ -145,18 +146,39 @@ fn prepare<I: DeviceCopy>(
     } else {
         (input_len, None)
     };
-    ResidentVector::prepare_with_companion(
+    // Preserve the ordered unweighted sum, including for large single-centroid
+    // sensors. Weighted windows require a fused update and retain their kernel.
+    let (kernel, lanes_per_region) = if pixels.is_some() {
+        if !calibration.weights.is_empty() {
+            return Err(Error::Invalid("raw calibrated windows must be unweighted"));
+        }
+        (("calibrated_centroid_u16", 32), 32usize)
+    } else if regions == 1
+        && calibration.weights.is_empty()
+        && calibration.coordinates.len() >= 32
+        && geometry.row_stride == 0
+        && calibration.origins == [0]
+        && input_len == calibration.coordinates.len()
+    {
+        (("ordered_centroid_f32", 256), 256)
+    } else {
+        (("centroid_f32", crate::graph::operations::THREADS), 1)
+    };
+    let extent = largest_input_or_auxiliary_port.max(
+        regions
+            .checked_mul(lanes_per_region)
+            .ok_or(Error::Invalid("window grid overflow"))?,
+    );
+    ResidentVector::capture(
         device,
-        largest_input_or_auxiliary_port,
+        extent,
         2 * regions,
-        if pixels.is_some() {
-            "calibrated_centroid_u16"
-        } else {
-            "centroid_f32"
-        },
+        kernel,
         companion,
+        None,
         |stream, _| {
             Ok(Buffers {
+                lanes_per_region,
                 input: DeviceBuffer::zeroed(stream, input_len)?,
                 pixels: if let Some(plan) = pixels {
                     let (flat, background): (&[f32], &[f32]) = if plan.is_neutral() {
@@ -271,6 +293,15 @@ pub(super) fn region_calibration(plan: &ShackHartmannImagePlan<f32>) -> Vec<[f32
 }
 
 impl CudaCenterOfGravity {
+    pub(crate) fn group_step(
+        &self,
+        phase: crate::group::Phase,
+    ) -> Result<crate::group::Step<'_>, Error> {
+        let mut step = self.centroid_step(phase)?;
+        step.validity = Some(slice(&self.replay.prepared.buffers.validity[phase.slot]));
+        Ok(step)
+    }
+
     /// Prepare the detector coordinates and scalar properties.
     pub fn new(device: usize, plan: &CenterOfGravityPlan<f32>) -> Result<Self, Error> {
         let coordinates = coordinates(plan.x_coordinates(), plan.y_coordinates());
@@ -578,7 +609,30 @@ impl CudaShackHartmannWeightedCentroid {
 /// Raw UInt16 input with calibration performed at each centroid window load.
 pub type CudaCalibratedShackHartmannImage = CudaCentroid<ShackHartmannImagePlan<f32>, u16>;
 
+impl<P, I: DeviceCopy> CudaCentroid<P, I> {
+    fn centroid_step(&self, phase: crate::group::Phase) -> Result<crate::group::Step<'_>, Error> {
+        self.replay.ensure_healthy()?;
+        let p = &*self.replay.prepared;
+        let slot = phase.slot;
+        let output = &p.outputs[slot];
+        let mut step = crate::group::Step::new(&p.stream, slice(&p.buffers.input), slice(output));
+        step.kernels.push((
+            &p.function,
+            p.grid,
+            p.buffers.arguments(slot, None, output, &p.status),
+        ));
+        Ok(step)
+    }
+}
+
 impl CudaCalibratedShackHartmannImage {
+    pub(crate) fn group_step(
+        &self,
+        phase: crate::group::Phase,
+    ) -> Result<crate::group::Step<'_>, Error> {
+        self.centroid_step(phase)
+    }
+
     /// Capture immutable raw calibration in the image plan's detector layout.
     /// Prepare a new capture when either calibration plane changes.
     pub fn new(

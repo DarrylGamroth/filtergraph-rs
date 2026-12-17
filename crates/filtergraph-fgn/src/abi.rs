@@ -126,6 +126,9 @@ pub const META_PROPAGATION_REPLACE: u32 = 2;
 pub const META_PROPAGATION_DROP: u32 = 3;
 pub const META_HEADER_DISCONT: u32 = 1 << 0;
 pub const META_HEADER_CORRUPTED: u32 = 1 << 1;
+pub const META_HEADER_GAP: u32 = 1 << 4;
+pub const CHUNK_CORRUPTED: i32 = 1;
+pub const CHUNK_EMPTY: i32 = 1 << 1;
 pub const META_HEADER_MARKER: u32 = 1 << 2;
 pub const TIME_INVALID: i64 = i64::MIN;
 

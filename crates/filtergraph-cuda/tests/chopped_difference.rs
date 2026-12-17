@@ -334,3 +334,109 @@ fn fused_residual_commits_history_independently_of_publication() {
         assert!(accepted >= 3);
     }
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn captured_chop_rejects_without_advancing_the_controller() {
+    use filtergraph_algorithms::{
+        LeakyIntegratorPlan, PixelSelectionPlan, SccChoppedResidualPlan,
+        SccPixelResidualError as Reject, SccPixelResidualPlan,
+    };
+    use filtergraph_cuda::{
+        CudaExecutionGroup,
+        CudaGroupInput::{External, Link},
+        CudaGroupNode, CudaGroupStage as Stage, CudaLeakyIntegrator, CudaSccChoppedResidual,
+    };
+    let chop = ChoppedImageDifferenceF32::prepare(ChoppedImageDifferenceF32Configuration {
+        pixel_count: 2,
+        trigger_high_is_fringed: true,
+        input_schema: "test/image-f32/1".into(),
+        require_acquisition_identity: true,
+    })
+    .unwrap();
+    let plan = SccChoppedResidualPlan::new(
+        PixelSelectionPlan::new((1, 2), [true; 2]).unwrap(),
+        *chop.plan(),
+        SccPixelResidualPlan::new([0.; 2], [true; 2], 1.).unwrap(),
+    )
+    .unwrap();
+    let controller = LeakyIntegratorPlan::new(2., 1.).unwrap();
+    let mut group = CudaExecutionGroup::new(
+        0,
+        vec![
+            CudaGroupNode {
+                stage: Stage::Chopped(Box::new(CudaSccChoppedResidual::new(0, &plan).unwrap())),
+                inputs: vec![External],
+                outputs: vec![false],
+            },
+            CudaGroupNode {
+                stage: Stage::Leaky(Box::new(
+                    CudaLeakyIntegrator::new(0, &controller, 2, 0.).unwrap(),
+                )),
+                inputs: vec![Link { node: 0, port: 0 }],
+                outputs: vec![true],
+            },
+        ],
+    )
+    .unwrap();
+    // The invalid exposure poisons its own and the following pair. Their
+    // raw optical history advances independently of the accepted integral.
+    for (seq, value, expected) in [
+        (1, 3., None),
+        (2, 1., Some(2.)),
+        (3, f32::NAN, None),
+        (4, 1., None),
+        (5, 4., Some(5.)),
+    ] {
+        let kind = if seq % 2 == 1 {
+            Kind::Fringed
+        } else {
+            Kind::Unfringed
+        };
+        let sample = optical(seq, 1, kind);
+        group.stage_chopped(&[value, 0.]).unwrap();
+        let result = group.commit_chopped(Some(sample));
+        if let Some(expected) = expected {
+            result.unwrap();
+            assert_eq!(group.output(1, 0), Some(&[2. * expected, 0.][..]));
+            group.stage_chopped(&[99.; 2]).unwrap();
+            assert!(matches!(
+                group.commit_chopped(Some(sample)),
+                Err(Error::ChoppedImageDifference(Disposition::SequenceInvalid))
+            ));
+        } else {
+            let rejection = if seq == 1 {
+                Reject::IncompletePair
+            } else {
+                Reject::InsufficientValidPixels
+            };
+            assert!(matches!(result,Err(Error::SccPixelResidual(r)) if r==rejection));
+        }
+        assert!(group.output(1, 0).is_none());
+        assert!(group.commit_chopped(Some(sample)).is_err());
+    }
+    // A finite residual can still overflow the downstream integrator.
+    // Keep the admitted pair and retry only the suffix in member order.
+    group.stage_chopped(&[-f32::MAX, 0.]).unwrap();
+    group
+        .commit_chopped(Some(optical(6, 1, Kind::Unfringed)))
+        .unwrap();
+    assert!(group.uses_standalone());
+    let mut residual = [0.; 2];
+    group.download_detector(&mut residual).unwrap();
+    assert_eq!(residual, [f32::MAX, 0.]);
+    group.stage_chopped(&[-f32::MAX, 0.]).unwrap();
+    assert!(
+        !group
+            .commit_chopped(Some(optical(7, 1, Kind::Fringed)))
+            .unwrap()
+    );
+    group.download_detector(&mut residual).unwrap();
+    assert_eq!(residual, [0.; 2]);
+    group.reset();
+    group.stage_chopped(&[1.; 2]).unwrap();
+    assert!(matches!(
+        group.commit_chopped(Some(optical(1, 1, Kind::Fringed))),
+        Err(Error::SccPixelResidual(Reject::IncompletePair))
+    ));
+}

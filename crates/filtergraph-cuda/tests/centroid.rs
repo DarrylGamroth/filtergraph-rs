@@ -505,3 +505,90 @@ fn calibrated_windows_ignore_trailing_detector_padding() {
     gpu.download_flux(&mut result).unwrap();
     assert_eq!(result, flux);
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn ordered_centroid_includes_the_partial_tile_and_preserves_threshold_decisions() {
+    // Each unit increment rounds away at 2^24. Summing the tail first
+    // would exceed this threshold and incorrectly accept the first sample.
+    const N: usize = 257;
+    let mut x = [0.; N];
+    x[N - 1] = 1.;
+    let plan = CenterOfGravityPlan::new(x, [0.; N], [0.; 2], None, 16_777_218.).unwrap();
+    let mut gpu = CudaCenterOfGravity::new(0, &plan).unwrap();
+    let mut pixels = [1.; N];
+    pixels[0] = 16_777_216.;
+    for tail in [1., 2., f32::NAN, 4.] {
+        pixels[N - 1] = tail;
+        let expected = center_of_gravity(&plan, &pixels);
+        assert_eq!(expected.2, tail >= 2.);
+        gpu.upload_input(&pixels).unwrap();
+        gpu.process().unwrap();
+        let (mut xy, mut flux, mut valid) = ([0.; 2], [0.], [0]);
+        gpu.download_centroid_offset(&mut xy).unwrap();
+        gpu.download_flux(&mut flux).unwrap();
+        gpu.download_validity(&mut valid).unwrap();
+        assert_f32(&xy, &expected.0);
+        assert_f32(&flux, &[expected.1]);
+        assert_eq!(valid, [u8::from(expected.2)]);
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn calibrated_window_fallback_preserves_the_private_measurement() {
+    use filtergraph_algorithms::{LeakyIntegratorPlan, PixelCalibrationPlan, ShackHartmannOutput};
+    use filtergraph_cuda::{
+        CudaCalibratedShackHartmannImage, CudaExecutionGroup,
+        CudaGroupInput::{External, Link},
+        CudaGroupNode, CudaGroupStage as Stage, CudaLeakyIntegrator,
+    };
+    let plan = ShackHartmannImagePlan::from_detector_regions(
+        (1, 33),
+        (1, 33),
+        &[(0, 0)],
+        1.,
+        0.,
+        0.,
+        None,
+        None,
+    )
+    .unwrap();
+    let cal = PixelCalibrationPlan::new([1.; 33], [0.; 33]).unwrap();
+    let gain = LeakyIntegratorPlan::new(f32::MAX, 1.).unwrap();
+    let mut group = CudaExecutionGroup::new(
+        0,
+        vec![
+            CudaGroupNode {
+                stage: Stage::Windows(Box::new(
+                    CudaCalibratedShackHartmannImage::new(0, &plan, &cal).unwrap(),
+                )),
+                inputs: vec![External],
+                outputs: vec![false],
+            },
+            CudaGroupNode {
+                stage: Stage::Leaky(Box::new(CudaLeakyIntegrator::new(0, &gain, 2, 0.).unwrap())),
+                inputs: vec![Link { node: 0, port: 0 }],
+                outputs: vec![true],
+            },
+        ],
+    )
+    .unwrap();
+    for site in [32, 0] {
+        let mut raw = [0; 33];
+        raw[site] = 4;
+        let (mut expected, mut flux, mut valid) = ([0.; 2], [0.], [false]);
+        plan.process_calibrated(
+            ShackHartmannOutput::new(&mut expected, &mut flux, &mut valid).unwrap(),
+            &cal,
+            &raw,
+        )
+        .unwrap();
+        group.measure_windows(&raw).unwrap();
+        assert!(group.uses_standalone());
+        let mut slopes = [0.; 2];
+        group.download_detector(&mut slopes).unwrap();
+        assert_f32(&slopes, &expected);
+        assert!(group.output(1, 0).is_none());
+    }
+}

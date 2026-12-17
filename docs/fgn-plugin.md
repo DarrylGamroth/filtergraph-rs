@@ -108,8 +108,9 @@ cargo build --release --locked -p filtergraph-fgn-bundle \
 
 The artifact is `release/examples/libfiltergraph_fgn_cuda.so` under the Cargo
 target directory. The host process must be able to load the CUDA driver and
-cuBLAS. It uses CUDA ordinal 0, so select the visible device before starting
-the host. The CPU library and its default build dependencies are unchanged.
+cuBLAS. Single-algorithm nodes use CUDA ordinal 0. Select the visible device
+before starting the host. The dual controller also accepts a device ordinal
+at preparation. The default CPU build requires no CUDA dependencies.
 
 Use `--features cutile` in place of `--features cuda` in this command to
 enable [feedback autotuning](blas-simd.md#optional-cuda-feedback-tuning)
@@ -122,6 +123,7 @@ real-time control loop.
 | Sensing | `pyramid-pupil-image-f32`, `shack-hartmann-image-f32`, `chopped-image-difference-f32`, `scc-pixel-residual-f32` |
 | Reconstruction | `pwfs-pupil-reconstructor-f32`, `shwfs-reconstructor-f32`, `dense-vector-reconstructor-f32` |
 | Progressive reconstruction | `pwfs-row-reconstructor-f32`, `pwfs-readout-reconstructor-f32`, `shwfs-row-reconstructor-f32`, `shwfs-readout-reconstructor-f32` |
+| Independent camera control | [`dual-controller-f32`](#two-cameras-sharing-a-mirror) |
 | Control | `leaky-integrator-f32`, `closed-loop-correction-f32`, `closed-loop-integrator-f32`, `biquad-cascade-f32`, `vector-linear-combination-f32`, `vector-offset-f32` |
 | Mirror projection and feedback | `controller-to-vdm-f32`, `vdm-shape-offset-f32`, `vdm-to-pdm-f32`, `pdm-feedback-to-vdm-f32`, `vdm-feedback-to-controller-f32` |
 | Command | `pdm-system-flat-f32`, `pdm-engineering-offset-f32`, `pdm-command-f32`, `tip-tilt-command-f32` |
@@ -219,10 +221,108 @@ admitted exposure and withhold the residual at its ordinary callback.
 The private host port buffers may remain reserved.
 
 The host only offers a sample-rejecting group when it covers the full graph.
-Downstream nodes such as a dense reconstructor can follow the prefix. They
-execute their usual callbacks, including a host transfer at the boundary for
-CUDA. The host freezes runtime updates for the entire admitted group until
-reconstruction. Leave grouping off if those updates are needed.
+The CUDA plugin captures the detector and supported downstream operations
+in one graph when only the primary slopes or residual vector feeds the
+suffix and all detector outputs are private. The measurement stays on the
+device through reconstruction, control, mirror projection and feedback.
+Each exposure needs one replay, one completion wait and readback of the
+requested outputs and status. The host selects the prebuilt chop role
+after checking exposure metadata. A visible detector output or unsupported
+suffix retains the original prefix and its host boundary.
+
+For Classic, a warp loads and calibrates each window in tiles of 32 pixels.
+The warp adds rounded terms in detector order, including a partial final
+tile. This preserves the flux threshold decision. Weighted centroid updates
+retain their fused arithmetic.
+
+Rejected pairs never advance the integrator. A numerical error later in
+the chain returns the private measurement to the ordinary member callbacks
+so they report the failing operation in order. An already admitted SCC
+exposure is never paired twice. A full reset restores captured replay.
+The host freezes runtime updates for the admitted group until reconstruction.
+Leave grouping off if those updates are needed.
+
+### Two cameras sharing a mirror
+
+Both stock libraries export `dual-controller-f32`. Use one ndarray node
+with `independent-inputs = true` on the surrounding FGN graph. Connect
+`scc` and `low-order` as independent, packed row-major FP32 images and
+`demanded` as a conditional FP32 command. Both cameras supply a Header
+and acquisition identity. SCC also supplies exposure duration and
+optical chopping. The command has its own nonzero 16-byte `domain`,
+generation and sequence. Negotiate reference timestamp storage on the
+output when the cameras provide it. An empty output has no command.
+The node owns the feedback delay, so no external feedback link is needed.
+
+Set the calibration in the node configuration before activation. The
+[small native fixture](../crates/filtergraph-fgn/tests/dual_controller.h)
+shows a complete two-mode setup for both libraries.
+
+* Each detector specifies `shape`, `schema`, a row-major selection `mask`
+  and an optional `rate`. The command rate is the top-level `rate`.
+* `reference_difference` uses the selected SCC pixel order. The low-order
+  `x` and `y` arrays use the selected low-order pixel order. Set `origin`,
+  `flux_threshold` and optionally `pixel_threshold` in that calibration.
+* `controls` lists SCC then low order. Each entry supplies a reconstruction,
+  modal reference, gain, pole, anti-windup gain, command projection and
+  feedback selector. Matrices use the dense reconstructor configuration
+  with initial coefficients. The shared `feedback` maps constraint residuals
+  to modes before the two selectors.
+* `full_size`, `active_to_full`, `pdm_to_vdm`, `shape_offset` and
+  `vdm_to_pdm` define the shared mirror. `command` uses the PDM command
+  configuration. Rebuild the instance for a calibration change.
+
+For direct library use, prepare a `DualControlPlan` and pass it to
+`CpuDualStages::new` or
+`CudaDualStages::new`. Construct a `DualController` with a dedicated
+command domain. Pass each newly available exposure to `process` in SCC
+and low-order order, using `None` for an absent camera. Each call returns
+at most one command, with both contributing exposure records. Do not
+unconditionally publish the last command when the result is `None`.
+
+Each branch retains its correction. Duplicate, stale and corrupt arrivals
+are ignored. FGN also skips media gaps and empty or corrupt chunks per
+input, even with a full-size payload. SCC priming alone produces no command. A simultaneous
+low-order measurement can still drive the mirror. An invalid centroid
+holds that branch. Only a successful shared mirror step returns updated
+constraint feedback to the two integrators. A stage error stops the
+composition until reset. A device fault requires a new controller.
+
+CUDA prepares separate replays for the two independent branches and the
+shared mirror. Each camera uploads one admitted image and reads status.
+Corrections and delayed feedback stay resident. Only the mirror replay
+reads the demanded command. The caller controls camera arrival timing.
+For the CUDA library, `device` selects one visible device ordinal (default
+zero). `host_centroid = true` selects `CudaDualStages::with_host_centroid`.
+It computes the ordered low-order measurement on CPU and uploads two
+offsets and the validity flag in three words. The SCC and both control
+loops still run on CUDA. The default pure CUDA path computes the two
+moments and flux in separate warps, preserving the selected pixel order
+and separately rounded products. The CPU library accepts only default
+CUDA settings.
+
+For rotating CUDA input pools, set `pipewireao.cuda-input-device = 0` on the
+receiving PipeWireAO filter and `registered_inputs = true` on the CUDA node.
+Use the same visible ordinal as `device`. Both options default to off.
+Registration is independent of the calibration and camera dimensions.
+The plugin checks that the whole payload is inside one pinned range, then
+finishes the host-to-device copy before graph launch. This removes a CPU
+copy. The synchronous transfer can wait on other CUDA work, so qualify it
+on the intended host before relying on a control deadline. Ordinary or
+partially registered inputs retain private staging.
+
+The reusable library entry points are `CudaExecutionGroup::with_registered_inputs`
+and `CudaDualStages::with_registered_inputs`. Keep each complete source stable
+through synchronous processing. The split `stage_chopped` interface, packed
+pupil windows and worker handoffs retain owned staging. Use `process_chopped`
+to admit and finish a chopped exposure within one borrow.
+
+One dual instance executes synchronously on a single device. To use
+several GPUs, place independent instances on different devices. Separate
+PipeWire processes can also select different visible devices. Ordinary
+FGN links between CPU and GPU instances pass through host buffers. This
+does not split one shared feedback loop across devices or arrange peer
+copies.
 
 ### Connected CUDA replay
 

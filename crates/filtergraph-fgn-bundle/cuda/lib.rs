@@ -5,6 +5,9 @@ mod adapter;
 mod context;
 #[cfg(test)]
 mod context_tests;
+#[path = "../src/dual.rs"]
+mod dual;
+mod dual_backend;
 mod group;
 mod pixel_backend;
 #[path = "../src/pixels.rs"]
@@ -54,6 +57,7 @@ filtergraph_fgn::export_algorithm_declarations!(
         Cuda<BiquadCascadeF32>,
         Cuda<TipTiltCommandF32>,
     ],
+    native: [filtergraph_fgn::DeclaredPlugin<dual::DualControllerF32>],
 );
 
 macro_rules! detector {

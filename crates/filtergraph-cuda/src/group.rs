@@ -2,6 +2,9 @@
 //! Capture is cold work. A phase selects the same candidate slot in every
 //! double-buffered operation, leaving the previous publication untouched.
 mod dependencies;
+#[forbid(unsafe_code)]
+mod dual;
+pub use dual::CudaDualStages;
 mod pupil_gemv;
 mod pupil_ingress;
 mod readback;
@@ -50,6 +53,12 @@ pub enum CudaGroupInput {
 /// Prepared operations supported by connected replay. The group starts with
 /// construction history and owns these devices exclusively through completion.
 pub enum CudaGroupStage {
+    /// Private calibrated windows, exposing only interleaved slopes.
+    Windows(Box<crate::CudaCalibratedShackHartmannImage>),
+    /// Private selection, validity, chop and residual. Requires metadata admission.
+    Chopped(Box<crate::CudaSccChoppedResidual>),
+    /// Center of gravity of an already selected detector region.
+    Centroid(Box<crate::CudaCenterOfGravity>),
     Calibration(Box<CudaHostGraph<u16, f32>>),
     Copy(Box<CudaHostGraph<f32, f32>>),
     Selection(Box<CudaHostGraph<f32, f32>>),
@@ -221,6 +230,7 @@ pub(crate) struct Step<'a> {
     input: Slice,
     pub(crate) second_input: Option<Slice>,
     pub(crate) feedback: Option<Slice>,
+    pub(crate) validity: Option<Slice>,
     pub(crate) outputs: Vec<Slice>,
     // Auxiliary device publication, with its extent in bytes.
     pub(crate) auxiliary_publication: Option<PublicationSpan>,
@@ -236,6 +246,7 @@ impl<'a> Step<'a> {
             input,
             second_input: None,
             feedback: None,
+            validity: None,
             outputs: vec![output],
             auxiliary_publication: None,
             status: None,
@@ -275,6 +286,10 @@ impl<'a> Step<'a> {
             }
         }
         for gemv in &mut self.gemvs {
+            if gemv.output == from {
+                gemv.output = to;
+                used = true;
+            }
             if gemv.input == from {
                 gemv.input = to;
                 used = true;
@@ -295,8 +310,12 @@ impl CudaGroupStage {
         gemv: Option<&'a GroupGemv>,
         bounded_pupil_input: bool,
         ingress: Option<&PupilIngress>,
+        mode: u32,
     ) -> Result<Step<'a>, Error> {
         match self {
+            Self::Centroid(d) => d.group_step(phase),
+            Self::Windows(d) => d.group_step(phase),
+            Self::Chopped(d) => d.group_step(phase, mode),
             Self::Calibration(d) => {
                 let mut step = d.group_step(true)?;
                 if let Some(ingress) = ingress {
@@ -357,6 +376,7 @@ impl CudaGroupStage {
 
     fn reset(&mut self) {
         match self {
+            Self::Chopped(d) => d.reset(),
             Self::Pupils(d) => d.reset(),
             Self::Controller(d) => d.reset(),
             Self::Leaky(d) => d.reset(),
@@ -379,7 +399,12 @@ impl CudaGroupStage {
             Self::Projection(d) => d.group_publication_slot(),
             Self::Offset(d) => d.group_publication_slot(),
             Self::Command(d) => d.replay.group_publication_slot(),
-            Self::Calibration(_) | Self::Copy(_) | Self::Selection(_) => None,
+            Self::Centroid(_)
+            | Self::Windows(_)
+            | Self::Chopped(_)
+            | Self::Calibration(_)
+            | Self::Copy(_)
+            | Self::Selection(_) => None,
         }
     }
 
@@ -396,12 +421,20 @@ impl CudaGroupStage {
             Self::Projection(d) => d.accept_group_slot(slot),
             Self::Offset(d) => d.accept_group_slot(slot),
             Self::Command(d) => d.replay.accept_group_slot(slot),
-            Self::Calibration(_) | Self::Copy(_) | Self::Selection(_) => {}
+            Self::Centroid(_)
+            | Self::Windows(_)
+            | Self::Chopped(_)
+            | Self::Calibration(_)
+            | Self::Copy(_)
+            | Self::Selection(_) => {}
         }
     }
 
     fn device(&mut self) -> &mut (dyn Any + Send) {
         match self {
+            Self::Centroid(d) => d.as_mut(),
+            Self::Windows(d) => d.as_mut(),
+            Self::Chopped(d) => d.as_mut(),
             Self::Calibration(d) => d.as_mut(),
             Self::Copy(d) | Self::Selection(d) => d.as_mut(),
             Self::Pupils(d) => d.as_mut(),
@@ -419,10 +452,20 @@ impl CudaGroupStage {
     }
 }
 
+enum FrameInput<'a> {
+    Staged,
+    Registered(&'a [u8]),
+}
+
 struct Boundary {
+    // Retain cross-stage storage until every captured executable is destroyed.
+    dual: Option<dual::Binding>,
     resident: Option<Slice>,
     raw: bool,
     input: PinnedHostBuffer<u8>,
+    // A varying host source is uploaded before replay.
+    // This address belongs to the first device operation, never to a caller.
+    upload: Option<u64>,
     status: DeviceBuffer<u32>,
     readback: Option<Readback>,
     sizes: Vec<usize>,
@@ -431,7 +474,10 @@ struct Boundary {
 
 impl Boundary {
     fn new(stream: &Arc<Stream>, nodes: &[CudaGroupNode], first: &Step<'_>) -> Result<Self, Error> {
-        let raw = matches!(nodes[0].stage, CudaGroupStage::Calibration(_));
+        let raw = matches!(
+            nodes[0].stage,
+            CudaGroupStage::Calibration(_) | CudaGroupStage::Windows(_)
+        );
         let bytes = first.input[1] as usize
             * if raw {
                 size_of::<u16>()
@@ -439,9 +485,11 @@ impl Boundary {
                 size_of::<f32>()
             };
         Ok(Self {
+            dual: None,
             resident: None,
             raw,
             input: pinned(stream.context(), bytes)?,
+            upload: None,
             status: DeviceBuffer::zeroed(stream, nodes.len())?,
             readback: None,
             sizes: Vec::new(),
@@ -468,7 +516,14 @@ impl Boundary {
                 CudaGroupStage::Copy(_) | CudaGroupStage::Selection(_)
             ) && step.kernels.is_empty();
             if step.stream.context().cu_ctx() != self.status.stream().context().cu_ctx()
-                || (index != 0 && matches!(node.stage, CudaGroupStage::Calibration(_)))
+                || (index != 0
+                    && matches!(
+                        node.stage,
+                        CudaGroupStage::Calibration(_)
+                            | CudaGroupStage::Windows(_)
+                            | CudaGroupStage::Chopped(_)
+                    ))
+                || (step.validity.is_some() && matches!(node.stage, CudaGroupStage::Controller(_)))
                 || node.inputs.len()
                     != 1 + usize::from(step.feedback.is_some())
                         + usize::from(step.second_input.is_some())
@@ -605,7 +660,7 @@ impl Boundary {
             // SAFETY: The validated root determines both spans. Each status
             // operand points at one word of this retained allocation.
             unsafe {
-                if self.resident.is_none() {
+                if self.resident.is_none() && self.upload.is_none() {
                     memcpy_htod_async(
                         steps[0].input[0],
                         self.input.as_ptr(),
@@ -798,6 +853,7 @@ pub struct CudaExecutionGroup {
     reset_members: Vec<bool>,
     n_reset_members: usize,
     reentry: bool,
+    chopped_staged: bool,
 }
 
 impl Drop for CudaExecutionGroup {
@@ -819,7 +875,14 @@ impl CudaExecutionGroup {
     /// Only the first stage may read an external data input. Projected feedback
     /// edges are delayed by one accepted frame.
     pub fn new(device: usize, nodes: Vec<CudaGroupNode>) -> Result<Self, Error> {
-        Self::prepare(device, nodes, None, false)
+        Self::prepare(device, nodes, None, false, None, false)
+    }
+
+    /// Allow synchronous calls to borrow a contiguous page-locked input
+    /// through completion. Ordinary memory, packed ingress, split staging
+    /// and worker submissions continue to use private storage.
+    pub fn with_registered_inputs(device: usize, nodes: Vec<CudaGroupNode>) -> Result<Self, Error> {
+        Self::prepare(device, nodes, None, false, None, true)
     }
 
     /// Bind a progressive reconstruction directly to a controller. Only a
@@ -837,7 +900,7 @@ impl CudaExecutionGroup {
         ) {
             return Err(Error::Invalid("expected a controller after the readout"));
         }
-        Self::prepare(device, nodes, Some(readout), visible)
+        Self::prepare(device, nodes, Some(readout), visible, None, false)
     }
 
     fn prepare(
@@ -845,9 +908,25 @@ impl CudaExecutionGroup {
         mut nodes: Vec<CudaGroupNode>,
         mut readout: Option<Box<CudaProgressiveReadout>>,
         visible: bool,
+        dual: Option<dual::Binding>,
+        registered_inputs: bool,
     ) -> Result<Self, Error> {
         if nodes.len() < 2 {
             return Err(Error::Invalid("a group requires at least two operations"));
+        }
+        let modes = if matches!(nodes[0].stage, CudaGroupStage::Chopped(_)) {
+            3
+        } else {
+            1
+        };
+        if matches!(
+            nodes[0].stage,
+            CudaGroupStage::Chopped(_) | CudaGroupStage::Windows(_)
+        ) && (readout.is_some()
+            || nodes[0].inputs != [CudaGroupInput::External]
+            || nodes[0].outputs.len() != 1)
+        {
+            return Err(Error::Invalid("detector must be the group root"));
         }
         let stream = kernel_stream(device)?;
         let resident = readout
@@ -862,7 +941,9 @@ impl CudaExecutionGroup {
         let mut graphs = Vec::new();
         let mut boundary = None;
         let mut cold_outputs = [Vec::new(), Vec::new()];
-        for phase in PHASES {
+        // The chop role follows physical exposure metadata, independently of
+        // the controller's accepted slot. Select an executable, never recapture.
+        for (mode, phase) in (0..modes).flat_map(|mode| PHASES.map(|phase| (mode, phase))) {
             // The whole-image normalizer consumes a constant ordinal and
             // previous/candidate gain slots for each executable.
             let previous = if phase.initial {
@@ -871,7 +952,7 @@ impl CudaExecutionGroup {
                 1 - phase.slot as u32
             };
             let control = parameter_buffer(&stream, &[0, previous, phase.slot as u32])?;
-            let steps = nodes
+            let mut steps = nodes
                 .iter()
                 .enumerate()
                 .map(|(index, node)| {
@@ -884,9 +965,13 @@ impl CudaExecutionGroup {
                         gemvs.get(index),
                         bounded_pupil_input,
                         ingress,
+                        mode,
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            if let Some(binding) = &dual {
+                binding.connect(&mut steps, mode)?;
+            }
             if phase.initial {
                 cold_outputs[phase.slot] = steps
                     .iter()
@@ -901,9 +986,21 @@ impl CudaExecutionGroup {
             }
             if boundary.is_none() {
                 let mut io = Boundary::new(&stream, &nodes, &steps[0])?;
-                io.resident = resident;
+                io.dual = dual.clone();
+                io.resident = dual.as_ref().and_then(dual::Binding::resident).or(resident);
+                if registered_inputs && ingress.is_none() && io.resident.is_none() {
+                    io.upload = Some(steps[0].input[0]);
+                }
                 boundary = Some(io);
                 stream.synchronize()?;
+            }
+            if boundary
+                .as_ref()
+                .unwrap()
+                .upload
+                .is_some_and(|dst| dst != steps[0].input[0])
+            {
+                return Err(Error::Invalid("group input varies between replay phases"));
             }
             let graph = boundary.as_mut().unwrap().capture(
                 &stream,
@@ -938,6 +1035,7 @@ impl CudaExecutionGroup {
             reset_members,
             n_reset_members: 0,
             reentry: false,
+            chopped_staged: false,
         };
         for graph in &group.prepared.as_ref().unwrap().graphs {
             graph.upload()?;
@@ -988,11 +1086,141 @@ impl CudaExecutionGroup {
         input: &[u8],
         publication: Publication,
     ) -> Result<bool, Error> {
-        if !self.stage(raw, input)? {
+        if self.chopped() {
+            return Err(Error::Invalid("chop requires exposure metadata"));
+        }
+        let Some(source) = self.prepare_input(raw, input, true)? else {
+            return Ok(false);
+        };
+        self.launch_mode(0, source)?;
+        self.complete_staged(publication)
+    }
+
+    pub(super) fn chopped(&self) -> bool {
+        matches!(
+            self.prepared.as_ref().unwrap().nodes[0].stage,
+            CudaGroupStage::Chopped(_)
+        )
+    }
+
+    /// Process the private calibrated windows for member callbacks. On a
+    /// suffix rejection only the stateless measurement needs to be repeated.
+    #[doc(hidden)]
+    pub fn measure_windows(&mut self, raw: &[u16]) -> Result<(), Error> {
+        if !matches!(
+            self.prepared.as_ref().unwrap().nodes[0].stage,
+            CudaGroupStage::Windows(_)
+        ) {
+            return Err(Error::Invalid("expected calibrated windows"));
+        }
+        if !self.process_members(AlgorithmInput::U16(raw))? {
+            let CudaGroupStage::Windows(sensor) =
+                &mut self.prepared.as_mut().unwrap().nodes[0].stage
+            else {
+                unreachable!()
+            };
+            sensor.upload_input(raw)?;
+            sensor.process()?;
+        }
+        Ok(())
+    }
+
+    /// Recover only the private measurement on the sequential path. The
+    /// remaining original members perform their normal publication checks.
+    #[doc(hidden)]
+    pub fn download_detector(&mut self, values: &mut [f32]) -> Result<(), Error> {
+        if !self.uses_standalone() || self.rejection.is_some() {
+            return Err(Error::Invalid("missing standalone detector result"));
+        }
+        match &mut self.prepared.as_mut().unwrap().nodes[0].stage {
+            CudaGroupStage::Windows(d) => d.download_slopes(values),
+            CudaGroupStage::Chopped(d) => d.download_output(values),
+            _ => Err(Error::Invalid("expected a captured detector")),
+        }
+    }
+
+    /// Stage a detector frame without admitting it. The chop callback owns
+    /// metadata validation. A missing callback may be replaced by a newer frame.
+    pub fn stage_chopped(&mut self, image: &[f32]) -> Result<(), Error> {
+        self.prepare_chopped(image, false).map(|_| ())
+    }
+
+    /// Process an exposure in a single borrow, including admission and completion.
+    pub fn process_chopped(
+        &mut self,
+        image: &[f32],
+        sample: Option<SampleMetadata>,
+    ) -> Result<bool, Error> {
+        let source = self.prepare_chopped(image, true)?;
+        self.finish_chopped(sample, source)
+    }
+
+    fn prepare_chopped<'a>(
+        &mut self,
+        image: &'a [f32],
+        borrow: bool,
+    ) -> Result<FrameInput<'a>, Error> {
+        self.chopped_staged = false;
+        if !self.chopped() {
+            return Err(Error::Invalid("expected captured chop input"));
+        }
+        self.rejection = Some(0);
+        let source = if let Some(source) = self.prepare_input(false, cast_slice(image), borrow)? {
+            source
+        } else {
+            let CudaGroupStage::Chopped(sensor) =
+                &mut self.prepared.as_mut().unwrap().nodes[0].stage
+            else {
+                unreachable!()
+            };
+            sensor.upload_input(image)?;
+            FrameInput::Staged
+        };
+        self.chopped_staged = true;
+        Ok(source)
+    }
+
+    /// Admit the staged exposure exactly once, then run the selected graph.
+    /// Rejected pairs still supply history, but never advance control state.
+    /// Return false when the detector succeeded but the original suffix
+    /// callbacks must run using [Self::download_detector].
+    pub fn commit_chopped(&mut self, sample: Option<SampleMetadata>) -> Result<bool, Error> {
+        self.finish_chopped(sample, FrameInput::Staged)
+    }
+
+    fn finish_chopped(
+        &mut self,
+        sample: Option<SampleMetadata>,
+        source: FrameInput<'_>,
+    ) -> Result<bool, Error> {
+        self.rejection = Some(0);
+        if !std::mem::take(&mut self.chopped_staged) || self.faulted {
+            return Err(Error::Invalid("no staged exposure"));
+        }
+        let CudaGroupStage::Chopped(sensor) = &mut self.prepared.as_mut().unwrap().nodes[0].stage
+        else {
+            return Err(Error::Invalid("missing chopped sensor"));
+        };
+        if self.fallback {
+            sensor.process(sample)?;
+            self.rejection = None;
             return Ok(false);
         }
-        self.execute_staged()?;
-        self.complete_staged(publication)
+        let mode = sensor.admit(sample)?;
+        self.launch_mode(mode, source)?;
+        let captured = self.complete_staged(Publication::Members)?;
+        if !captured {
+            // Optical history was already advanced. Expose precisely this
+            // candidate to the suffix without admitting the same sample twice.
+            let CudaGroupStage::Chopped(sensor) =
+                &mut self.prepared.as_mut().unwrap().nodes[0].stage
+            else {
+                unreachable!()
+            };
+            sensor.accept_detector_slot(PHASES[self.phase].slot, sample);
+            self.rejection = None;
+        }
+        Ok(captured)
     }
 
     /// Discard pending blocks without changing the accepted gain or delay.
@@ -1040,6 +1268,15 @@ impl CudaExecutionGroup {
     }
 
     fn stage(&mut self, raw: bool, input: &[u8]) -> Result<bool, Error> {
+        Ok(self.prepare_input(raw, input, false)?.is_some())
+    }
+
+    fn prepare_input<'a>(
+        &mut self,
+        raw: bool,
+        input: &'a [u8],
+        borrow: bool,
+    ) -> Result<Option<FrameInput<'a>>, Error> {
         if self.faulted {
             return Err(Error::Faulted);
         }
@@ -1048,7 +1285,7 @@ impl CudaExecutionGroup {
         }
         if self.fallback {
             self.forget_member_resets();
-            return Ok(false);
+            return Ok(None);
         }
         let p = self.prepared.as_mut().unwrap();
         let io = &mut p.boundary;
@@ -1061,13 +1298,20 @@ impl CudaExecutionGroup {
         }
         if let Some(ingress) = &p.ingress {
             ingress.pack(input, &mut io.input);
+        } else if borrow && io.upload.is_some() && crate::driver::pinned_input(&self.stream, input)?
+        {
+            return Ok(Some(FrameInput::Registered(input)));
         } else {
             io.input.copy_from_slice(input);
         }
-        Ok(true)
+        Ok(Some(FrameInput::Staged))
     }
 
     fn execute_staged(&mut self) -> Result<(), Error> {
+        self.launch_mode(0, FrameInput::Staged)
+    }
+
+    fn launch_mode(&mut self, mode: usize, source: FrameInput<'_>) -> Result<(), Error> {
         let p = self.prepared.as_mut().unwrap();
         let slot = PHASES[self.phase].slot;
         let reentry = self.reentry;
@@ -1076,9 +1320,29 @@ impl CudaExecutionGroup {
         } else {
             Ok(())
         };
+        let submission = submission.and_then(|()| {
+            if let Some(dst) = p.boundary.upload {
+                // SAFETY: Both sources cover the checked device extent and
+                // the group owns the destination. A foreign loan ends at
+                // the synchronous copy even if the graph fails to drain.
+                match source {
+                    FrameInput::Registered(bytes) => unsafe {
+                        crate::driver::upload_registered(dst, bytes, &self.stream)?;
+                    },
+                    FrameInput::Staged => {
+                        let bytes = &p.boundary.input;
+                        unsafe {
+                            memcpy_htod_async(dst, bytes.as_ptr(), bytes.len(), &self.stream)?
+                        };
+                    }
+                }
+            }
+            Ok(())
+        });
         // SAFETY: The group exclusively owns all kernels, DMA and state
         // allocations, and synchronizes before inspecting or reusing storage.
-        let submission = submission.and_then(|()| unsafe { p.graphs[self.phase].launch() });
+        let submission = submission
+            .and_then(|()| unsafe { p.graphs[mode * PHASES.len() + self.phase].launch() });
         let completion = self.stream.synchronize();
         if let Err(error) = completion.and(submission) {
             self.faulted = true;
@@ -1102,8 +1366,22 @@ impl CudaExecutionGroup {
             .status()
             .iter()
             .enumerate()
-            .find(|&(_, &status)| status != u32::MAX)
+            .find(|&(index, &status)| {
+                status != u32::MAX
+                    && !matches!(&p.nodes[index].stage,
+                CudaGroupStage::Controller(controller) if controller.holds(status))
+            })
         {
+            if index == 0 && matches!(p.nodes[0].stage, CudaGroupStage::Chopped(_)) {
+                self.rejection = Some(index);
+                use filtergraph_algorithms::SccPixelResidualError;
+                return Err(match rank {
+                    0 => SccPixelResidualError::IncompletePair,
+                    1 => SccPixelResidualError::InsufficientValidPixels,
+                    _ => return Err(Error::Invalid("invalid chopped status")),
+                }
+                .into());
+            }
             // Calibration has no history. With no other prefix, discarding
             // the candidate slot is equivalent to stopping at the pupil.
             // Keep the same phase so the next replay reads the accepted slot.
@@ -1236,6 +1514,7 @@ impl CudaExecutionGroup {
     }
 
     fn reset_phase(&mut self) {
+        self.chopped_staged = false;
         // Use the cold graph for the next candidate slot. If the ordinary
         // callbacks advanced only some stages, the first replay preserves
         // any last publication that currently occupies that slot.

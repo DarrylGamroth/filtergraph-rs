@@ -387,6 +387,42 @@ pub struct CudaSccChoppedResidual {
 }
 
 impl CudaSccChoppedResidual {
+    pub(crate) fn accept_detector_slot(&mut self, slot: usize, sample: Option<SampleMetadata>) {
+        self.replay.accept_group_slot(slot);
+        self.metadata = sample;
+    }
+
+    pub(crate) fn admit(&mut self, sample: Option<SampleMetadata>) -> Result<usize, Error> {
+        let sample = sample.ok_or(SampleError::MetadataMissing)?;
+        Ok(mode(self.pairs.admit(&self.chop, sample)?) as usize)
+    }
+
+    pub(crate) fn group_step(
+        &self,
+        phase: crate::group::Phase,
+        mode: u32,
+    ) -> Result<crate::group::Step<'_>, Error> {
+        self.replay.ensure_healthy()?;
+        let p = &*self.replay.prepared;
+        let Some(super::Companion::After(fraction)) = &p.companion else {
+            return Err(Error::Invalid("missing chopped fraction pass"));
+        };
+        let slot = phase.slot;
+        let output = &p.outputs[slot];
+        let b = &p.buffers;
+        let mut args = b.arguments(slot, None, output, &p.status);
+        b.bind_mode(mode, &mut args);
+        let mut step = crate::group::Step::new(&p.stream, slice(&b.image), slice(output));
+        step.status = Some(slice(&p.status));
+        step.kernels.push((&p.function, p.grid, args));
+        step.kernels.push((
+            fraction,
+            super::Grid::standard(1),
+            b.companion_arguments(slot, None, output, &p.status),
+        ));
+        Ok(step)
+    }
+
     /// Prepare one gather and residual kernel followed by a fraction check.
     pub fn new(device: usize, plan: &SccChoppedResidualPlan) -> Result<Self, Error> {
         use crate::driver::parameter_buffer;
@@ -458,9 +494,9 @@ impl CudaSccChoppedResidual {
     ) -> Result<AlgorithmProcessResult, Error> {
         self.replay.ensure_healthy()?;
         let sample = sample.ok_or(SampleError::MetadataMissing)?;
-        let pair = mode(self.pairs.admit(&self.chop, sample)?);
+        let pair = self.admit(Some(sample))?;
         let result = self.replay.process_mode(
-            pair as usize,
+            pair,
             AlgorithmProcessResult::complete_with_metadata(sample),
             |rank| match rank {
                 0 => Some(SccPixelResidualError::IncompletePair.into()),

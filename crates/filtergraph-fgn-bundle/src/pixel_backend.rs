@@ -21,9 +21,13 @@ pub(super) struct Windows {
 }
 
 impl Windows {
+    pub(super) fn reset(&mut self) -> Result<(), i32> {
+        Ok(())
+    }
     pub(super) fn new(
         cal: &PixelCalibrationPlan<f32, u16>,
         spots: &ShackHartmannImagePlan<f32>,
+        _: Option<super::pixels::Chain<'_>>,
     ) -> Option<Self> {
         let n = spots.measurement().len();
         Some(Self {
@@ -69,7 +73,10 @@ fn validity(out: &mut OutputBuffers<'_>, port: usize, source: &[bool]) -> Result
 pub(super) struct Residual(SccChoppedResidual);
 
 impl Residual {
-    pub(super) fn new(plan: SccChoppedResidualPlan) -> Option<Self> {
+    pub(super) fn new(
+        plan: SccChoppedResidualPlan,
+        _: Option<super::pixels::Chain<'_>>,
+    ) -> Option<Self> {
         Some(Self(plan.prepare().with_staging()))
     }
 
@@ -109,7 +116,8 @@ impl Residual {
         Ok(())
     }
 
-    pub(super) fn reset(&mut self) {
+    pub(super) fn reset(&mut self) -> Result<(), i32> {
         self.0.reset();
+        Ok(())
     }
 }

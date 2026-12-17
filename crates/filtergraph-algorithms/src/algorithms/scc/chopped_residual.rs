@@ -194,7 +194,7 @@ impl SccChoppedResidual {
         let mut next = self.pairs;
         let pair = next.admit(&self.plan.chop, sample).map_err(Admission)?;
         let mut count = 0;
-        for (i, &index) in self.plan.selection.selected_indices().iter().enumerate() {
+        for (i, index) in self.plan.selection.iter_indices().enumerate() {
             let current = image[index];
             let previous = self.history[i];
             if let Some(candidate) = &mut self.candidate {

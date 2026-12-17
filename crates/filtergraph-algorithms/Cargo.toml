@@ -19,6 +19,7 @@ experimental-compact-projection = ["blas"]
 [dependencies]
 half = { version = "2.7.1", default-features = false }
 num-traits.workspace = true
+once_cell = { version = "1.21", default-features = false, features = ["alloc"] }
 filtergraph-blas = { path = "../filtergraph-blas", optional = true }
 serde = { version = "1.0.228", default-features = false, features = ["alloc", "derive"] }
 

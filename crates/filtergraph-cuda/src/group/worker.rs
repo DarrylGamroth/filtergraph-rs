@@ -163,7 +163,7 @@ impl CudaGroupWorker {
         cpu: Option<usize>,
         on_ready: impl Fn() + Send + 'static,
     ) -> io::Result<Self> {
-        if group.faulted || group.fallback || group.is_progressive() {
+        if group.faulted || group.fallback || group.is_progressive() || group.chopped() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "group unavailable for captured replay",

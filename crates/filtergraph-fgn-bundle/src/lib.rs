@@ -3,6 +3,8 @@
 //! The registry selects portable declarations. Optional execution groups
 //! compose prepared plans without changing the exported descriptors.
 
+mod dual;
+mod dual_backend;
 mod pixel_backend;
 mod pixels;
 
@@ -164,7 +166,7 @@ filtergraph_fgn::export_algorithm_declarations!(
         VdmFeedbackToControllerF32,
         ChoppedDetectorDifferenceF32,
     ],
-    native: [filtergraph_fgn::DeclaredPlugin<filtergraph_fgn::ExposureMatchF32>],
+    native: [filtergraph_fgn::DeclaredPlugin<filtergraph_fgn::ExposureMatchF32>, filtergraph_fgn::DeclaredPlugin<dual::DualControllerF32>],
 );
 
 mod version;
@@ -195,7 +197,7 @@ mod tests {
 
     #[test]
     fn production_bundle_contains_every_selected_declaration() {
-        assert_eq!(filtergraph_fgn_registered_declaration_count(), 89);
+        assert_eq!(filtergraph_fgn_registered_declaration_count(), 90);
         let plugin =
             spa_filter_graph_ndarray_plugin_get_interface(filtergraph_fgn::abi::ABI_VERSION);
         assert!(!plugin.is_null());

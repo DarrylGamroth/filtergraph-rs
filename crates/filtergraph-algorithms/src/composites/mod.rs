@@ -6,6 +6,7 @@
 
 mod deformable_mirror_command;
 mod detector_readout;
+mod dual_controller;
 mod pyramid_pixel_image;
 mod pyramid_pixel_row;
 mod pyramid_readout_reconstruction;
@@ -31,6 +32,7 @@ pub use detector_readout::{
     DetectorReadoutDropReason, DetectorReadoutError, DetectorReadoutFrame, DetectorReadoutPlan,
     DetectorReadoutProfileError, DetectorReadoutRegion, DetectorReadoutResult,
 };
+pub use dual_controller::*;
 pub use pyramid_pixel_image::{
     PyramidPixelImageError, PyramidPixelImagePlan, PyramidPixelImagePlanError,
     PyramidPixelImagePreparationError, PyramidPixelImageProcessError, PyramidPupilImageF32,

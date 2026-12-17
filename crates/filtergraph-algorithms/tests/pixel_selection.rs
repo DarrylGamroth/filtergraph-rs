@@ -314,7 +314,9 @@ fn declaration_binds_generic_pixel_meanings_and_a_shape_preserving_mask() {
 #[test]
 fn declaration_replaces_the_packing_when_mask_geometry_changes() {
     let indexed = core::array::from_fn::<_, 128, _>(|i| i % 2 == 0);
-    let runs = core::array::from_fn::<_, 128, _>(|i| (8..40).contains(&(i % 64)));
+    let rectangle = core::array::from_fn::<_, 128, _>(|i| (8..40).contains(&(i % 64)));
+    let runs =
+        core::array::from_fn::<_, 128, _>(|i| (8..32).contains(&i) || (68..108).contains(&i));
     let mut declared = PixelSelectionF32::prepare(PixelSelectionF32Configuration {
         image_size: (2, 64),
         mask: indexed.to_vec(),
@@ -324,7 +326,7 @@ fn declaration_replaces_the_packing_when_mask_geometry_changes() {
     .unwrap();
     let image = core::array::from_fn::<_, 128, _>(|i| i as f32);
     let mut selected = [-1.0_f32; 64];
-    for mask in [runs, indexed] {
+    for mask in [rectangle, runs, indexed] {
         assert_eq!(
             declared.replace_parameter(2, AlgorithmInput::from(&mask[..])),
             Some(Ok(()))
@@ -337,5 +339,25 @@ fn declaration_replaces_the_packing_when_mask_geometry_changes() {
                 .zip(mask)
                 .filter_map(|(&pixel, include)| include.then_some(pixel)))
         );
+    }
+}
+
+#[test]
+fn selected_indices_match_every_mask_on_a_small_padded_image() {
+    // Include holes, row wraps, single columns and displaced rectangles.
+    let image: Vec<_> = (0..18).collect();
+    for bits in 1..(1 << 12) {
+        let mask: Vec<_> = (0..12).map(|i| bits & (1 << i) != 0).collect();
+        let expected: Vec<_> = (0..12)
+            .filter(|i| mask[*i])
+            .map(|i| 2 + 6 * (i / 4) + i % 4)
+            .collect();
+        let plan = PixelSelectionPlan::with_layout((3, 4), mask, 6, 2).unwrap();
+        let mut output = vec![0; plan.len()];
+        plan.process(&mut output, &mut plan.workspace(), &image)
+            .unwrap();
+        assert_eq!(output, expected);
+        assert!(plan.iter_indices().eq(expected.iter().copied()));
+        assert_eq!(plan.selected_indices(), expected);
     }
 }

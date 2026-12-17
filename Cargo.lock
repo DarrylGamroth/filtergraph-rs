@@ -427,6 +427,7 @@ dependencies = [
  "filtergraph-blas",
  "half",
  "num-traits",
+ "once_cell",
  "serde",
  "serde_json",
  "toml",
@@ -474,6 +475,7 @@ dependencies = [
  "filtergraph-cuda",
  "filtergraph-fgn",
  "libc",
+ "serde",
 ]
 
 [[package]]

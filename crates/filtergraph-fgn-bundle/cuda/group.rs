@@ -393,6 +393,7 @@ unsafe fn capture_named(node: &abi::GroupNode, direct: bool) -> Result<Captured,
         ClosedLoopCorrectionF32 => Controller,
         ClosedLoopIntegratorF32 => Controller,
         BiquadCascadeF32 => Biquad,
+        ShackHartmannReconstructorF32 => Dense,
         DenseVectorReconstructorF32 => Dense,
         VectorOffsetF32 => Vector,
         VectorLinearCombinationF32 => Vector,
@@ -424,14 +425,24 @@ unsafe fn prepare(
     nodes: &[abi::GroupNode],
     direct: bool,
     progressive: bool,
+    sensor: Option<(usize, CudaGroupStage)>,
 ) -> Result<PreparedGroup, ()> {
     const { assert!(AtomicCell::<Option<Box<Device<CudaExecutionGroup>>>>::is_lock_free()) };
     let mut members = Vec::with_capacity(nodes.len());
     let mut description = Vec::with_capacity(nodes.len());
     let mut raw = false;
     let mut readout = None;
-    let base = usize::from(progressive);
-    for (index, node) in nodes.iter().enumerate() {
+    let (base, skip) = if let Some((root, stage)) = sensor {
+        description.push(CudaGroupNode {
+            stage,
+            inputs: vec![CudaGroupInput::External],
+            outputs: vec![false],
+        });
+        (root, root + 1)
+    } else {
+        (usize::from(progressive), 0)
+    };
+    for (index, node) in nodes.iter().enumerate().skip(skip) {
         if node.inputs.is_null()
             || !node.inputs.is_aligned()
             || node.outputs.is_null()
@@ -463,7 +474,10 @@ unsafe fn prepare(
                 CudaGroupInput::External
             } else {
                 let producer = input.node as usize;
-                if producer >= nodes.len() || input.port >= nodes[producer].n_outputs {
+                if (skip != 0 && producer < base)
+                    || producer >= nodes.len()
+                    || input.port >= nodes[producer].n_outputs
+                {
                     return Err(());
                 }
                 if progressive && producer == 0 {
@@ -607,6 +621,59 @@ unsafe fn prepare(
     })
 }
 
+/// The detector runs at the original member boundary. All downstream
+/// callbacks read the same publication and retain their ordinary metadata.
+pub(super) struct Detector(Shared, usize);
+
+impl Detector {
+    pub(super) fn new(
+        chain: super::pixels::Chain<'_>,
+        measurement_len: usize,
+        capture: impl FnOnce() -> Result<CudaGroupStage, Error>,
+    ) -> Option<Self> {
+        let (nodes, root): (&[abi::GroupNode], usize) = chain.into();
+        let prepared = context::preserve(|| {
+            let stage = capture()?;
+            // SAFETY: Chain is only issued by the validated detector hook
+            // during the exclusive cold interval. The suffix is disjoint
+            // from all borrowed prefix slots.
+            unsafe { prepare(nodes, false, false, Some((root, stage))) }
+                .map_err(|_| Failure::Invalid)
+        })
+        .ok()?;
+        let PreparedGroup {
+            shared, members, ..
+        } = prepared;
+        for (index, member) in members.into_iter().enumerate() {
+            // SAFETY: each capture paired the install function and typed
+            // workspace. The host has not resumed processing.
+            unsafe {
+                (member.install)(
+                    member.workspace,
+                    Member {
+                        shared: shared.clone(),
+                        index: Some(index + 1),
+                        outputs: member.outputs,
+                    },
+                )
+            };
+        }
+        Some(Self(shared, measurement_len))
+    }
+
+    pub(super) fn measurement_len(&self) -> usize {
+        self.1
+    }
+
+    pub(super) fn with<T>(
+        &self,
+        f: impl FnOnce(&mut CudaExecutionGroup) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let mut owner = Borrowed::take(&self.0)?;
+        f(owner.graph())
+    }
+}
+
 unsafe fn admit(
     nodes: &[abi::GroupNode],
     direct: bool,
@@ -618,7 +685,7 @@ unsafe fn admit(
         publication,
     } = context::preserve(|| {
         // SAFETY: all instances obey the group admission contract.
-        unsafe { prepare(nodes, direct, progressive) }.map_err(|_| Failure::Invalid)
+        unsafe { prepare(nodes, direct, progressive, None) }.map_err(|_| Failure::Invalid)
     })?;
     // The original CUDA context is restored before installing any members.
     for (index, member) in members.into_iter().enumerate() {

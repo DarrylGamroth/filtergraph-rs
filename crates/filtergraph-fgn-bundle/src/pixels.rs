@@ -16,7 +16,7 @@ trait Prefix: Send + 'static {
         inputs: &InputBuffers<'_>,
         outputs: &mut OutputBuffers<'_>,
     ) -> Result<(), i32>;
-    fn reset(&mut self, index: usize);
+    fn reset(&mut self, index: usize) -> Result<(), i32>;
 }
 
 struct Shared<P> {
@@ -51,8 +51,12 @@ pub(super) enum Outcome {
 }
 
 impl Prefix for CalibratedWindows {
-    fn reset(&mut self, _: usize) {
+    fn reset(&mut self, index: usize) -> Result<(), i32> {
         self.ready = false;
+        if index == 0 {
+            self.capture.reset()?;
+        }
+        Ok(())
     }
     fn process(
         &mut self,
@@ -79,11 +83,12 @@ impl Prefix for CalibratedWindows {
 }
 
 impl Prefix for Scc {
-    fn reset(&mut self, index: usize) {
+    fn reset(&mut self, index: usize) -> Result<(), i32> {
         self.outcome = None;
         if index == 2 {
-            self.capture.reset();
+            self.capture.reset()?;
         }
+        Ok(())
     }
     fn process(
         &mut self,
@@ -171,10 +176,7 @@ impl<P: Prefix> GroupMember for Member<P> {
     }
 
     fn reset(&self) -> Result<(), i32> {
-        self.with_prefix(|prefix| {
-            prefix.reset(self.index);
-            Ok(())
-        })
+        self.with_prefix(|prefix| prefix.reset(self.index))
     }
 }
 
@@ -225,6 +227,19 @@ impl Route<'_> {
             }
         }
         inputs.len() == 0 && sources.len() == 0 && self.outputs.len() == outputs
+    }
+}
+
+/// Validated cold admission. Only constructed below while the host lends
+/// distinct quiescent instances. The prefix owns every edge up to its last
+/// private FP32 port, which is the only route into the remaining graph.
+pub(super) struct Chain<'a> {
+    nodes: &'a [abi::GroupNode],
+    root: usize,
+}
+impl<'a> From<Chain<'a>> for (&'a [abi::GroupNode], usize) {
+    fn from(chain: Chain<'a>) -> Self {
+        (chain.nodes, chain.root)
     }
 }
 
@@ -304,6 +319,19 @@ pub(super) unsafe fn prepare(nodes: *const abi::GroupNode, count: u32) -> bool {
                     .any(|input| input.node as usize == producer && input.port as usize == port)
             })
     };
+    let chain = |root: usize| {
+        (nodes.len() > root + 1
+            && routes[..=root]
+                .iter()
+                .all(|route| route.outputs.iter().all(|f| *f == 0))
+            && routes[root + 1..].iter().all(|route| {
+                route.inputs.iter().all(|input| {
+                    input.node as usize > root
+                        || (input.node as usize == root && input.port == 0 && input.flags == 0)
+                })
+            }))
+        .then_some(Chain { nodes, root })
+    };
     let external = &[(abi::GROUP_INPUT_EXTERNAL, u32::MAX)];
     if routes[0].name == PixelCalibrationU16F32::NAME && private(2, 0, 0) {
         let (cal, first) = bind!(0, PixelCalibrationU16F32, external);
@@ -311,7 +339,7 @@ pub(super) unsafe fn prepare(nodes: *const abi::GroupNode, count: u32) -> bool {
         if cal.len() != spots.regions().image_extent() {
             return false;
         }
-        let Some(capture) = Windows::new(cal, spots) else {
+        let Some(capture) = Windows::new(cal, spots, chain(1)) else {
             return false;
         };
         let [a, b] = members(CalibratedWindows {
@@ -339,7 +367,7 @@ pub(super) unsafe fn prepare(nodes: *const abi::GroupNode, count: u32) -> bool {
         else {
             return false;
         };
-        let Some(capture) = Residual::new(plan) else {
+        let Some(capture) = Residual::new(plan, chain(3)) else {
             return false;
         };
         let [a, b, c, d] = members(Scc {

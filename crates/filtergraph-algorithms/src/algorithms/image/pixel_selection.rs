@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::marker::PhantomData;
 use core::ops::Range;
+use once_cell::race::OnceBox;
 
 use crate::{
     AlgorithmPlan, InputProgress, OutputProgress, ProcessError, ProgressResult, ProgressWorkspace,
@@ -109,31 +110,81 @@ fn image_index(
         .ok_or(PixelSelectionPlanError::LayoutOverflow)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 enum PixelPacking {
-    Contiguous(Range<usize>),
-    Runs(Box<[Range<usize>]>),
-    Indexed,
+    Rectangle {
+        first: usize,
+        width: usize,
+        // Only callers explicitly requesting a slice need an index table.
+        indices: OnceBox<Vec<usize>>,
+    },
+    Indexed {
+        indices: Box<[usize]>,
+        runs: Box<[Range<usize>]>,
+    },
 }
 
 impl PixelPacking {
-    fn prepare(indices: &[usize]) -> Self {
-        let start = indices[0];
-        // Validated image extent bounds every selected index plus one.
-        let end = indices[indices.len() - 1] + 1;
-        if end - start == indices.len() {
-            return Self::Contiguous(start..end);
+    fn prepare(
+        mask: &[bool],
+        columns: usize,
+        stride: usize,
+        offset: usize,
+    ) -> Result<(Self, usize), PixelSelectionPlanError> {
+        let first = mask
+            .iter()
+            .position(|&v| v)
+            .ok_or(PixelSelectionPlanError::NoSelectedPixels)?;
+        let last = mask.iter().rposition(|&v| v).unwrap();
+        let count = mask.iter().filter(|&&v| v).count();
+        let height = last / columns - first / columns + 1;
+        let left = first % columns;
+        let right = last % columns + 1;
+        // The endpoints bound a candidate window. Prove every row is full
+        // and the count rules out extra pixels outside those columns.
+        if right > left {
+            let width = right - left;
+            if width * height == count
+                && mask[first..=last]
+                    .chunks(columns)
+                    .all(|row| row[..width].iter().all(|&v| v))
+            {
+                let first = image_index(offset, stride, first / columns, left)?;
+                // Collapse adjacent complete rows to one copy.
+                let width = if width == stride { count } else { width };
+                return Ok((
+                    Self::Rectangle {
+                        first,
+                        width,
+                        indices: OnceBox::new(),
+                    },
+                    count,
+                ));
+            }
         }
 
+        let mut indices = Vec::with_capacity(count);
+        for (i, &selected) in mask.iter().enumerate() {
+            if selected {
+                indices.push(image_index(offset, stride, i / columns, i % columns)?);
+            }
+        }
         let runs = || indices.chunk_by(|previous, next| previous + 1 == *next);
         // In the Float32 sweep, copies broke even around four pixels per
         // run. Keep a margin for mixed runs and other storage layouts.
         const MIN_AVERAGE_RUN_LENGTH: usize = 16;
-        if indices.len() / runs().count() < MIN_AVERAGE_RUN_LENGTH {
-            return Self::Indexed;
-        }
-
-        Self::Runs(runs().map(|run| run[0]..run[0] + run.len()).collect())
+        let runs = if count / runs().count() >= MIN_AVERAGE_RUN_LENGTH {
+            runs().map(|run| run[0]..run[0] + run.len()).collect()
+        } else {
+            Box::default()
+        };
+        Ok((
+            Self::Indexed {
+                indices: indices.into_boxed_slice(),
+                runs,
+            },
+            count,
+        ))
     }
 }
 
@@ -141,8 +192,8 @@ impl PixelPacking {
 ///
 /// `image_size` uses `(rows, columns)` order and Rust's zero-based indexing.
 /// The mask contains one entry per logical image pixel in row-major order.
-/// Preparation converts selected entries to strictly increasing physical
-/// input-storage indices while accounting for `first_pixel` and row padding.
+/// Rectangles use implicit row geometry. Other masks use strictly increasing
+/// physical input indices accounting for `first_pixel` and row padding.
 /// This order is the output coordinate contract and must match the prepared
 /// reconstructor's pixel order.
 ///
@@ -156,8 +207,8 @@ impl PixelPacking {
 #[derive(Clone, Debug)]
 pub struct PixelSelectionPlan<T> {
     mask: Arc<[bool]>,
-    selected_indices: Box<[usize]>,
-    packing: PixelPacking,
+    selected_count: usize,
+    packing: Arc<PixelPacking>,
     image_size: (usize, usize),
     row_stride: usize,
     first_pixel: usize,
@@ -206,23 +257,12 @@ impl<T> PixelSelectionPlan<T> {
             .checked_add(1)
             .ok_or(PixelSelectionPlanError::LayoutOverflow)?;
 
-        let mut selected_indices = Vec::new();
-        for (logical_index, selected) in mask.iter().copied().enumerate() {
-            if selected {
-                let row = logical_index / image_columns;
-                let column = logical_index % image_columns;
-                selected_indices.push(image_index(first_pixel, row_stride, row, column)?);
-            }
-        }
-        if selected_indices.is_empty() {
-            return Err(PixelSelectionPlanError::NoSelectedPixels);
-        }
-
-        let packing = PixelPacking::prepare(&selected_indices);
+        let (packing, selected_count) =
+            PixelPacking::prepare(&mask, image_columns, row_stride, first_pixel)?;
         Ok(Self {
             mask,
-            selected_indices: selected_indices.into_boxed_slice(),
-            packing,
+            selected_count,
+            packing: Arc::new(packing),
             image_size,
             row_stride,
             first_pixel,
@@ -242,8 +282,32 @@ impl<T> PixelSelectionPlan<T> {
     }
 
     /// Returns selected physical input indices in canonical output order.
+    ///
+    /// For rectangles, the first request allocates a shared slice. Request
+    /// it during preparation or use [`Self::iter_indices`] for allocation-free traversal.
     pub fn selected_indices(&self) -> &[usize] {
-        &self.selected_indices
+        match &*self.packing {
+            PixelPacking::Rectangle { indices, .. } => {
+                indices.get_or_init(|| Box::new(self.iter_indices().collect()))
+            }
+            PixelPacking::Indexed { indices, .. } => indices,
+        }
+    }
+
+    /// Visits physical input indices in output order without materializing a table.
+    pub fn iter_indices(&self) -> impl Iterator<Item = usize> + '_ {
+        let (first, width, rows, explicit) = match &*self.packing {
+            PixelPacking::Rectangle { first, width, .. } => {
+                (*first, *width, self.len() / width, &[][..])
+            }
+            PixelPacking::Indexed { indices, .. } => (0, 0, 0, indices.as_ref()),
+        };
+        (0..rows)
+            .flat_map(move |row| {
+                let start = first + row * self.row_stride;
+                start..start + width
+            })
+            .chain(explicit.iter().copied())
     }
 
     /// Returns logical detector size in `(rows, columns)` order.
@@ -268,7 +332,7 @@ impl<T> PixelSelectionPlan<T> {
 
     /// Returns the selected output-pixel extent.
     pub const fn len(&self) -> usize {
-        self.selected_indices.len()
+        self.selected_count
     }
 
     /// Returns `false`; valid selection contains at least one pixel.
@@ -301,8 +365,34 @@ impl<T> PixelSelectionPlan<T> {
     where
         T: Copy,
     {
-        for selected_index in workrange {
-            output[selected_index] = image[self.selected_indices[selected_index]];
+        let mut remaining = &mut output[workrange.clone()];
+        match &*self.packing {
+            PixelPacking::Rectangle { first, width, .. } => {
+                // A progressive prefix can begin or end inside a row.
+                let mut column = workrange.start % width;
+                for row in workrange.start / width..workrange.end.div_ceil(*width) {
+                    let start = first + row * self.row_stride + column;
+                    let n = remaining.len().min(width - column);
+                    let (dest, tail) = remaining.split_at_mut(n);
+                    dest.copy_from_slice(&image[start..start + n]);
+                    remaining = tail;
+                    column = 0;
+                }
+            }
+            PixelPacking::Indexed { runs, .. }
+                if !runs.is_empty() && remaining.len() == self.len() =>
+            {
+                for source in runs {
+                    let (dest, tail) = remaining.split_at_mut(source.len());
+                    dest.copy_from_slice(&image[source.clone()]);
+                    remaining = tail;
+                }
+            }
+            PixelPacking::Indexed { indices, .. } => {
+                for (value, &i) in remaining.iter_mut().zip(&indices[workrange]) {
+                    *value = image[i];
+                }
+            }
         }
     }
 }
@@ -324,18 +414,7 @@ where
     ) -> Result<(), Self::Error> {
         workspace.ensure_idle()?;
         self.validate(output.len(), input.len())?;
-        match &self.packing {
-            PixelPacking::Contiguous(source) => output.copy_from_slice(&input[source.clone()]),
-            PixelPacking::Runs(runs) => {
-                let mut remaining = output;
-                for source in runs {
-                    let (dest, tail) = remaining.split_at_mut(source.len());
-                    dest.copy_from_slice(&input[source.clone()]);
-                    remaining = tail;
-                }
-            }
-            PixelPacking::Indexed => self.select(output, input, 0..self.len()),
-        }
+        self.select(output, input, 0..self.len());
         Ok(())
     }
 }

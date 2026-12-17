@@ -255,6 +255,25 @@ impl<'a> InputBuffers<'a> {
         unsafe { read_sample_metadata(buffer.buffer) }
     }
 
+    /// Is this independent input carrying a usable sample? A disconnected
+    /// port, empty or corrupt chunk, or a Header marking a gap or corruption
+    /// must not suppress simultaneous healthy arrivals on other ports.
+    pub fn independent_sample_available(&self, index: usize) -> Result<bool, i32> {
+        let raw = self.buffers.get(index).ok_or(abi::EINVAL)?.buffer;
+        if raw.is_null() {
+            return Ok(false);
+        }
+        // SAFETY: callback_buffer_regions admitted this connected buffer and
+        // checked that its single data plane and chunk are present and aligned.
+        let chunk = unsafe { &*(*(*raw).datas).chunk };
+        if chunk.size == 0 || chunk.flags & (abi::CHUNK_CORRUPTED | abi::CHUNK_EMPTY) != 0 {
+            return Ok(false);
+        }
+        // SAFETY: the input remains borrowed for the entire callback.
+        let (_, flags) = unsafe { header_fields(raw) }?.ok_or(abi::ENOENT)?;
+        Ok(flags & (abi::META_HEADER_GAP | abi::META_HEADER_CORRUPTED) == 0)
+    }
+
     /// Return the number of plugin input ports supplied by the host.
     pub const fn len(&self) -> usize {
         self.buffers.len()
@@ -349,7 +368,26 @@ impl OutputBuffers<'_> {
         unsafe { write_sample_metadata(destination.buffer, metadata) }
     }
 
+    /// Check negotiated output records before advancing state. A sample
+    /// always needs a Header, in addition to any explicitly produced facts.
+    pub fn require_sample_records(&self, index: usize, types: &[u32]) -> Result<(), i32> {
+        let records = self.sample_records(index)?;
+        metadata::validate_sample_storage(records, 0)?;
+        if types
+            .iter()
+            .all(|t| records.iter().any(|record| record.type_ == *t))
+        {
+            Ok(())
+        } else {
+            Err(abi::ENOENT)
+        }
+    }
+
     fn validate_sample_storage(&self, index: usize, produced: u8) -> Result<(), i32> {
+        metadata::validate_sample_storage(self.sample_records(index)?, produced)
+    }
+
+    fn sample_records(&self, index: usize) -> Result<&[abi::SpaMeta], i32> {
         let buffer = self.buffers.get(index).ok_or(abi::EINVAL)?;
         // SAFETY: the callback admitted each connected output and all its
         // record layouts before constructing OutputBuffers.
@@ -359,7 +397,7 @@ impl OutputBuffers<'_> {
         } else {
             unsafe { core::slice::from_raw_parts(raw.metas, raw.n_metas as usize) }
         };
-        metadata::validate_sample_storage(records, produced)
+        Ok(records)
     }
 
     /// Return the number of plugin output ports supplied by the host.
@@ -2040,6 +2078,11 @@ unsafe fn metadata_view(buffer: *mut abi::SpaBuffer) -> Result<MetadataView, i32
 }
 
 pub(crate) unsafe fn header_sequence(buffer: *mut abi::SpaBuffer) -> Result<Option<u64>, i32> {
+    // SAFETY: the caller lends the same SPA buffer to the checked Header reader.
+    Ok(unsafe { header_fields(buffer) }?.map(|(seq, _)| seq))
+}
+
+unsafe fn header_fields(buffer: *mut abi::SpaBuffer) -> Result<Option<(u64, u32)>, i32> {
     let view = unsafe { metadata_view(buffer) }?;
     for index in 0..view.n_metas {
         // SAFETY: metadata_view admitted this descriptor array and count.
@@ -2047,7 +2090,7 @@ pub(crate) unsafe fn header_sequence(buffer: *mut abi::SpaBuffer) -> Result<Opti
         if meta.type_ == abi::META_HEADER {
             let header = meta.data.cast::<abi::SpaMetaHeader>();
             // SAFETY: metadata_view checked size, alignment, and storage.
-            return Ok(Some(unsafe { (*header).seq }));
+            return Ok(Some(unsafe { ((*header).seq, (*header).flags) }));
         }
     }
     Ok(None)

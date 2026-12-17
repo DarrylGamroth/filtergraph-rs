@@ -1,0 +1,349 @@
+//! Three serial, separately captured groups sharing stable device ports.
+//! Only the coordinator holds all three executables. Every stage completes
+//! before another may read or update the same correction or feedback.
+use super::{
+    CudaExecutionGroup as Group,
+    CudaGroupInput::{External, Link},
+    CudaGroupNode as Node, CudaGroupStage as Stage, Publication, Slice, Step,
+};
+use crate::{
+    CudaCenterOfGravity, CudaClosedLoopIntegrator, CudaCommandConditioning,
+    CudaDenseVectorReconstructor, CudaGraphBuilder, CudaMirrorProjection, CudaSccChoppedResidual,
+    CudaVdmShapeOffset, CudaVectorGraph, Error,
+    driver::{DeviceBuffer, kernel_stream, write_parameter},
+};
+use filtergraph_algorithms::{
+    CameraFrame, DenseVectorReconstructorPlan, DualControlPlan, DualStages, LowOrderCentroid,
+    SccPixelResidualError, VectorLinearCombinationPlan,
+};
+use std::sync::Arc;
+
+struct Ports {
+    corrections: [DeviceBuffer<f32>; 2],
+    feedback: [DeviceBuffer<f32>; 2],
+}
+
+fn span(b: &DeviceBuffer<f32>) -> Slice {
+    [b.cu_deviceptr(), b.len() as u64]
+}
+
+#[derive(Clone)]
+pub(super) struct Binding {
+    ports: Arc<Ports>,
+    camera: Option<usize>,
+    host_centroid: bool,
+}
+
+impl Binding {
+    pub(super) fn resident(&self) -> Option<Slice> {
+        self.camera
+            .is_none()
+            .then(|| span(&self.ports.corrections[0]))
+    }
+
+    pub(super) fn connect(&self, steps: &mut [Step<'_>], mode: u32) -> Result<(), Error> {
+        // Only the typed constructors below issue bindings. The integrator and
+        // modal projection are the final two members of either camera branch.
+        if let Some(i) = self.camera {
+            let [sensor @ .., controller, projection] = steps else {
+                return Err(Error::Invalid("missing camera control"));
+            };
+            let feedback = controller
+                .feedback
+                .take()
+                .ok_or(Error::Invalid("missing controller feedback"))?;
+            controller.bind(feedback, span(&self.ports.feedback[i]))?;
+            if i == 1 {
+                let valid = if self.host_centroid {
+                    // One host transfer packs two offsets and a byte gate in
+                    // the first byte of the last word. The GEMV sees only xy.
+                    let [xy, 3] = sensor[0].input else {
+                        return Err(Error::Invalid("invalid host centroid extent"));
+                    };
+                    sensor[0].outputs.push([xy, 2]);
+                    [xy + 2 * size_of::<f32>() as u64, 1]
+                } else {
+                    sensor[1]
+                        .validity
+                        .ok_or(Error::Invalid("missing centroid validity"))?
+                };
+                let target = controller
+                    .validity
+                    .take()
+                    .ok_or(Error::Invalid("missing measurement gate"))?;
+                controller.bind(target, valid)?;
+            }
+            // Priming still updates the chopped exposure, but may coincide with
+            // an independent centroid publication. Keep the prior correction.
+            if i != 0 || mode != 0 {
+                projection.bind(projection.outputs[0], span(&self.ports.corrections[i]))?;
+            }
+        } else {
+            let [sum, _, _, _, _, first, second] = steps else {
+                return Err(Error::Invalid("missing mirror stages"));
+            };
+            let right = sum
+                .second_input
+                .take()
+                .ok_or(Error::Invalid("missing second correction"))?;
+            sum.bind(right, span(&self.ports.corrections[1]))?;
+            first.bind(first.outputs[0], span(&self.ports.feedback[0]))?;
+            second.bind(second.outputs[0], span(&self.ports.feedback[1]))?;
+        }
+        Ok(())
+    }
+}
+
+/// Captured stages for [filtergraph_algorithms::DualController]. A branch
+/// returns status only. Mirror publication reads back the demanded command.
+/// A failed stage requires reset. A driver fault requires a new controller.
+pub struct CudaDualStages {
+    cameras: [Group; 2],
+    shared: Group,
+    ports: Arc<Ports>,
+    lengths: [usize; 2],
+    host_centroid: Option<LowOrderCentroid>,
+}
+
+fn push(nodes: &mut Vec<Node>, stage: Stage, source: Option<(usize, usize)>) {
+    let input = source.map_or(External, |(node, port)| Link { node, port });
+    nodes.push(Node {
+        stage,
+        inputs: vec![input],
+        outputs: vec![false],
+    });
+}
+
+impl CudaDualStages {
+    /// Capture a full-support SCC residual, a selected-pixel centroid and
+    /// one shared DM with per-camera anti-windup. Bind calibration up front.
+    pub fn new(device: usize, plan: DualControlPlan<'_>) -> Result<Self, Error> {
+        Self::prepare(device, plan, false, false)
+    }
+
+    /// Measure the ordered low-order centroid on the host, then run all
+    /// control, SCC and mirror stages on the selected CUDA device.
+    pub fn with_host_centroid(device: usize, plan: DualControlPlan<'_>) -> Result<Self, Error> {
+        Self::prepare(device, plan, true, false)
+    }
+
+    /// Accept rotating page-locked camera sources for synchronous replay.
+    /// The optional host centroid still uploads only its packed measurement.
+    pub fn with_registered_inputs(
+        device: usize,
+        plan: DualControlPlan<'_>,
+        host_centroid: bool,
+    ) -> Result<Self, Error> {
+        Self::prepare(device, plan, host_centroid, true)
+    }
+
+    fn prepare(
+        device: usize,
+        plan: DualControlPlan<'_>,
+        host_centroid: bool,
+        registered_inputs: bool,
+    ) -> Result<Self, Error> {
+        if !plan.compatible() {
+            return Err(Error::Invalid("dual controller dimensions"));
+        }
+        let lengths = [
+            plan.scc.selection().image_extent(),
+            plan.low_order_pixels.image_extent(),
+        ];
+        let extent = plan.cameras[0].projection.rows();
+        let stream = kernel_stream(device)?;
+        let zero = |n| DeviceBuffer::zeroed(&stream, n);
+        let ports = Arc::new(Ports {
+            corrections: [zero(extent)?, zero(extent)?],
+            feedback: [
+                zero(plan.cameras[0].controller.state_length())?,
+                zero(plan.cameras[1].controller.state_length())?,
+            ],
+        });
+        stream.synchronize()?;
+        let dense = |matrix: &DenseVectorReconstructorPlan| -> Result<_, Error> {
+            Ok(Stage::Dense(Box::new(CudaDenseVectorReconstructor::new(
+                device, matrix,
+            )?)))
+        };
+        let capture = |nodes, camera| {
+            Group::prepare(
+                device,
+                nodes,
+                None,
+                false,
+                Some(Binding {
+                    ports: ports.clone(),
+                    camera,
+                    host_centroid,
+                }),
+                registered_inputs && !(host_centroid && camera == Some(1)),
+            )
+        };
+        let camera = |i: usize| -> Result<Group, Error> {
+            let control = &plan.cameras[i];
+            let mut nodes = Vec::new();
+            let integrator = if i == 0 {
+                push(
+                    &mut nodes,
+                    Stage::Chopped(Box::new(CudaSccChoppedResidual::new(device, plan.scc)?)),
+                    None,
+                );
+                CudaClosedLoopIntegrator::new(device, control.controller)?
+            } else {
+                let mut b = CudaGraphBuilder::new(device)?;
+                if host_centroid {
+                    let input = b.input_f32(3)?;
+                    let output = b.ndarray_copy_f32(&input)?;
+                    push(
+                        &mut nodes,
+                        Stage::Copy(Box::new(b.build_host(input, output)?)),
+                        None,
+                    );
+                    nodes[0].outputs.push(false);
+                } else {
+                    let input = b.input_f32(lengths[1])?;
+                    let output = b.pixel_selection_f32(&input, plan.low_order_pixels)?;
+                    push(
+                        &mut nodes,
+                        Stage::Selection(Box::new(b.build_host(input, output)?)),
+                        None,
+                    );
+                    push(
+                        &mut nodes,
+                        Stage::Centroid(Box::new(CudaCenterOfGravity::new(device, plan.centroid)?)),
+                        Some((0, 0)),
+                    );
+                }
+                CudaClosedLoopIntegrator::with_measurement_validity(device, control.controller, 1)?
+            };
+            let sensor = nodes.len() - 1;
+            let port = usize::from(i == 1 && host_centroid);
+            push(
+                &mut nodes,
+                dense(control.reconstruction)?,
+                Some((sensor, port)),
+            );
+            push(
+                &mut nodes,
+                Stage::Vector(Box::new(CudaVectorGraph::offset(
+                    device,
+                    control.reference,
+                )?)),
+                Some((sensor + 1, 0)),
+            );
+            push(
+                &mut nodes,
+                Stage::Controller(Box::new(integrator)),
+                Some((sensor + 2, 0)),
+            );
+            push(
+                &mut nodes,
+                dense(control.projection)?,
+                Some((sensor + 3, 0)),
+            );
+            capture(nodes, Some(i))
+        };
+        let cameras = [camera(0)?, camera(1)?];
+        let mut nodes = Vec::new();
+        let sum = VectorLinearCombinationPlan::new(extent, 1., 1.)?;
+        push(
+            &mut nodes,
+            Stage::Vector(Box::new(CudaVectorGraph::linear_combination(device, &sum)?)),
+            None,
+        );
+        push(
+            &mut nodes,
+            Stage::Shape(Box::new(CudaVdmShapeOffset::new(device, plan.shape)?)),
+            Some((0, 0)),
+        );
+        push(
+            &mut nodes,
+            Stage::Projection(Box::new(CudaMirrorProjection::vdm_to_pdm(
+                device,
+                plan.completion,
+            )?)),
+            Some((1, 0)),
+        );
+        push(
+            &mut nodes,
+            Stage::Command(Box::new(CudaCommandConditioning::pdm(
+                device,
+                plan.command,
+            )?)),
+            Some((2, 0)),
+        );
+        nodes[3].outputs = vec![true, false];
+        push(&mut nodes, dense(plan.feedback)?, Some((3, 1)));
+        for selector in plan.selectors {
+            push(&mut nodes, dense(selector)?, Some((4, 0)));
+        }
+        let shared = capture(nodes, None)?;
+        Ok(Self {
+            cameras,
+            shared,
+            ports,
+            lengths,
+            host_centroid: host_centroid
+                .then(|| LowOrderCentroid::new(plan.low_order_pixels, plan.centroid))
+                .transpose()
+                .map_err(|_| Error::Invalid("host centroid calibration"))?,
+        })
+    }
+}
+
+impl DualStages for CudaDualStages {
+    type Error = Error;
+    fn image_lengths(&self) -> [usize; 2] {
+        self.lengths
+    }
+    fn scc(&mut self, frame: CameraFrame<'_>) -> Result<bool, Error> {
+        let group = &mut self.cameras[0];
+        match group.process_chopped(frame.pixels, Some(frame.metadata)) {
+            Ok(true) => Ok(true),
+            Ok(false) => Err(Error::Invalid("SCC control rejected")),
+            Err(Error::SccPixelResidual(SccPixelResidualError::IncompletePair)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+    fn low_order(&mut self, frame: CameraFrame<'_>) -> Result<(), Error> {
+        let packed;
+        let input = if let Some(measurement) = &mut self.host_centroid {
+            let ([x, y], valid) = measurement
+                .measure(frame.pixels)
+                .map_err(|_| Error::Invalid("low-order measurement rejected"))?;
+            packed = [x, y, f32::from_ne_bytes([u8::from(valid), 0, 0, 0])];
+            &packed[..]
+        } else {
+            frame.pixels
+        };
+        if self.cameras[1].process_f32(input)? {
+            Ok(())
+        } else {
+            Err(Error::Invalid("low-order branch rejected"))
+        }
+    }
+    fn mirror(&mut self) -> Result<(), Error> {
+        self.shared.execute_staged()?;
+        if self.shared.complete_staged(Publication::Whole)? {
+            Ok(())
+        } else {
+            Err(Error::Invalid("shared mirror rejected"))
+        }
+    }
+    fn demanded(&self) -> Option<&[f32]> {
+        self.shared.output(3, 0)
+    }
+    fn reset(&mut self) -> Result<(), Error> {
+        for group in self.cameras.iter_mut().chain([&mut self.shared]) {
+            if group.is_faulted() {
+                return Err(Error::Faulted);
+            }
+            group.reset();
+        }
+        for buffer in self.ports.corrections.iter().chain(&self.ports.feedback) {
+            write_parameter(buffer, &vec![0.; buffer.len()])?;
+        }
+        Ok(())
+    }
+}
