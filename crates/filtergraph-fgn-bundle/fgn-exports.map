@@ -1,5 +1,6 @@
 {
     global:
+        spa_fgn_prepare_device_v1;
         filtergraph_software_version;
         spa_fgn_prepare_group;
         spa_filter_graph_ndarray_plugin_get_interface;

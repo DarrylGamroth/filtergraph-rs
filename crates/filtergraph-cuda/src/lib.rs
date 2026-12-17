@@ -6,7 +6,9 @@ mod block_input;
 #[forbid(unsafe_code)]
 mod command_conditioning;
 mod cublas;
+mod device_validity;
 mod driver;
+pub use device_validity::DevicePixelValidity;
 mod frame_assembler;
 mod gpu;
 mod graph;

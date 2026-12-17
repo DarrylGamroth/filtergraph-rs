@@ -169,6 +169,7 @@ filtergraph_fgn::export_algorithm_declarations!(
     native: [filtergraph_fgn::DeclaredPlugin<filtergraph_fgn::ExposureMatchF32>, filtergraph_fgn::DeclaredPlugin<dual::DualControllerF32>],
 );
 
+mod device;
 mod version;
 pub use version::filtergraph_software_version;
 

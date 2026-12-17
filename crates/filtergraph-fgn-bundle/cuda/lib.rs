@@ -5,6 +5,8 @@ mod adapter;
 mod context;
 #[cfg(test)]
 mod context_tests;
+#[path = "../src/device.rs"]
+mod device;
 #[path = "../src/dual.rs"]
 mod dual;
 mod dual_backend;

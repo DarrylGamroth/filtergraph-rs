@@ -766,3 +766,14 @@ The opt-in `rdma` test requires a CPU-only PipeWireAO build with the
 `rdma-test-driver.c` stand-in visible in the process. Run
 `cargo test -p filtergraph-fgn --features rdma --test rdma -- --ignored` with
 that library preloaded. The test checks the stand-in marker before creating a pool.
+
+### Direct device processing
+
+With the same scoped pool and fixed synchronous configuration, select
+`pipewireao.ndarray.device-rdma = true` alone. The stock host requires
+`spa_fgn_prepare_device_v1` on every node. The Rust bundle supports
+`ndarray-copy-f32` using one device copy per invocation. The CUDA bundle
+adds direct `pixel-validity-f32` submission on the pool stream. Intermediate
+payloads stay in pool device storage. Ordinary descriptor preparation can
+still reserve unused host buffers. Unsupported operations, groups and feedback
+require a different execution path. No fallback stages data implicitly.
