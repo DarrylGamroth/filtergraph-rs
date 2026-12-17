@@ -15,7 +15,7 @@ blas = ["filtergraph-algorithms/blas"]
 oxiblas = ["blas"]
 
 [dependencies]
-libloading = { version = "0.8", optional = true }
+libloading = { version = "0.9", optional = true }
 filtergraph-algorithms = { path = "../filtergraph-algorithms", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
