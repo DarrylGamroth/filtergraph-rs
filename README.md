@@ -340,7 +340,8 @@ The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
 declarations. All 88 have CUDA Oxide execution paths through the Rust API.
 The default FGN library runs all 88 on CPU. The optional
 [CUDA FGN plugin](docs/fgn-plugin.md#cuda-nodes-in-a-pipewire-filter-chain)
-exposes 26 declarations to PipeWireAO. Select the library per node.
+exposes 31 scientific declarations plus the native `dual-controller-f32`
+adapter to PipeWireAO. Select the library per node.
 Hosts with the optional [execution group extension](docs/fgn-plugin.md#connected-cuda-replay)
 can replay compatible connected nodes in a single CUDA Graph.
 

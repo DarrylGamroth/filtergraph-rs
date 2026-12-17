@@ -128,12 +128,14 @@ real-time control loop.
 | Mirror projection and feedback | `controller-to-vdm-f32`, `vdm-shape-offset-f32`, `vdm-to-pdm-f32`, `pdm-feedback-to-vdm-f32`, `vdm-feedback-to-controller-f32` |
 | Command | `pdm-system-flat-f32`, `pdm-engineering-offset-f32`, `pdm-command-f32`, `tip-tilt-command-f32`, `vector-conditioning-f32` |
 
-**Completion and memory.** Use ordinary host-accessible ndarray buffers,
+**Default host-buffer execution.** Use host-accessible ndarray buffers,
 including mapped MemFd. The plugin completes all device work needed for host
 publication before returning success. The host can then read or reuse its
 buffers without an additional GPU fence. Device allocations, calibration
-and recurrent state persist across frames. The plugin does not import
-DMA-BUFs or use GPUDirect RDMA.
+and recurrent state persist across frames. PipeWireAO owns DMA-BUF admission and synchronization. For
+GPUDirect allocations, select [direct device processing](#direct-device-processing)
+when loading the module. In that mode the plugin borrows device addresses
+and a CUDA stream from the host.
 
 By default each instance replays its own CUDA Graph. Each data link passes
 through host memory. Detector and array operations capture the upload,
