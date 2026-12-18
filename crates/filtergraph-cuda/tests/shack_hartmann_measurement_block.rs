@@ -127,11 +127,8 @@ fn compare<W>(
 
 fn rows(m: SampleMetadata) -> RowBlockInfo {
     RowBlockInfo {
-        sequence: m.sequence(),
+        sample: m,
         first_row: m.offset() as usize,
-        terminal: m.is_terminal(),
-        discontinuity: m.is_discontinuous(),
-        corrupted: m.is_corrupted(),
     }
 }
 
@@ -235,11 +232,8 @@ fn opposed_readout_publishes_noncontiguous_columns_in_scientific_order() {
         |ws| ws.reset(),
         |ws, block, m, out, c, n| {
             let info = DetectorReadoutBlockInfo {
-                sequence: m.sequence(),
+                sample: m,
                 ordinal: m.offset() as usize,
-                terminal: m.is_terminal(),
-                discontinuity: m.is_discontinuous(),
-                corrupted: m.is_corrupted(),
             };
             match plan.process_block(out, c, n, ws, block, info).unwrap() {
                 ShackHartmannReadoutMeasurementBlockResult::Dropped(_) => {

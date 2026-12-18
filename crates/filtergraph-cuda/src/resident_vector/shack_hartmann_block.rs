@@ -127,11 +127,8 @@ impl Progress {
                 let height = plan.row_height().unwrap();
                 s.accept(
                     RowBlockInfo {
-                        sequence: sample.sequence(),
+                        sample,
                         first_row: offset,
-                        terminal: sample.is_terminal(),
-                        discontinuity: sample.is_discontinuous(),
-                        corrupted: sample.is_corrupted(),
                     },
                     height,
                     plan.image().regions().image_size().0,
@@ -150,11 +147,8 @@ impl Progress {
             Self::Readout(s) => {
                 s.accept(
                     DetectorReadoutBlockInfo {
-                        sequence: sample.sequence(),
+                        sample,
                         ordinal: offset,
-                        terminal: sample.is_terminal(),
-                        discontinuity: sample.is_discontinuous(),
-                        corrupted: sample.is_corrupted(),
                     },
                     plan.blocks(),
                 )

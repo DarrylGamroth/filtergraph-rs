@@ -13,11 +13,8 @@ fn incremental_offsets_are_strictly_increasing_coordinates_not_fixed_ordinals() 
     let mut workspace = plan.workspace();
     let mut output = [-99.0; 2];
     let info = |first_row, terminal| RowBlockInfo {
-        sequence: 7,
+        sample: filtergraph_algorithms::SampleMetadata::new(7, 0).with_terminal(terminal),
         first_row,
-        terminal,
-        discontinuity: false,
-        corrupted: false,
     };
     assert_eq!(
         plan.process_block(&mut output, &mut workspace, &[1.0], &[0], 1, info(0, false))
@@ -47,11 +44,8 @@ fn incremental_reset_is_clean_and_terminal_may_complete_at_start() {
     let mut workspace = plan.workspace();
     let mut output = [-99.0];
     let info = |sequence, first_row, terminal| RowBlockInfo {
-        sequence,
+        sample: filtergraph_algorithms::SampleMetadata::new(sequence, 0).with_terminal(terminal),
         first_row,
-        terminal,
-        discontinuity: false,
-        corrupted: false,
     };
     plan.process_block(
         &mut output,

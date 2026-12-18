@@ -8,8 +8,8 @@ use crate::{
     graph::byte_extent,
 };
 use filtergraph_algorithms::{
-    AlgorithmProcessResult, DenseVectorReconstructorPlan, GemvError, PYRAMID_PUPIL_COUNT,
-    PreparedGemvError, ScaledHalfCoefficients,
+    AlgorithmProcessResult, DenseVectorReconstructorPlan, GemvError, PreparedGemvError,
+    ScaledHalfCoefficients,
 };
 
 enum Coefficients<'a> {
@@ -136,11 +136,8 @@ impl CudaPyramidReconstructor {
 
     /// Prepare a pupil reconstructor with the CPU plan's selected coefficient storage.
     pub fn pupil(device: usize, plan: &DenseVectorReconstructorPlan) -> Result<Self, Error> {
-        if plan.requires_axis_order() {
+        if !plan.uses_pupil_order() {
             return Err(PreparedGemvError::CoordinateMismatch.into());
-        }
-        if !plan.columns().is_multiple_of(PYRAMID_PUPIL_COUNT) {
-            return Err(PreparedGemvError::MatrixExtent.into());
         }
         Self::prepare(device, plan)
     }

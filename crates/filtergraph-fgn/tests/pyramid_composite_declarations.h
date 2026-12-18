@@ -9,13 +9,15 @@ static void test_pupil_flux_rejection(const char *plugin, bool grouped)
 		" config = { image_size = [ 2 2 ] pupil_size = [ 1 1 ]"
 		" pupil_origins = [ [ 0 0 ] [ 0 1 ] [ 1 0 ] [ 1 1 ] ]"
 		" pupil_mask = [ true ] parallel_sum = true minimum_mean_pupil_intensity = 1.0 } }"
-		" { name = rec plugin = \"%s\" label = pwfs-pupil-reconstructor-f32"
-		" config = { selected_pixel_count = 1 reconstructed_count = 1"
+		" { name = rec plugin = \"%s\" label = dense-vector-reconstructor-f32"
+		" config = { input_count = 4 output_count = 1"
 		" initial_reconstructor = [ 1 0 0 0 ]"
-		" reconstructed_schema = pipewireao/controller-residual-error-f32/1 } } ]"
-		" links = [ { output = \"pupil:reconstruction-pixels\" input = \"rec:reconstruction-pixels\" } ]"
+		" output_schema = pipewireao/controller-residual-error-f32/1"
+		" input_schema = pipewireao/pyramid-reconstruction-pixels-f32/1"
+		" reconstructor_schema = pipewireao/pwfs-reconstructor-f32/1 } } ]"
+		" links = [ { output = \"pupil:reconstruction-pixels\" input = \"rec:ordered-input\" } ]"
 		" inputs = [ \"pupil:image\" \"pupil:pupil-origins\" \"pupil:pupil-mask\" \"rec:reconstructor\" ]"
-		" outputs = [ \"pupil:mean-pupil-intensity\" \"rec:reconstructed\" ] }",
+		" outputs = [ \"pupil:mean-pupil-intensity\" \"rec:output\" ] }",
 		grouped ? "execution-groups = true" : "", plugin, plugin);
 	assert(res > 0 && (size_t)res < sizeof(config));
 	assert(spa_fgn_graph_new(config, &graph) == 0);
@@ -27,7 +29,10 @@ static void test_pupil_flux_rejection(const char *plugin, bool grouped)
 	init_raw_buffer(&flux, &mean, sizeof(mean));
 	init_raw_buffer(&out, &value, sizeof(value));
 	assert(spa_fgn_graph_activate(graph) == 0);
-	const float levels[] = { 2, 1, 0, 8, NAN };
+	/* A hard rejection can switch captured members to sequential replay.
+	 * The next valid sample still uses the last accepted normalization. */
+	const float levels[] = { 2, 1, 0, 8, NAN, 8 };
+	const float expected[] = { 0, 0, 0, 4, 0, 1 };
 	for (unsigned i = 0; i < SPA_N_ELEMENTS(levels); i++) {
 		in.header.seq = i + 1;
 		for (unsigned j = 0; j < SPA_N_ELEMENTS(image); j++)
@@ -35,7 +40,7 @@ static void test_pupil_flux_rejection(const char *plugin, bool grouped)
 		res = spa_fgn_graph_process(graph, inputs, 4, outputs, 2);
 		if (levels[i] > 1) {
 			assert(res == 0 && mean == levels[i]);
-			assert(value == (i == 0 ? 0 : 4));
+			assert(value == expected[i]);
 			assert(flux.header.seq == i + 1 && out.header.seq == i + 1);
 			continue;
 		}
@@ -69,11 +74,13 @@ static void test_pupil_reconstructor_storage(const char *plugin, const char *sto
 	struct spa_buffer *inputs[] = { &input.buffer, NULL };
 	struct spa_buffer *outputs[] = { &output.buffer };
 	int res = snprintf(config, sizeof(config),
-		"{ workers = { helpers = %u } nodes = [ { type = ndarray name = dense plugin = \"%s\" label = pwfs-pupil-reconstructor-f32"
-		" config = { reconstructed_count = 2 selected_pixel_count = 2 %s"
+		"{ workers = { helpers = %u } nodes = [ { type = ndarray name = dense plugin = \"%s\" label = dense-vector-reconstructor-f32"
+		" config = { output_count = 2 input_count = 8 %s"
 		" initial_reconstructor = [ 1.00048828125 2 3 4 5 6 7 8 0 -1 0 -1 0 -1 0 -1 ]"
-		" reconstructed_schema = test.pyramid/reconstructed/1 rate = [ 1000 1 ] } } ]"
-		" inputs = [ \"dense:reconstruction-pixels\" \"dense:reconstructor\" ] outputs = [ \"dense:reconstructed\" ] }",
+		" output_schema = test.pyramid/reconstructed/1"
+		" input_schema = pipewireao/pyramid-reconstruction-pixels-f32/1"
+		" reconstructor_schema = pipewireao/pwfs-reconstructor-f32/1 rate = [ 1000 1 ] } } ]"
+		" inputs = [ \"dense:ordered-input\" \"dense:reconstructor\" ] outputs = [ \"dense:output\" ] }",
 		helpers, plugin, storage);
 	assert(res > 0 && (size_t)res < sizeof(config));
 	assert(spa_fgn_graph_new(config, &graph) == 0);
@@ -106,7 +113,12 @@ static void test_pupil_reconstructor_storage(const char *plugin, const char *sto
 
 	pixels[0] = NAN;
 	input.header.seq++;
-	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) < 0);
+	res = spa_fgn_graph_process(graph, inputs, 2, outputs, 1);
+#ifdef SPA_FGN_SAMPLE_REJECTED
+	assert(res == SPA_FGN_PROCESS_RESULT_SAMPLE_REJECTED);
+#else
+	assert(res < 0);
+#endif
 	assert(reconstructed[0] == initial && reconstructed[1] == -20);
 	assert(output.header.seq == 0 && output.chunk.size == 0);
 	pixels[0] = 1;
@@ -207,7 +219,7 @@ static void test_pyramid_composite_declarations(const char *plugin)
 			}
 		}
 		source.header.seq = 262; source.header.offset = 0; source.header.flags = 0; block[0] = NAN;
-		assert(spa_fgn_graph_process(graph, stream_inputs, 1, stream_outputs, 3) < 0);
+		assert(spa_fgn_graph_process(graph, stream_inputs, 1, stream_outputs, 3) == SPA_FGN_PROCESS_RESULT_SAMPLE_REJECTED);
 		assert(measurements.chunk.size == 0 && column_buffer.chunk.size == 0 && count_buffer.chunk.size == 0);
 		assert(measurements.header.seq == 0);
 		block[0] = 4; source.header.seq = 263;

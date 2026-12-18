@@ -57,10 +57,13 @@ function reconstructor_storage_results(path)
             output_schema=CONTROLLER_RESIDUAL_ERROR_V1,
             reconstructor_schema=SCC_RECONSTRUCTOR_V1,
             initial_reconstructor=values, storage...))
-    shwfs_prepare(values; storage...) = prepare_algorithm(ShackHartmannReconstructorF32,
-        ShackHartmannReconstructorF32Configuration(;
-            reconstructed_count=3, subaperture_count=2,
-            initial_reconstructor=values, reconstructed_schema=CONTROLLER_RESIDUAL_ERROR_V1,
+    shwfs_prepare(values; storage...) = prepare_algorithm(DenseVectorReconstructorF32,
+        DenseVectorReconstructorF32Configuration(;
+            output_count=3, input_count=4,
+            input_schema=SHACK_HARTMANN_SLOPES_V1,
+            output_schema=CONTROLLER_RESIDUAL_ERROR_V1,
+            reconstructor_schema=SHWFS_RECONSTRUCTOR_V1,
+            initial_reconstructor=values,
             storage...))
 
     outputs = Dict{String,Any}()
@@ -69,10 +72,10 @@ function reconstructor_storage_results(path)
         @test_throws DimensionMismatch scc_prepare(Float32[]; storage...)
         @test_throws DimensionMismatch shwfs_prepare(Float32[]; storage...)
         outputs[name] = Dict(
-            algorithm_label(DenseVectorReconstructorF32) =>
+            "scc" =>
                 exercise_reconstructor(scc_prepare(initial; storage...),
                     scc_prepare(nothing; storage...), residuals, calibration),
-            algorithm_label(ShackHartmannReconstructorF32) =>
+            "shwfs" =>
                 exercise_reconstructor(shwfs_prepare(initial; storage...),
                     shwfs_prepare(nothing; storage...), slopes, calibration),
         )
@@ -92,10 +95,13 @@ function pupil_reconstructor_storage_results(fixture)
     # The logical input has pupils along its first axis. Keep each pupil's
     # complete local pixel order on that row, distinct from Julia's vec order.
     frame = permutedims(reshape(Float32.(fixture["input"]), 2, 4))
-    pupil_prepare(values; storage...) = prepare_algorithm(PyramidPupilReconstructorF32,
-        PyramidPupilReconstructorF32Configuration(;
-            reconstructed_count=3, selected_pixel_count=2, initial_reconstructor=values,
-            reconstructed_schema=CONTROLLER_RESIDUAL_ERROR_V1, storage...))
+    pupil_prepare(values; storage...) = prepare_algorithm(DenseVectorReconstructorF32,
+        DenseVectorReconstructorF32Configuration(;
+            output_count=3, input_count=8,
+            input_schema=PYRAMID_RECONSTRUCTION_PIXELS_V1,
+            output_schema=CONTROLLER_RESIDUAL_ERROR_V1,
+            reconstructor_schema=PWFS_RECONSTRUCTOR_V1,
+            initial_reconstructor=values, storage...))
 
     outputs = Dict{String,Any}()
     for (mode, storage) in (("default", (;)), ("fp32", (; coefficient_storage="fp32")),

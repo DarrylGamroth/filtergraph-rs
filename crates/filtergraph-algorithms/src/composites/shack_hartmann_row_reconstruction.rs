@@ -330,7 +330,7 @@ impl<T: MatrixElement> ShackHartmannRowReconstructionPlan<T> {
         while workspace.ready.get(end).copied() == Some(true) {
             end += 1;
         }
-        if info.terminal && end != self.sensing.measurement().len() {
+        if info.sample.is_terminal() && end != self.sensing.measurement().len() {
             workspace.abandon();
             return Ok(RowBlockResult::Dropped(RowBlockDropReason::RowRange));
         }
@@ -366,12 +366,12 @@ impl<T: MatrixElement> ShackHartmannRowReconstructionPlan<T> {
             return Err(ShackHartmannRowReconstructionError::NonFiniteReconstruction);
         }
         workspace.processed_subapertures = end;
-        if !info.terminal {
+        if !info.sample.is_terminal() {
             return Ok(RowBlockResult::Pending);
         }
         reconstructed.copy_from_slice(&workspace.candidate_reconstructed);
         let outcome = RowBlockResult::Complete {
-            sequence: info.sequence,
+            sequence: info.sample.sequence(),
             discontinuity: workspace.frame.discontinuity(),
         };
         workspace.frame.complete();
@@ -566,10 +566,7 @@ crate::filtergraph_algorithm! {
             let first_row = usize::try_from(sample.offset())
                 .map_err(|_| ShackHartmannRowReconstructionProcessError::OffsetOverflow)?;
             let result = plan.process_block(reconstructed, workspace, row_block,
-                RowBlockInfo {
-                    sequence: sample.sequence(), first_row, terminal: sample.is_terminal(),
-                    discontinuity: sample.is_discontinuous(), corrupted: sample.is_corrupted(),
-                },
+                RowBlockInfo { sample, first_row },
             )?;
             Ok(match result {
                 RowBlockResult::Dropped(_) | RowBlockResult::Pending => AlgorithmProcessResult::deferred(),

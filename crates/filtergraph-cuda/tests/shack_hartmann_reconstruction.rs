@@ -95,11 +95,8 @@ fn row_reconstruction_matches_cpu_and_preserves_publication_across_failure() {
         &blocks,
         |out, block, m| {
             let info = RowBlockInfo {
+                sample: m,
                 first_row: m.offset() as usize,
-                sequence: m.sequence(),
-                terminal: m.is_terminal(),
-                discontinuity: m.is_discontinuous(),
-                corrupted: m.is_corrupted(),
             };
             match plan.process_block(out, &mut cpu, block, info).unwrap() {
                 RowBlockResult::Complete { discontinuity, .. } => Some(discontinuity),
@@ -174,11 +171,8 @@ fn readout_reconstruction_matches_acquisition_order_and_retains_device_results()
         &blocks,
         |out, block, m| {
             let info = DetectorReadoutBlockInfo {
+                sample: m,
                 ordinal: m.offset() as usize,
-                sequence: m.sequence(),
-                terminal: m.is_terminal(),
-                discontinuity: m.is_discontinuous(),
-                corrupted: m.is_corrupted(),
             };
             match plan.process_block(out, &mut cpu, block, info).unwrap() {
                 DetectorReadoutResult::Complete { discontinuity, .. } => Some(discontinuity),
@@ -221,11 +215,8 @@ fn row_accumulation_matches_julias_single_rounding_before_an_empty_terminal_bloc
     let mut out = [97.];
     for row in 0..2 {
         let info = RowBlockInfo {
+            sample: filtergraph_algorithms::SampleMetadata::new(1, 0).with_terminal(row == 1),
             first_row: row,
-            sequence: 1,
-            terminal: row == 1,
-            discontinuity: false,
-            corrupted: false,
         };
         plan.process_block(&mut out, &mut cpu, &[1.], info).unwrap();
         gpu.process(

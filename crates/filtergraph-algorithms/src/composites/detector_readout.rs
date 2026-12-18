@@ -553,16 +553,10 @@ fn coordinate(
 /// Portable identity and acquisition placement of one detector readout block.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DetectorReadoutBlockInfo {
-    /// Stable detector-frame identity shared by every block in one frame.
-    pub sequence: u64,
+    /// Publication flags, physical acquisition identity and exposure facts.
+    pub sample: SampleMetadata,
     /// Zero-based acquisition ordinal within the detector frame.
     pub ordinal: usize,
-    /// Whether this is the final prepared block in the detector frame.
-    pub terminal: bool,
-    /// Whether this frame follows a loss or abandoned frame.
-    pub discontinuity: bool,
-    /// Whether acquisition marked this block corrupt.
-    pub corrupted: bool,
 }
 
 /// Recoverable reason that one partial detector frame was abandoned.
@@ -570,7 +564,7 @@ pub struct DetectorReadoutBlockInfo {
 pub enum DetectorReadoutDropReason {
     /// A non-initial block arrived without an active frame.
     MissingStart,
-    /// A block used a different sequence from the active frame.
+    /// Acquisition identity or exposure facts disagree with the first block.
     Sequence,
     /// The supplied ordinal was not the next required acquisition ordinal.
     AcquisitionOrder,
@@ -603,7 +597,7 @@ pub enum DetectorReadoutResult {
 /// Common single-owner acquisition-order state for detector readout blocks.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DetectorReadoutFrame {
-    sequence: Option<u64>,
+    first: Option<SampleMetadata>,
     expected_ordinal: usize,
     pending_discontinuity: bool,
     current_discontinuity: bool,
@@ -613,7 +607,7 @@ impl DetectorReadoutFrame {
     /// Start without a partial detector frame or pending discontinuity.
     pub const fn new() -> Self {
         Self {
-            sequence: None,
+            first: None,
             expected_ordinal: 0,
             pending_discontinuity: false,
             current_discontinuity: false,
@@ -622,7 +616,10 @@ impl DetectorReadoutFrame {
 
     /// Return the identity of the detector frame in progress.
     pub const fn sequence(&self) -> Option<u64> {
-        self.sequence
+        match self.first {
+            Some(sample) => Some(sample.sequence()),
+            None => None,
+        }
     }
 
     /// Report whether the admitted detector frame follows a discontinuity.
@@ -636,16 +633,7 @@ impl DetectorReadoutFrame {
         info: DetectorReadoutBlockInfo,
         blocks: usize,
     ) -> Result<(), DetectorReadoutDropReason> {
-        self.accept_with(info, blocks, |sequence| sequence == info.sequence)
-    }
-
-    fn accept_with(
-        &mut self,
-        info: DetectorReadoutBlockInfo,
-        blocks: usize,
-        same_acquisition: impl FnOnce(u64) -> bool,
-    ) -> Result<(), DetectorReadoutDropReason> {
-        if info.corrupted {
+        if info.sample.is_corrupted() {
             self.abandon();
             return Err(DetectorReadoutDropReason::Corrupted);
         }
@@ -654,24 +642,25 @@ impl DetectorReadoutFrame {
             return Err(DetectorReadoutDropReason::OrdinalRange);
         }
         if info.ordinal == 0 {
-            let superseded = self.sequence.is_some();
+            let superseded = self.first.is_some();
             if superseded {
                 self.abandon();
             }
-            self.sequence = Some(info.sequence);
+            self.first = Some(info.sample);
             self.expected_ordinal = 0;
-            self.current_discontinuity =
-                mem::take(&mut self.pending_discontinuity) || info.discontinuity || superseded;
+            self.current_discontinuity = mem::take(&mut self.pending_discontinuity)
+                || info.sample.is_discontinuous()
+                || superseded;
         } else {
-            let Some(sequence) = self.sequence else {
+            let Some(first) = self.first else {
                 self.abandon();
                 return Err(DetectorReadoutDropReason::MissingStart);
             };
-            if !same_acquisition(sequence) {
+            if !first.same_acquisition(info.sample) {
                 self.abandon();
                 return Err(DetectorReadoutDropReason::Sequence);
             }
-            if info.discontinuity {
+            if info.sample.is_discontinuous() {
                 self.abandon();
                 return Err(DetectorReadoutDropReason::MidFrameDiscontinuity);
             }
@@ -681,7 +670,7 @@ impl DetectorReadoutFrame {
             return Err(DetectorReadoutDropReason::AcquisitionOrder);
         }
         let terminal = info.ordinal + 1 == blocks;
-        if info.terminal != terminal {
+        if info.sample.is_terminal() != terminal {
             self.abandon();
             return Err(DetectorReadoutDropReason::Terminal);
         }
@@ -691,7 +680,7 @@ impl DetectorReadoutFrame {
 
     /// Abandon the partial frame and mark the next frame discontinuous.
     pub fn abandon(&mut self) {
-        self.sequence = None;
+        self.first = None;
         self.expected_ordinal = 0;
         self.pending_discontinuity = true;
         self.current_discontinuity = false;
@@ -699,7 +688,7 @@ impl DetectorReadoutFrame {
 
     /// Clear the frame after successful terminal publication.
     pub fn complete(&mut self) {
-        self.sequence = None;
+        self.first = None;
         self.expected_ordinal = 0;
         self.pending_discontinuity = false;
         self.current_discontinuity = false;
@@ -779,7 +768,7 @@ impl DetectorFrameAssemblerPlan {
         info: DetectorReadoutBlockInfo,
     ) -> Result<DetectorReadoutResult, DetectorFrameAssemblerError> {
         self.validate_extents(block.len(), output.len())?;
-        self.store_admitted(&mut workspace.state, info, None, |ordinal, terminal| {
+        self.store_admitted(&mut workspace.state, info, |ordinal, terminal| {
             self.store_block(output, &mut workspace.detector, block, ordinal, terminal);
             Ok(())
         })
@@ -805,24 +794,23 @@ impl DetectorFrameAssemblerPlan {
         self.validate_block_extent(block_elements)
             .and_then(|()| self.validate_frame_extent(frame_elements))
             .map_err(DetectorFrameAssemblerProcessError::from)?;
-        let (sample, info) = state.sample_info(sample)?;
-        self.store_sample(state, sample, info, store)
+        let info = state.sample_info(sample)?;
+        self.store_sample(state, info, store)
     }
 
     fn store_sample<E>(
         &self,
         state: &mut DetectorFrameAssemblerState,
-        sample: SampleMetadata,
         info: DetectorReadoutBlockInfo,
         store: impl FnOnce(usize, bool) -> Result<(), E>,
     ) -> Result<AlgorithmProcessResult, E> {
-        let publication = match self.store_admitted(state, info, Some(sample), store)? {
+        let publication = match self.store_admitted(state, info, store)? {
             DetectorReadoutResult::Dropped(_) | DetectorReadoutResult::Pending => {
                 AlgorithmProcessResult::deferred()
             }
             DetectorReadoutResult::Complete { discontinuity, .. } => {
                 AlgorithmProcessResult::complete_with_metadata(
-                    sample
+                    info.sample
                         .with_offset(0)
                         .with_terminal(true)
                         .with_discontinuity(discontinuity)
@@ -862,26 +850,19 @@ impl DetectorFrameAssemblerPlan {
         &self,
         state: &mut DetectorFrameAssemblerState,
         info: DetectorReadoutBlockInfo,
-        sample: Option<SampleMetadata>,
         store: impl FnOnce(usize, bool) -> Result<(), E>,
     ) -> Result<DetectorReadoutResult, E> {
         let mut frame = state.frame;
-        let admission = frame.accept_with(info, self.readout.blocks(), |sequence| match sample {
-            Some(sample) => state
-                .first_sample
-                .unwrap_or_else(|| SampleMetadata::new(sequence, 0))
-                .same_acquisition(sample),
-            None => sequence == info.sequence,
-        });
+        let admission = frame.accept(info, self.readout.blocks());
         let result = match admission {
             Err(reason) => DetectorReadoutResult::Dropped(reason),
             Ok(()) => {
-                store(info.ordinal, info.terminal)?;
-                if info.terminal {
+                store(info.ordinal, info.sample.is_terminal())?;
+                if info.sample.is_terminal() {
                     let discontinuity = frame.discontinuity();
                     frame.complete();
                     DetectorReadoutResult::Complete {
-                        sequence: info.sequence,
+                        sequence: info.sample.sequence(),
                         discontinuity,
                     }
                 } else {
@@ -890,11 +871,6 @@ impl DetectorFrameAssemblerPlan {
             }
         };
         state.frame = frame;
-        state.first_sample = match result {
-            DetectorReadoutResult::Pending if info.ordinal == 0 => sample,
-            DetectorReadoutResult::Pending => state.first_sample,
-            _ => None,
-        };
         Ok(result)
     }
 
@@ -919,14 +895,12 @@ impl DetectorFrameAssemblerPlan {
 #[derive(Debug)]
 pub struct DetectorFrameAssemblerState {
     frame: DetectorReadoutFrame,
-    first_sample: Option<SampleMetadata>,
 }
 
 impl Default for DetectorFrameAssemblerState {
     fn default() -> Self {
         Self {
             frame: DetectorReadoutFrame::new(),
-            first_sample: None,
         }
     }
 }
@@ -935,28 +909,19 @@ impl DetectorFrameAssemblerState {
     /// Abandons any partial detector frame.
     pub fn reset(&mut self) {
         self.frame.abandon();
-        self.first_sample = None;
     }
 
     fn sample_info(
         &mut self,
         sample: Option<SampleMetadata>,
-    ) -> Result<(SampleMetadata, DetectorReadoutBlockInfo), DetectorFrameAssemblerProcessError>
-    {
+    ) -> Result<DetectorReadoutBlockInfo, DetectorFrameAssemblerProcessError> {
         let Some(sample) = sample else {
             self.reset();
             return Err(DetectorFrameAssemblerProcessError::MissingSampleMetadata);
         };
         let ordinal = usize::try_from(sample.offset())
             .map_err(|_| DetectorFrameAssemblerProcessError::OrdinalOverflow)?;
-        let info = DetectorReadoutBlockInfo {
-            sequence: sample.sequence(),
-            ordinal,
-            terminal: sample.is_terminal(),
-            discontinuity: sample.is_discontinuous(),
-            corrupted: sample.is_corrupted(),
-        };
-        Ok((sample, info))
+        Ok(DetectorReadoutBlockInfo { sample, ordinal })
     }
 }
 
@@ -1081,11 +1046,10 @@ crate::filtergraph_algorithm! {
         }
         prepare_error = DetectorReadoutProfileError;
         process |plan, workspace| {
-            let (sample, info) = workspace.state.sample_info(readout_sample)?;
+            let info = workspace.state.sample_info(readout_sample)?;
             plan.validate_extents(readout_block.len(), detector_frame.len())?;
             plan.store_sample(
                 &mut workspace.state,
-                sample,
                 info,
                 |ordinal, terminal| {
                     plan.store_block(

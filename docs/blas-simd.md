@@ -152,13 +152,13 @@ ordinary full product handles extreme inputs, negative-zero-only rows,
 nondefault floating-point modes, and matrices without sufficient zero rows.
 Changing the product shape can change rounding on retained rows.
 
-The SCC form of `dense-vector-reconstructor-f32` and `shwfs-reconstructor-f32` support
+The SCC and Shack–Hartmann forms of `dense-vector-reconstructor-f32` support
 `coefficient_storage = "fp16"`. Their default `"fp32"` path retains the
 original direct GEMV. Native Rust callers constructing their configuration
 structs must supply the storage field. Their prepared plan exposes the same
-dense operation query as the vector reconstructor.
+dense operation query for the default coefficient storage.
 
-`pwfs-pupil-reconstructor-f32` defaults to the existing FP32 pupil product.
+The pupil form of `dense-vector-reconstructor-f32` defaults to the FP32 pupil product.
 `"fp16"` uses the same row-scaled format as the other reconstructors.
 `"fp32-row-major"` evaluates four contiguous coefficient rows at a time and
 uses the same allocation for the ordinary FP32 fallback. The plan bounds the

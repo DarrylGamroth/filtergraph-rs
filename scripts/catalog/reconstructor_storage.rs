@@ -1,9 +1,12 @@
 use filtergraph_algorithms::{
     AlgorithmDeclaration, AlgorithmInput, AlgorithmOutput, DeclarationParameterError,
     DeclarationProcessError, DenseVectorReconstructorF32, DenseVectorReconstructorF32Configuration,
-    GemvError, PreparedAlgorithm, PreparedGemvError, PyramidPupilReconstructorF32,
-    PyramidPupilReconstructorF32Configuration, ShackHartmannReconstructorF32,
-    ShackHartmannReconstructorF32Configuration, schemas::CONTROLLER_RESIDUAL_ERROR_V1,
+    GemvError, PreparedAlgorithm, PreparedGemvError,
+    schemas::{
+        CONTROLLER_RESIDUAL_ERROR_V1, PWFS_RECONSTRUCTOR_V1, PYRAMID_RECONSTRUCTION_PIXELS_V1,
+        SCC_RECONSTRUCTOR_V1, SCC_SELECTED_PIXEL_RESIDUALS_V1, SHACK_HARTMANN_SLOPES_V1,
+        SHWFS_RECONSTRUCTOR_V1,
+    },
 };
 use serde_json::{Map, Value, json};
 use toml::Table;
@@ -103,31 +106,34 @@ where
     json!(outputs)
 }
 
+fn prepare(
+    config: &Value,
+) -> Result<
+    PreparedAlgorithm<DenseVectorReconstructorF32>,
+    filtergraph_algorithms::DeclarationPreparationError<PreparedGemvError>,
+> {
+    let configuration: DenseVectorReconstructorF32Configuration =
+        serde_json::from_value(config.clone()).expect(DenseVectorReconstructorF32::NAME);
+    DenseVectorReconstructorF32::prepare(configuration)
+}
+
 pub(super) fn run() -> Value {
     let fixture: Table = toml::from_str(include_str!("reconstructor_storage.toml")).unwrap();
     let initial = json!(values(&fixture, "initial"));
     let mut scc = json!({
         "output_count": 3,
         "input_count": 4,
-        "input_schema": filtergraph_algorithms::schemas::SCC_SELECTED_PIXEL_RESIDUALS_V1,
+        "input_schema": SCC_SELECTED_PIXEL_RESIDUALS_V1,
         "output_schema": CONTROLLER_RESIDUAL_ERROR_V1,
-        "reconstructor_schema": filtergraph_algorithms::schemas::SCC_RECONSTRUCTOR_V1,
+        "reconstructor_schema": SCC_RECONSTRUCTOR_V1,
     });
     let mut shwfs = json!({
-        "reconstructed_count": 3,
-        "subaperture_count": 2,
-        "reconstructed_schema": CONTROLLER_RESIDUAL_ERROR_V1,
+        "output_count": 3,
+        "input_count": 4,
+        "input_schema": SHACK_HARTMANN_SLOPES_V1,
+        "output_schema": CONTROLLER_RESIDUAL_ERROR_V1,
+        "reconstructor_schema": SHWFS_RECONSTRUCTOR_V1,
     });
-    let scc_prepare = |config: &Value| {
-        let configuration: DenseVectorReconstructorF32Configuration =
-            serde_json::from_value(config.clone()).expect(DenseVectorReconstructorF32::NAME);
-        DenseVectorReconstructorF32::prepare(configuration)
-    };
-    let shwfs_prepare = |config: &Value| {
-        let configuration: ShackHartmannReconstructorF32Configuration =
-            serde_json::from_value(config.clone()).expect(ShackHartmannReconstructorF32::NAME);
-        ShackHartmannReconstructorF32::prepare(configuration)
-    };
     let mut outputs = Map::new();
     for (name, storage) in [
         ("default", None),
@@ -140,21 +146,21 @@ pub(super) fn run() -> Value {
             }
             config["initial_reconstructor"] = json!([]);
         }
-        assert!(scc_prepare(&scc).is_err());
-        assert!(shwfs_prepare(&shwfs).is_err());
+        assert!(prepare(&scc).is_err());
+        assert!(prepare(&shwfs).is_err());
         for config in [&mut scc, &mut shwfs] {
             config["initial_reconstructor"] = Value::Null;
         }
-        let scc_without_initial = scc_prepare(&scc).unwrap();
-        let shwfs_without_initial = shwfs_prepare(&shwfs).unwrap();
+        let scc_without_initial = prepare(&scc).unwrap();
+        let shwfs_without_initial = prepare(&shwfs).unwrap();
         for config in [&mut scc, &mut shwfs] {
             config["initial_reconstructor"] = initial.clone();
         }
         outputs.insert(
             name.into(),
             json!({
-                (DenseVectorReconstructorF32::NAME): exercise(&fixture, scc_prepare(&scc).unwrap(), scc_without_initial),
-                (ShackHartmannReconstructorF32::NAME): exercise(&fixture, shwfs_prepare(&shwfs).unwrap(), shwfs_without_initial),
+                "scc": exercise(&fixture, prepare(&scc).unwrap(), scc_without_initial),
+                "shwfs": exercise(&fixture, prepare(&shwfs).unwrap(), shwfs_without_initial),
             }),
         );
     }
@@ -163,9 +169,7 @@ pub(super) fn run() -> Value {
         shwfs["coefficient_storage"] = json!(storage);
         outputs.insert(
             format!("check-{storage}"),
-            json!(
-                scc_prepare(&scc).is_err() == (storage == "bf16") && shwfs_prepare(&shwfs).is_err()
-            ),
+            json!(prepare(&scc).is_err() == (storage == "bf16") && prepare(&shwfs).is_err()),
         );
     }
     outputs.insert("pupil".into(), pupil_results());
@@ -176,20 +180,12 @@ fn pupil_results() -> Value {
     let fixture: Table = toml::from_str(include_str!("pupil_reconstructor_storage.toml")).unwrap();
     let initial = json!(values(&fixture, "initial"));
     let mut config = json!({
-        "reconstructed_count": 3,
-        "selected_pixel_count": 2,
-        "reconstructed_schema": CONTROLLER_RESIDUAL_ERROR_V1,
+        "output_count": 3,
+        "input_count": 8,
+        "input_schema": PYRAMID_RECONSTRUCTION_PIXELS_V1,
+        "output_schema": CONTROLLER_RESIDUAL_ERROR_V1,
+        "reconstructor_schema": PWFS_RECONSTRUCTOR_V1,
     });
-    let prepare = |config: &Value| {
-        let configuration: PyramidPupilReconstructorF32Configuration =
-            serde_json::from_value(config.clone()).unwrap_or_else(|error| {
-                panic!(
-                    "{} configuration: {error}",
-                    PyramidPupilReconstructorF32::NAME
-                )
-            });
-        PyramidPupilReconstructorF32::prepare(configuration)
-    };
     let mut outputs = Map::new();
     for (name, storage) in [
         ("default", None),

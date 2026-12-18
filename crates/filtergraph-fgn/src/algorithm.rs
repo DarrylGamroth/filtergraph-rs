@@ -98,6 +98,7 @@ where
             D::OPERATION,
             AlgorithmOperation::General
                 | AlgorithmOperation::DenseF32
+                | AlgorithmOperation::IncrementalDenseReconstructionF32
                 | AlgorithmOperation::PyramidRowReconstructionF32
         )
     {
@@ -615,9 +616,17 @@ where
     Ok(bound)
 }
 
-fn dense_error_status<E>(
-    reason: GemvError,
-    translate: Option<fn(GemvError) -> E>,
+// ENODATA is reserved for a declaration's recoverable sample policy.
+fn executor_status(status: i32) -> i32 {
+    match status {
+        abi::ENODATA | abi::SAMPLE_REJECTED => abi::EFAULT,
+        other => other,
+    }
+}
+
+fn operation_error_status<R, E>(
+    reason: R,
+    translate: Option<fn(R) -> E>,
     reject: Option<fn(&E) -> bool>,
 ) -> i32 {
     if let (Some(translate), Some(reject)) = (translate, reject)
@@ -666,7 +675,7 @@ where
         return Err(abi::EINVAL);
     };
     if input.iter().any(|value| !value.is_finite()) {
-        return Err(dense_error_status(
+        return Err(operation_error_status(
             GemvError::NonFiniteInput,
             D::DENSE_ERROR,
             D::SAMPLE_REJECTION,
@@ -694,10 +703,10 @@ where
     // admitted arrays and immutable prepared matrix storage through this call.
     let result = unsafe { run(executor.data, &task) };
     if result != 0 {
-        return Err(result);
+        return Err(executor_status(result));
     }
     if output.iter().any(|value| !value.is_finite()) {
-        return Err(dense_error_status(
+        return Err(operation_error_status(
             GemvError::NonFiniteOutput,
             D::DENSE_ERROR,
             D::SAMPLE_REJECTION,
@@ -961,7 +970,7 @@ where
         unsafe { run(executor.data, &task) }
     };
     if result != 0 {
-        return Err(result);
+        return Err(executor_status(result));
     }
     Ok(AlgorithmProcessResult::complete())
 }
@@ -1202,16 +1211,17 @@ where
     // disjoint output shard remain live and inaccessible to this coordinator
     // until all helper callbacks have returned.
     let result = unsafe { run(executor.data, &task) };
-    if result == 0 { Ok(()) } else { Err(result) }
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(executor_status(result))
+    }
 }
 
 fn row_block_info(sample: SampleMetadata) -> Result<RowBlockInfo, i32> {
     Ok(RowBlockInfo {
-        sequence: sample.sequence(),
+        sample,
         first_row: usize::try_from(sample.offset()).map_err(|_| abi::EOVERFLOW)?,
-        terminal: sample.is_terminal(),
-        discontinuity: sample.is_discontinuous(),
-        corrupted: sample.is_corrupted(),
     })
 }
 
@@ -1331,7 +1341,9 @@ where
     );
     match result {
         Ok(result) => Ok(row_block_process_result(result, sample)),
-        Err(IncrementalDenseReconstructionExecutionError::Algorithm(_)) => Err(abi::EINVAL),
+        Err(IncrementalDenseReconstructionExecutionError::Algorithm(error)) => Err(
+            operation_error_status(error, D::INCREMENTAL_ERROR, D::SAMPLE_REJECTION),
+        ),
         Err(IncrementalDenseReconstructionExecutionError::Executor(error)) => Err(error),
     }
 }
@@ -1460,12 +1472,9 @@ where
     );
     match result {
         Ok(result) => Ok(row_block_process_result(result, sample)),
-        Err(PyramidRowReconstructionExecutionError::Algorithm(error)) => {
-            match (D::PYRAMID_ROW_ERROR, D::SAMPLE_REJECTION) {
-                (Some(convert), Some(rejects)) if rejects(&convert(error)) => Err(abi::ENODATA),
-                _ => Err(abi::EINVAL),
-            }
-        }
+        Err(PyramidRowReconstructionExecutionError::Algorithm(error)) => Err(
+            operation_error_status(error, D::PYRAMID_ROW_ERROR, D::SAMPLE_REJECTION),
+        ),
         Err(PyramidRowReconstructionExecutionError::Executor(error)) => Err(error),
     }
 }
@@ -1907,7 +1916,10 @@ where
                 MemberWorkspace::Standalone(workspace),
                 AlgorithmOperation::IncrementalDenseReconstructionF32,
                 Some(executor),
-            ) if executor.n_lanes > 1 && executor.run_lanes.is_some() => {
+            ) if executor.n_lanes > 1
+                && executor.run_lanes.is_some()
+                && (D::SAMPLE_REJECTION.is_none() || D::INCREMENTAL_ERROR.is_some()) =>
+            {
                 invoke_incremental_dense_reconstruction_f32::<D>(
                     executor,
                     self.plans.active_plan(),
@@ -2885,22 +2897,22 @@ mod tests {
 
     #[test]
     fn dense_executor_obeys_the_actual_rejection_predicate() {
-        use super::dense_error_status;
+        use super::operation_error_status;
         use filtergraph_algorithms::{
             AlgorithmDeclaration, DenseVectorReconstructorF32 as D, GemvError,
         };
 
         let input = GemvError::NonFiniteInput;
         assert_eq!(
-            dense_error_status(input, D::DENSE_ERROR, Some(|_| false)),
+            operation_error_status(input, D::DENSE_ERROR, Some(|_| false)),
             abi::EINVAL
         );
         assert_eq!(
-            dense_error_status(input, D::DENSE_ERROR, D::SAMPLE_REJECTION),
+            operation_error_status(input, D::DENSE_ERROR, D::SAMPLE_REJECTION),
             abi::ENODATA
         );
         assert_eq!(
-            dense_error_status(
+            operation_error_status(
                 GemvError::NonFiniteOutput,
                 D::DENSE_ERROR,
                 D::SAMPLE_REJECTION

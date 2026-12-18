@@ -1,8 +1,8 @@
 //! Source-derived sparse publication, normalization history, and dense ordering.
 use filtergraph_algorithms::{
-    AlgorithmInput, PyramidMeasurementBlockF32 as Rows,
-    PyramidMeasurementBlockF32Configuration as RC, PyramidPupilReconstructorF32 as Dense,
-    PyramidPupilReconstructorF32Configuration as MC, PyramidReadoutMeasurementBlockF32 as Readout,
+    AlgorithmInput, DenseVectorReconstructorF32 as Dense,
+    DenseVectorReconstructorF32Configuration as MC, PyramidMeasurementBlockF32 as Rows,
+    PyramidMeasurementBlockF32Configuration as RC, PyramidReadoutMeasurementBlockF32 as Readout,
     PyramidReadoutMeasurementBlockF32Configuration as DC, SampleMetadata,
 };
 fn rows() -> RC {
@@ -248,12 +248,14 @@ fn readout_late_terminal_mean_failure_never_publishes_or_commits() {
 fn pupil_reconstructor_orders_four_complete_pupil_blocks_and_replaces_matrix() {
     let mut p = Dense::prepare(MC {
         coefficient_storage: "fp32".into(),
-        reconstructed_count: 2,
-        selected_pixel_count: 2,
+        output_count: 2,
+        input_count: 8,
+        input_schema: filtergraph_algorithms::schemas::PYRAMID_RECONSTRUCTION_PIXELS_V1.into(),
+        reconstructor_schema: filtergraph_algorithms::schemas::PWFS_RECONSTRUCTOR_V1.into(),
         initial_reconstructor: Some(vec![
             1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 0.0, -1.0, 0.0, -1.0, 0.0, -1.0, 0.0, -1.0,
         ]),
-        reconstructed_schema: "test.pyramid/reconstructed/1".into(),
+        output_schema: "test.pyramid/reconstructed/1".into(),
     })
     .unwrap();
     let input = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
@@ -289,10 +291,12 @@ fn portable_configuration_extents_reject_before_allocation() {
     assert!(
         Dense::prepare(MC {
             coefficient_storage: "fp32".into(),
-            reconstructed_count: 1,
-            selected_pixel_count: usize::MAX,
+            output_count: 1,
+            input_count: usize::MAX,
+            input_schema: filtergraph_algorithms::schemas::PYRAMID_RECONSTRUCTION_PIXELS_V1.into(),
+            reconstructor_schema: filtergraph_algorithms::schemas::PWFS_RECONSTRUCTOR_V1.into(),
             initial_reconstructor: None,
-            reconstructed_schema: "test.pyramid/reconstructed/1".into()
+            output_schema: "test.pyramid/reconstructed/1".into()
         })
         .is_err()
     );

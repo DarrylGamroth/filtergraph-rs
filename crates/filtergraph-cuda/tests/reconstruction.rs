@@ -3,7 +3,7 @@
 use filtergraph_algorithms::{
     AlgorithmInput, ChoppedImageKind, DenseVectorReconstructorF32,
     DenseVectorReconstructorF32Configuration, GemvError, PreparedGemvError, SampleMetadata,
-    SampleTriggerState, ShackHartmannReconstructorF32, ShackHartmannReconstructorF32Configuration,
+    SampleTriggerState,
 };
 use filtergraph_cuda::{CudaDenseVectorReconstructor, Error};
 
@@ -291,12 +291,14 @@ fn dense_scc_and_shack_hartmann_use_prepared_fp32_and_row_scaled_binary16() {
             })
             .unwrap();
         let mut sh =
-            ShackHartmannReconstructorF32::prepare(ShackHartmannReconstructorF32Configuration {
-                reconstructed_count: 3,
-                subaperture_count: 2,
-                initial_reconstructor: Some(calibration.clone()),
-                reconstructed_schema: filtergraph_algorithms::schemas::CONTROLLER_RESIDUAL_ERROR_V1
+            DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
+                output_count: 3,
+                input_count: 4,
+                input_schema: filtergraph_algorithms::schemas::SHACK_HARTMANN_SLOPES_V1.into(),
+                reconstructor_schema: filtergraph_algorithms::schemas::SHWFS_RECONSTRUCTOR_V1
                     .into(),
+                initial_reconstructor: Some(calibration.clone()),
+                output_schema: filtergraph_algorithms::schemas::CONTROLLER_RESIDUAL_ERROR_V1.into(),
                 coefficient_storage: storage,
             })
             .unwrap();
@@ -323,7 +325,7 @@ fn dense_scc_and_shack_hartmann_use_prepared_fp32_and_row_scaled_binary16() {
             let mut expected = [[0.; 3]; 3];
             DenseVectorReconstructorF32::process(&mut dense, &input, &mut expected[0]).unwrap();
             DenseVectorReconstructorF32::process(&mut scc, &input, &mut expected[1]).unwrap();
-            ShackHartmannReconstructorF32::process(&mut sh, &input, &mut expected[2]).unwrap();
+            DenseVectorReconstructorF32::process(&mut sh, &input, &mut expected[2]).unwrap();
             for (gpu, expected) in devices.iter_mut().zip(expected) {
                 let address = gpu.input_device_address();
                 gpu.replace_reconstructor(replacement).unwrap();

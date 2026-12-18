@@ -3,8 +3,7 @@
 
 use filtergraph_algorithms::{
     AlgorithmInput, DenseVectorReconstructorF32, DenseVectorReconstructorF32Configuration,
-    GemvError, PreparedGemvError, PyramidPupilReconstructorF32,
-    PyramidPupilReconstructorF32Configuration, schemas::CONTROLLER_RESIDUAL_ERROR_V1,
+    GemvError, PreparedGemvError, schemas::CONTROLLER_RESIDUAL_ERROR_V1,
 };
 use filtergraph_cuda::{CudaPyramidReconstructor, Error};
 
@@ -90,11 +89,14 @@ fn reconstruct_pupil_major_pixels_with_all_prepared_coefficient_storage() {
         .collect();
     for storage in ["fp32", "fp16", "fp32-row-major"] {
         let mut cpu =
-            PyramidPupilReconstructorF32::prepare(PyramidPupilReconstructorF32Configuration {
-                reconstructed_count: ROWS,
-                selected_pixel_count: SELECTED,
+            DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
+                output_count: ROWS,
+                input_count: SELECTED * 4,
+                input_schema: filtergraph_algorithms::schemas::PYRAMID_RECONSTRUCTION_PIXELS_V1
+                    .into(),
+                reconstructor_schema: filtergraph_algorithms::schemas::PWFS_RECONSTRUCTOR_V1.into(),
                 initial_reconstructor: Some(matrix.clone()),
-                reconstructed_schema: CONTROLLER_RESIDUAL_ERROR_V1.into(),
+                output_schema: CONTROLLER_RESIDUAL_ERROR_V1.into(),
                 coefficient_storage: storage.into(),
             })
             .unwrap();
@@ -102,7 +104,7 @@ fn reconstruct_pupil_major_pixels_with_all_prepared_coefficient_storage() {
         assert!(gpu.output_device_address().is_err());
         let (mut expected, mut actual) = ([0.; ROWS], [0.; ROWS]);
         gpu.upload_input(&input).unwrap();
-        PyramidPupilReconstructorF32::process(&mut cpu, &input, &mut expected).unwrap();
+        DenseVectorReconstructorF32::process(&mut cpu, &input, &mut expected).unwrap();
         gpu.process().unwrap();
         gpu.download_output(&mut actual).unwrap();
         assert_eq!(actual, expected, "{storage}");
@@ -115,7 +117,7 @@ fn reconstruct_pupil_major_pixels_with_all_prepared_coefficient_storage() {
             .unwrap()
             .unwrap();
         gpu.replace_reconstructor(&coeffs).unwrap();
-        PyramidPupilReconstructorF32::process(&mut cpu, &input, &mut expected).unwrap();
+        DenseVectorReconstructorF32::process(&mut cpu, &input, &mut expected).unwrap();
         gpu.process().unwrap();
         gpu.download_output(&mut actual).unwrap();
         assert_eq!(actual, expected, "{storage} replacement");

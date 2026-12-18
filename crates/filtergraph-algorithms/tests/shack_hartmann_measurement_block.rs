@@ -97,11 +97,9 @@ fn sensing(origins: &[(usize, usize)]) -> ShackHartmannImagePlan<f32> {
 }
 fn info(sequence: u64, first_row: usize, block_rows: usize) -> RowBlockInfo {
     RowBlockInfo {
-        sequence,
+        sample: filtergraph_algorithms::SampleMetadata::new(sequence, 0)
+            .with_terminal(first_row + block_rows == ROWS),
         first_row,
-        terminal: first_row + block_rows == ROWS,
-        discontinuity: false,
-        corrupted: false,
     }
 }
 fn full_frame_slopes(plan: &ShackHartmannImagePlan<f32>, image: &[f32]) -> [f32; 8] {
@@ -220,10 +218,14 @@ fn loss_does_not_modify_outputs_and_recovery_marks_next_start() {
         let mut bad = info(1, 1, 1);
         match reason {
             RowBlockDropReason::RowGap => bad.first_row = 2,
-            RowBlockDropReason::Sequence => bad.sequence = 2,
-            RowBlockDropReason::MidFrameDiscontinuity => bad.discontinuity = true,
-            RowBlockDropReason::Corrupted => bad.corrupted = true,
-            RowBlockDropReason::Terminal => bad.terminal = true,
+            RowBlockDropReason::Sequence => {
+                bad.sample = filtergraph_algorithms::SampleMetadata::new(2, 0)
+            }
+            RowBlockDropReason::MidFrameDiscontinuity => {
+                bad.sample = bad.sample.with_discontinuity(true)
+            }
+            RowBlockDropReason::Corrupted => bad.sample = bad.sample.with_corrupted(true),
+            RowBlockDropReason::Terminal => bad.sample = bad.sample.with_terminal(true),
             _ => (),
         }
         assert_eq!(
@@ -597,7 +599,9 @@ fn composed_row_processing_preserves_full_frame_and_ordered_axpy_results_without
                             &columns,
                             count[0],
                             RowBlockInfo {
-                                discontinuity,
+                                sample: info(sequence, row, 1)
+                                    .sample
+                                    .with_discontinuity(discontinuity),
                                 ..info(sequence, row, 1)
                             },
                         )

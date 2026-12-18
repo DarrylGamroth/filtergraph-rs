@@ -1090,7 +1090,7 @@ fn short_output_and_misaligned_input_do_not_publish_or_advance_history() {
 #[test]
 fn pupil_reconstructor_dispatches_by_coefficient_storage() {
     use core::cell::Cell;
-    use filtergraph_algorithms::PyramidPupilReconstructorF32;
+    use filtergraph_algorithms::DenseVectorReconstructorF32;
     use filtergraph_fgn::{AlgorithmInstance, descriptor_with};
 
     struct DenseExecutor {
@@ -1120,8 +1120,8 @@ fn pupil_reconstructor_dispatches_by_coefficient_storage() {
         0
     }
     static PORTS: [abi::PortInfo; 3] = [
-        abi::PortInfo::new(0, abi::DIRECTION_INPUT, 0, c"pixels".as_ptr()),
-        abi::PortInfo::new(1, abi::DIRECTION_OUTPUT, 0, c"reconstructed".as_ptr()),
+        abi::PortInfo::new(0, abi::DIRECTION_INPUT, 0, c"ordered-input".as_ptr()),
+        abi::PortInfo::new(1, abi::DIRECTION_OUTPUT, 0, c"output".as_ptr()),
         abi::PortInfo::new(
             2,
             abi::DIRECTION_INPUT,
@@ -1142,8 +1142,8 @@ fn pupil_reconstructor_dispatches_by_coefficient_storage() {
     };
     let make_instance = |configuration: &CStr| {
         Instance::with_executor(
-            descriptor_with::<AlgorithmInstance<PyramidPupilReconstructorF32>>(
-                c"pwfs-pupil-reconstructor-f32".as_ptr(),
+            descriptor_with::<AlgorithmInstance<DenseVectorReconstructorF32>>(
+                c"dense-vector-reconstructor-f32".as_ptr(),
                 PORTS.len() as u32,
                 PORTS.as_ptr(),
             ),
@@ -1162,11 +1162,11 @@ fn pupil_reconstructor_dispatches_by_coefficient_storage() {
 
     if !cfg!(feature = "blas") {
         let instance = make_instance(
-            c"{\"reconstructed_count\":1,\"selected_pixel_count\":1,\"initial_reconstructor\":[1,2,3,4],\"reconstructed_schema\":\"test/modes/1\"}",
+            c"{\"output_count\":1,\"input_count\":4,\"input_schema\":\"pipewireao/pyramid-reconstruction-pixels-f32/1\",\"reconstructor_schema\":\"pipewireao/pwfs-reconstructor-f32/1\",\"initial_reconstructor\":[1,2,3,4],\"output_schema\":\"test/modes/1\"}",
         );
         let mut output = [17.0];
         for (mut samples, result, expected, bytes, calls) in [
-            ([f32::NAN, 2.0, 3.0, 4.0], 0, -abi::EINVAL, 0, 0),
+            ([f32::NAN, 2.0, 3.0, 4.0], 0, abi::SAMPLE_REJECTED, 0, 0),
             ([1.0, 2.0, 3.0, 4.0], -abi::ENOMEM, -abi::ENOMEM, 0, 1),
             ([1.0, 2.0, 3.0, 4.0], 1, -abi::EINVAL, 0, 2),
             ([1.0, 2.0, 3.0, 4.0], 0, 0, 4, 3),
@@ -1190,12 +1190,12 @@ fn pupil_reconstructor_dispatches_by_coefficient_storage() {
     host.calls.set(0);
     for (configuration, expected, rebound) in [
         (
-            c"{\"reconstructed_count\":1,\"selected_pixel_count\":1,\"coefficient_storage\":\"fp16\",\"initial_reconstructor\":[1.00048828125,2,3,4],\"reconstructed_schema\":\"test/modes/1\"}",
+            c"{\"output_count\":1,\"input_count\":4,\"input_schema\":\"pipewireao/pyramid-reconstruction-pixels-f32/1\",\"reconstructor_schema\":\"pipewireao/pwfs-reconstructor-f32/1\",\"coefficient_storage\":\"fp16\",\"initial_reconstructor\":[1.00048828125,2,3,4],\"output_schema\":\"test/modes/1\"}",
             30.0,
             4.0,
         ),
         (
-            c"{\"reconstructed_count\":1,\"selected_pixel_count\":1,\"coefficient_storage\":\"fp32-row-major\",\"initial_reconstructor\":[1.00048828125,2,3,4],\"reconstructed_schema\":\"test/modes/1\"}",
+            c"{\"output_count\":1,\"input_count\":4,\"input_schema\":\"pipewireao/pyramid-reconstruction-pixels-f32/1\",\"reconstructor_schema\":\"pipewireao/pwfs-reconstructor-f32/1\",\"coefficient_storage\":\"fp32-row-major\",\"initial_reconstructor\":[1.00048828125,2,3,4],\"output_schema\":\"test/modes/1\"}",
             30.00048828125,
             4.001953125,
         ),

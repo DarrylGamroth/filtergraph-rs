@@ -241,7 +241,7 @@ fn matrix_elements(rows: usize, columns: usize) -> Result<usize, PreparedGemvErr
 }
 
 impl DenseVectorReconstructorPlan {
-    pub(crate) fn from_sensor_calibration(
+    fn from_sensor_calibration(
         rows: usize,
         columns: usize,
         storage: &str,
@@ -256,7 +256,7 @@ impl DenseVectorReconstructorPlan {
         }
     }
 
-    pub(crate) fn from_pupil_calibration(
+    fn from_pupil_calibration(
         rows: usize,
         columns: usize,
         storage: &str,
@@ -372,6 +372,11 @@ impl DenseVectorReconstructorPlan {
     /// Whether interleaved X/Y pairs must be reordered before a flat GEMV.
     pub fn requires_axis_order(&self) -> bool {
         self.coordinates == Coordinates::AxisMajor
+    }
+
+    /// Whether the calibration consumes one complete selected-pixel block per pupil.
+    pub fn uses_pupil_order(&self) -> bool {
+        self.coordinates == Coordinates::PupilMajor
     }
 
     fn replace_coefficients(&self, values: &[f32]) -> Result<Self, PreparedGemvError> {

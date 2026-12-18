@@ -322,9 +322,9 @@ impl<T: MatrixElement> ShackHartmannReadoutMeasurementBlockPlan<T> {
             workspace.measured_subapertures += 1;
         }
         count[0] = block_count as u32;
-        let discontinuity =
-            info.discontinuity || (info.ordinal == 0 && workspace.frame.discontinuity());
-        if info.terminal {
+        let discontinuity = info.sample.is_discontinuous()
+            || (info.ordinal == 0 && workspace.frame.discontinuity());
+        if info.sample.is_terminal() {
             debug_assert_eq!(
                 workspace.measured_subapertures,
                 self.sensing.measurement().len()
@@ -512,10 +512,7 @@ crate::filtergraph_algorithm! {
             let ordinal = usize::try_from(sample.offset())
                 .map_err(|_| ShackHartmannReadoutMeasurementBlockProcessError::OffsetOverflow)?;
             let result = plan.process_block(measurements, columns, count, workspace, readout_block,
-                DetectorReadoutBlockInfo {
-                    sequence: sample.sequence(), ordinal, terminal: sample.is_terminal(),
-                    discontinuity: sample.is_discontinuous(), corrupted: sample.is_corrupted(),
-                },
+                DetectorReadoutBlockInfo { sample, ordinal },
             )?;
             Ok(match result {
                 ShackHartmannReadoutMeasurementBlockResult::Dropped(_) => AlgorithmProcessResult::deferred(),
@@ -528,6 +525,7 @@ crate::filtergraph_algorithm! {
         }
         process_error = ShackHartmannReadoutMeasurementBlockProcessError;
         reset |_plan, workspace| { workspace.reset(); }
+        abandon_sample |workspace| { workspace.abandon(); }
         plan_adopted |_plan, workspace| { workspace.abandon(); }
     }
 }

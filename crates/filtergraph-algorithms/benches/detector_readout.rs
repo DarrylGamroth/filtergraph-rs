@@ -559,11 +559,9 @@ fn matrix(rows: usize, columns: usize) -> Arc<[f32]> {
 
 fn block_info(sequence: u64, ordinal: usize, blocks: usize) -> DetectorReadoutBlockInfo {
     DetectorReadoutBlockInfo {
-        sequence,
+        sample: filtergraph_algorithms::SampleMetadata::new(sequence, 0)
+            .with_terminal(ordinal + 1 == blocks),
         ordinal,
-        terminal: ordinal + 1 == blocks,
-        discontinuity: false,
-        corrupted: false,
     }
 }
 

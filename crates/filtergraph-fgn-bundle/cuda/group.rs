@@ -219,10 +219,8 @@ fn execute<D: Execution>(
     // SAFETY: Admitted instances exclude plan and resource changes. The
     // typed execution adapter only uploads this frame, replays synchronously
     // and reads its results before releasing the borrow.
-    let device = unsafe { group.standalone_for_replay(index) }
-        .and_then(|device| device.downcast_mut::<D::Device>())
-        .ok_or(Failure::Invalid)?;
-    let result = context::preserve(|| D::execute(device, inputs, outputs));
+    let device = unsafe { group.standalone_for_replay(index) }.ok_or(Failure::Invalid)?;
+    let result = context::preserve(|| D::execute_group_member(device, inputs, outputs));
     if matches!(result, Err(Failure::Device)) {
         group.fault();
     }
@@ -410,18 +408,31 @@ unsafe fn capture_named(node: &abi::GroupNode, admission: Admission) -> Result<C
             _ => Err(()),
         } };
     }
+    if name == DenseVectorReconstructorF32::NAME {
+        // SAFETY: The registry identifies the exact declaration, and the host
+        // supplies the matching live and quiescent instance.
+        return unsafe {
+            capture::<DenseVectorReconstructorF32, _>(
+                node,
+                |device| match *device {
+                    super::Reconstruction::Pupil(device) => {
+                        CudaGroupStage::Reconstructor(Box::new(device))
+                    }
+                    super::Reconstruction::Dense(device) => CudaGroupStage::Dense(Box::new(device)),
+                },
+                admission,
+            )
+        };
+    }
     declarations!(
         PixelCalibrationU16F32 => Calibration,
         NdarrayCopyF32 => Copy,
         PixelSelectionF32 => Selection,
         LeakyIntegratorF32 => Leaky,
         PyramidPupilImageF32 => Pupils,
-        PyramidPupilReconstructorF32 => Reconstructor,
         ClosedLoopCorrectionF32 => Controller,
         ClosedLoopIntegratorF32 => Controller,
         BiquadCascadeF32 => Biquad,
-        ShackHartmannReconstructorF32 => Dense,
-        DenseVectorReconstructorF32 => Dense,
         VectorOffsetF32 => Vector,
         VectorLinearCombinationF32 => Vector,
         VdmShapeOffsetF32 => Shape,

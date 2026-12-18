@@ -122,9 +122,11 @@ static void test_dense_fp16_declaration(const char *plugin)
 		" reconstructor_schema = pipewireao/scc-reconstructor-f32/1 input_count = 4 output_count = 2",
 		"ordered-input", "output", "pipewireao/scc-reconstructor-f32/1");
 	check_fp16_reconstructor(plugin,
-		"label = shwfs-reconstructor-f32 config = { subaperture_count = 2 reconstructed_count = 2"
-		" reconstructed_schema = org.example.result/1",
-		"slopes", "reconstructed", "pipewireao/shwfs-reconstructor-f32/1");
+		"label = dense-vector-reconstructor-f32 config = { input_count = 4 output_count = 2"
+		" output_schema = org.example.result/1"
+		" input_schema = pipewireao/shack-hartmann-slopes-f32/1"
+		" reconstructor_schema = pipewireao/shwfs-reconstructor-f32/1",
+		"ordered-input", "output", "pipewireao/shwfs-reconstructor-f32/1");
 }
 
 static void test_shape_dense_ml_declarations(const char *plugin)

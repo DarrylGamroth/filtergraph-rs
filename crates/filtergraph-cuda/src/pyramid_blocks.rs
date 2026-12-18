@@ -91,10 +91,6 @@ impl Acquisition {
         };
         let offset = usize::try_from(sample.offset())
             .map_err(|_| Error::Invalid("sample offset exceeds the detector extent"))?;
-        let sequence = sample.sequence();
-        let terminal = sample.is_terminal();
-        let discontinuity = sample.is_discontinuous();
-        let corrupted = sample.is_corrupted();
         let accepted = match self {
             Self::Rows {
                 block_rows,
@@ -103,11 +99,8 @@ impl Acquisition {
             } => frame
                 .accept(
                     RowBlockInfo {
-                        sequence,
+                        sample,
                         first_row: offset,
-                        terminal,
-                        discontinuity,
-                        corrupted,
                     },
                     *block_rows,
                     *image_rows,
@@ -117,11 +110,8 @@ impl Acquisition {
             Self::Readout { plan, frame } => frame
                 .accept(
                     DetectorReadoutBlockInfo {
-                        sequence,
+                        sample,
                         ordinal: offset,
-                        terminal,
-                        discontinuity,
-                        corrupted,
                     },
                     plan.blocks(),
                 )

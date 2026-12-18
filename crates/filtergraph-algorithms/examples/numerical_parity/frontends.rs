@@ -367,14 +367,15 @@ fn detector(c: &Detector, results: &mut Vec<Record>) -> Result<(), Box<dyn std::
     Ok(())
 }
 fn complete(c: &Complete, results: &mut Vec<Record>) -> Result<(), Box<dyn std::error::Error>> {
-    let mut p =
-        ShackHartmannReconstructorF32::prepare(ShackHartmannReconstructorF32Configuration {
-            coefficient_storage: "fp32".into(),
-            subaperture_count: c.subapertures,
-            initial_reconstructor: Some(c.matrix.clone()),
-            reconstructed_schema: "test.frontend/reconstructed/1".into(),
-            reconstructed_count: c.rows,
-        })?;
+    let mut p = DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
+        coefficient_storage: "fp32".into(),
+        input_count: c.subapertures * 2,
+        input_schema: filtergraph_algorithms::schemas::SHACK_HARTMANN_SLOPES_V1.into(),
+        reconstructor_schema: filtergraph_algorithms::schemas::SHWFS_RECONSTRUCTOR_V1.into(),
+        initial_reconstructor: Some(c.matrix.clone()),
+        output_schema: "test.frontend/reconstructed/1".into(),
+        output_count: c.rows,
+    })?;
     for name in [
         "initial",
         "nan",
@@ -412,7 +413,7 @@ fn complete(c: &Complete, results: &mut Vec<Record>) -> Result<(), Box<dyn std::
             p.reset();
         }
         let mut output = vec![-99.0; c.rows];
-        let outcome = ShackHartmannReconstructorF32::process_with_metadata(
+        let outcome = DenseVectorReconstructorF32::process_with_metadata(
             &mut p,
             &[None],
             &slopes,

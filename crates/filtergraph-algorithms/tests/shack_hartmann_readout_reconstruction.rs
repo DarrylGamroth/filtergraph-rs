@@ -10,11 +10,8 @@ use filtergraph_algorithms::{
 
 fn info(sequence: u64, ordinal: usize, terminal: bool) -> DetectorReadoutBlockInfo {
     DetectorReadoutBlockInfo {
-        sequence,
+        sample: filtergraph_algorithms::SampleMetadata::new(sequence, 0).with_terminal(terminal),
         ordinal,
-        terminal,
-        discontinuity: false,
-        corrupted: false,
     }
 }
 

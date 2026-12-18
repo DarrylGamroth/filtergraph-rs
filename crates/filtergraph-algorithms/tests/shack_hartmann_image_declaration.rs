@@ -7,11 +7,11 @@ use std::sync::Arc;
 use filtergraph_algorithms::schemas::{CONTROLLER_RESIDUAL_ERROR_V1, REQUESTED_PDM_COMMAND_V1};
 use filtergraph_algorithms::{
     AlgorithmDeclaration, AlgorithmInput, AlgorithmOperation, AlgorithmOperationPlan,
-    AlgorithmPlan, LeakyIntegratorF32, LeakyIntegratorF32Configuration, PdmCommandF32,
-    PdmCommandF32Configuration, PdmCommandInput, PdmCommandOutput, PdmCommandPlan, PreparedGemv,
-    RegionPixels, RegionPixelsMut, ScalarOrVector, ShackHartmannImageF32,
-    ShackHartmannImageF32Configuration, ShackHartmannImagePlan, ShackHartmannOutput,
-    ShackHartmannReconstructorF32, ShackHartmannReconstructorF32Configuration,
+    AlgorithmPlan, DenseVectorReconstructorF32, DenseVectorReconstructorF32Configuration,
+    LeakyIntegratorF32, LeakyIntegratorF32Configuration, PdmCommandF32, PdmCommandF32Configuration,
+    PdmCommandInput, PdmCommandOutput, PdmCommandPlan, PreparedGemv, RegionPixels, RegionPixelsMut,
+    ScalarOrVector, ShackHartmannImageF32, ShackHartmannImageF32Configuration,
+    ShackHartmannImagePlan, ShackHartmannOutput,
 };
 
 const DETECTOR_ROWS: usize = 352;
@@ -253,24 +253,26 @@ fn large_frame_controller_declarations_match_direct_reconstruction_and_command_p
     direct.multiply(&mut expected, &slopes).unwrap();
 
     let mut declared =
-        ShackHartmannReconstructorF32::prepare(ShackHartmannReconstructorF32Configuration {
+        DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
             coefficient_storage: "fp32".into(),
-            subaperture_count: SUBAPERTURE_COUNT,
+            input_count: SUBAPERTURE_COUNT * 2,
+            input_schema: filtergraph_algorithms::schemas::SHACK_HARTMANN_SLOPES_V1.into(),
+            reconstructor_schema: filtergraph_algorithms::schemas::SHWFS_RECONSTRUCTOR_V1.into(),
             initial_reconstructor: Some(matrix),
-            reconstructed_schema: CONTROLLER_RESIDUAL_ERROR_V1.into(),
-            reconstructed_count: ACTUATOR_COUNT,
+            output_schema: CONTROLLER_RESIDUAL_ERROR_V1.into(),
+            output_count: ACTUATOR_COUNT,
         })
         .unwrap();
     assert_eq!(
-        ShackHartmannReconstructorF32::OPERATION,
+        DenseVectorReconstructorF32::OPERATION,
         AlgorithmOperation::DenseF32
     );
     assert!(matches!(
-        ShackHartmannReconstructorF32::operation_plan(declared.plan()),
+        DenseVectorReconstructorF32::operation_plan(declared.plan()),
         AlgorithmOperationPlan::DenseF32(_)
     ));
     let mut actual = vec![0.0_f32; ACTUATOR_COUNT];
-    ShackHartmannReconstructorF32::process(&mut declared, &slopes, &mut actual).unwrap();
+    DenseVectorReconstructorF32::process(&mut declared, &slopes, &mut actual).unwrap();
     assert_eq!(actual, expected);
     assert_eq!(
         declared.formats()[0].shape(),
@@ -332,7 +334,7 @@ fn large_frame_controller_declarations_match_direct_reconstruction_and_command_p
 
     assert_eq!(
         allocation_activity(|| {
-            ShackHartmannReconstructorF32::process(&mut declared, &slopes, &mut actual).unwrap();
+            DenseVectorReconstructorF32::process(&mut declared, &slopes, &mut actual).unwrap();
             LeakyIntegratorF32::process(&mut integrator, &actual, &mut requested).unwrap();
             PdmCommandF32::process(&mut command, &requested, &mut demanded, &mut feedback).unwrap();
         }),

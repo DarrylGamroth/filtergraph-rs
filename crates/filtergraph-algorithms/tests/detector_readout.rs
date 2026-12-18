@@ -8,11 +8,8 @@ use filtergraph_algorithms::{
 
 fn info(sequence: u64, ordinal: usize, terminal: bool) -> DetectorReadoutBlockInfo {
     DetectorReadoutBlockInfo {
-        sequence,
+        sample: filtergraph_algorithms::SampleMetadata::new(sequence, 0).with_terminal(terminal),
         ordinal,
-        terminal,
-        discontinuity: false,
-        corrupted: false,
     }
 }
 
@@ -430,14 +427,14 @@ fn invalid_block_metadata_abandons_partial_frames_and_recovery_is_marked_once() 
     for (bad, reason) in [
         (
             DetectorReadoutBlockInfo {
-                corrupted: true,
+                sample: info(10, 1, true).sample.with_corrupted(true),
                 ..info(10, 1, true)
             },
             Corrupted,
         ),
         (
             DetectorReadoutBlockInfo {
-                discontinuity: true,
+                sample: info(10, 1, true).sample.with_discontinuity(true),
                 ..info(10, 1, true)
             },
             MidFrameDiscontinuity,

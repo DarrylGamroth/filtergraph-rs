@@ -39,7 +39,6 @@ filtergraph_fgn::export_algorithm_declarations!(
         Cuda<PyramidReadoutReconstructorF32>,
         Cuda<ShackHartmannRowReconstructorF32>,
         Cuda<ShackHartmannReadoutReconstructorF32>,
-        Cuda<PyramidPupilReconstructorF32>,
         Cuda<ClosedLoopCorrectionF32>,
         Cuda<ClosedLoopIntegratorF32>,
         Cuda<ControllerToVdmF32>,
@@ -52,7 +51,6 @@ filtergraph_fgn::export_algorithm_declarations!(
         Cuda<VdmFeedbackToControllerF32>,
         Cuda<NdarrayCopyF32>,
         Cuda<ShackHartmannImageF32>,
-        Cuda<ShackHartmannReconstructorF32>,
         Cuda<VdmShapeOffsetF32>,
         Cuda<DenseVectorReconstructorF32>,
         Cuda<VectorOffsetF32>,
@@ -210,27 +208,75 @@ macro_rules! unary {
         }
     }
 }
-unary!(
-    PyramidPupilReconstructorF32,
-    CudaPyramidReconstructor,
-    pupil,
-    upload_input,
-    download_output
-);
-unary!(
-    ShackHartmannReconstructorF32,
-    CudaDenseVectorReconstructor,
-    new,
-    upload_input,
-    download_output
-);
-unary!(
-    DenseVectorReconstructorF32,
-    CudaDenseVectorReconstructor,
-    new,
-    upload_input,
-    download_output
-);
+enum Reconstruction<P = CudaPyramidReconstructor, D = CudaDenseVectorReconstructor> {
+    Pupil(P),
+    Dense(D),
+}
+
+impl Reconstruction<&mut CudaPyramidReconstructor, &mut CudaDenseVectorReconstructor> {
+    fn execute(
+        self,
+        mut inputs: AlgorithmInputs<'_, '_>,
+        mut outputs: AlgorithmOutputs<'_, '_>,
+    ) -> Result<AlgorithmProcessResult, Failure> {
+        let input = inputs.take()?;
+        let output = outputs.take()?;
+        inputs.finish()?;
+        outputs.finish()?;
+        match self {
+            Self::Pupil(device) => {
+                device.upload_input(input)?;
+                let result = device.process()?;
+                device.download_output(output)?;
+                Ok(result)
+            }
+            Self::Dense(device) => {
+                device.upload_input(input)?;
+                let result = device.process()?;
+                device.download_output(output)?;
+                Ok(result)
+            }
+        }
+    }
+}
+
+impl Execution for DenseVectorReconstructorF32 {
+    type Device = Reconstruction;
+
+    fn capture(plan: &Self::Plan, _: Option<Self::Configuration>) -> Result<Self::Device, Error> {
+        if plan.uses_pupil_order() {
+            CudaPyramidReconstructor::pupil(DEVICE, plan).map(Reconstruction::Pupil)
+        } else {
+            CudaDenseVectorReconstructor::new(DEVICE, plan).map(Reconstruction::Dense)
+        }
+    }
+
+    fn execute(
+        device: &mut Self::Device,
+        inputs: AlgorithmInputs<'_, '_>,
+        outputs: AlgorithmOutputs<'_, '_>,
+    ) -> Result<AlgorithmProcessResult, Failure> {
+        let device = match device {
+            Reconstruction::Pupil(pupil) => Reconstruction::Pupil(pupil),
+            Reconstruction::Dense(dense) => Reconstruction::Dense(dense),
+        };
+        device.execute(inputs, outputs)
+    }
+
+    fn execute_group_member(
+        device: &mut (dyn std::any::Any + Send),
+        inputs: AlgorithmInputs<'_, '_>,
+        outputs: AlgorithmOutputs<'_, '_>,
+    ) -> Result<AlgorithmProcessResult, Failure> {
+        // The group owns the same specialized execution state directly.
+        let device = if let Some(pupil) = device.downcast_mut::<CudaPyramidReconstructor>() {
+            Reconstruction::Pupil(pupil)
+        } else {
+            Reconstruction::Dense(device.downcast_mut().ok_or(Failure::Invalid)?)
+        };
+        device.execute(inputs, outputs)
+    }
+}
 unary!(
     BiquadCascadeF32,
     CudaBiquadCascade,

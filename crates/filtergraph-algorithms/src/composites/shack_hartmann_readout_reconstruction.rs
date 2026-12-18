@@ -365,7 +365,7 @@ where
             ));
         }
 
-        if !info.terminal {
+        if !info.sample.is_terminal() {
             return Ok(DetectorReadoutResult::Pending);
         }
         debug_assert_eq!(
@@ -374,7 +374,7 @@ where
         );
         output.copy_from_slice(&workspace.reconstructed);
         let result = DetectorReadoutResult::Complete {
-            sequence: info.sequence,
+            sequence: info.sample.sequence(),
             discontinuity: workspace.frame.discontinuity(),
         };
         workspace.complete();
@@ -558,13 +558,7 @@ crate::filtergraph_algorithm! {
                 reconstructed,
                 workspace,
                 readout_block,
-                DetectorReadoutBlockInfo {
-                    sequence: sample.sequence(),
-                    ordinal,
-                    terminal: sample.is_terminal(),
-                    discontinuity: sample.is_discontinuous(),
-                    corrupted: sample.is_corrupted(),
-                },
+                DetectorReadoutBlockInfo { sample, ordinal },
             )?;
             Ok(match result {
                 DetectorReadoutResult::Pending | DetectorReadoutResult::Dropped(_) => {

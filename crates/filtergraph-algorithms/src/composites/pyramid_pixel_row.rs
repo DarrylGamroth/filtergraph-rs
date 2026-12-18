@@ -468,7 +468,7 @@ where
                 return Err(error);
             }
         }
-        if !info.terminal {
+        if !info.sample.is_terminal() {
             return Ok(RowBlockResult::Pending);
         }
         if workspace.processed_pupil_count != PYRAMID_PUPIL_COUNT
@@ -492,7 +492,7 @@ where
         *mean_pupil_intensity = mean;
         workspace.normalization.commit_frame_gain(gain);
         let result = RowBlockResult::Complete {
-            sequence: info.sequence,
+            sequence: info.sample.sequence(),
             discontinuity: workspace.frame.discontinuity(),
         };
         workspace.complete();
@@ -665,13 +665,7 @@ crate::filtergraph_algorithm! {
                 mean,
                 workspace,
                 row_block,
-                RowBlockInfo {
-                    sequence: sample.sequence(),
-                    first_row,
-                    terminal: sample.is_terminal(),
-                    discontinuity: sample.is_discontinuous(),
-                    corrupted: sample.is_corrupted(),
-                },
+                RowBlockInfo { sample, first_row },
             )?;
             Ok(match result {
                 RowBlockResult::Pending | RowBlockResult::Dropped(_) => {

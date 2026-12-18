@@ -62,13 +62,7 @@ impl PyramidReadoutMeasurementBlockPlan {
         let result = self.source.stage_block(
             &mut workspace.source,
             input,
-            DetectorReadoutBlockInfo {
-                sequence: sample.sequence(),
-                ordinal,
-                terminal: sample.is_terminal(),
-                discontinuity: sample.is_discontinuous(),
-                corrupted: sample.is_corrupted(),
-            },
+            DetectorReadoutBlockInfo { sample, ordinal },
             ReadoutAction::Measure(&self.groups),
         )?;
         if matches!(result, DetectorReadoutResult::Dropped(_)) {
@@ -81,8 +75,13 @@ impl PyramidReadoutMeasurementBlockPlan {
             columns[index] = column as u32;
         }
         count[0] = ready.len() as u32;
-        let discontinuity =
-            sample.is_discontinuous() || (ordinal == 0 && workspace.source.frame_discontinuity());
+        let discontinuity = sample.is_discontinuous()
+            || (ordinal == 0
+                && match result {
+                    // A single terminal block already cleared its admission state.
+                    DetectorReadoutResult::Complete { discontinuity, .. } => discontinuity,
+                    _ => workspace.source.frame_discontinuity(),
+                });
         Ok(AlgorithmProcessResult::complete_with_metadata(
             sample.with_discontinuity(discontinuity),
         ))
@@ -162,7 +161,11 @@ crate::filtergraph_algorithm! {
         prepare_error=PyramidReadoutReconstructionPreparationError;
         process|plan,workspace|{let Some(sample)=readout_sample else{workspace.plan_adopted();return Err(PyramidReadoutReconstructionError::MissingSampleMetadata);};plan.process_block(measurements,columns,count,workspace,readout_block,sample)}
         process_error=PyramidReadoutReconstructionError;
+        sample_rejection |error| {
+            matches!(error, PyramidReadoutReconstructionError::Pixels(reason) if reason.rejects_sample())
+        }
         reset|_plan,workspace|{workspace.reset();}
+        abandon_sample|workspace|{workspace.plan_adopted();}
         plan_adopted|_plan,workspace|{workspace.plan_adopted();}
     }
 }

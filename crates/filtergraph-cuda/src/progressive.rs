@@ -294,7 +294,6 @@ struct Resources {
 pub struct CudaProgressiveReadout {
     resources: Option<Box<Resources>>,
     frame: DetectorReadoutFrame,
-    first: Option<SampleMetadata>,
     offset_step: usize,
     gain: Option<u32>,
     faulted: bool,
@@ -309,7 +308,6 @@ impl CudaProgressiveReadout {
         Ok(Self {
             resources: Some(Box::new(Resources { pipeline, sensor })),
             frame: DetectorReadoutFrame::new(),
-            first: None,
             offset_step,
             gain: None,
             faulted: false,
@@ -365,7 +363,8 @@ impl CudaProgressiveReadout {
         let next = self.resources.as_mut().unwrap();
         let prior = previous.resources.as_ref().unwrap();
         if next.pipeline.pending
-            || self.first.is_some()
+            || self.frame.sequence().is_some()
+            || self.gain.is_some()
             || self.offset_step != previous.offset_step
             || next.pipeline.blocks.len() != prior.pipeline.blocks.len()
             || next.pipeline.blocks[0].input.len() != prior.pipeline.blocks[0].input.len()
@@ -395,7 +394,6 @@ impl CudaProgressiveReadout {
     /// streams before reusing their buffers. No device work or wait here.
     pub fn abandon_sample(&mut self) {
         self.frame.abandon();
-        self.first = None;
     }
 
     /// Discard partial work and reset normalization history. Device errors
@@ -413,7 +411,6 @@ impl CudaProgressiveReadout {
         ) {
             self.frame.abandon();
         }
-        self.first = None;
         self.gain = None;
         self.faulted = false;
         Ok(())
@@ -551,20 +548,7 @@ impl CudaProgressiveReadout {
             return Ok(AlgorithmProcessResult::deferred());
         }
         let i = offset / self.offset_step;
-        if i == 0 {
-            self.first = Some(sample);
-        }
-        let Some(first) = self.first.filter(|first| first.same_acquisition(sample)) else {
-            self.frame.abandon();
-            return Ok(AlgorithmProcessResult::deferred());
-        };
-        let info = DetectorReadoutBlockInfo {
-            sequence: first.sequence(),
-            ordinal: i,
-            terminal: sample.is_terminal(),
-            discontinuity: sample.is_discontinuous(),
-            corrupted: sample.is_corrupted(),
-        };
+        let info = DetectorReadoutBlockInfo { sample, ordinal: i };
         if self.frame.accept(info, pipeline.blocks.len()).is_err() {
             return Ok(AlgorithmProcessResult::deferred());
         }

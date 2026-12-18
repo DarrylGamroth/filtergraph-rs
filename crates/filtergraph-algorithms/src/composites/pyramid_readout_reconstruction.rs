@@ -474,7 +474,7 @@ where
             }
         }
 
-        if !info.terminal {
+        if !info.sample.is_terminal() {
             return Ok(DetectorReadoutResult::Pending);
         }
         let regions = self.image.pupil_regions();
@@ -525,7 +525,7 @@ where
         }
         workspace.normalization.commit_frame_gain(next_gain);
         let result = DetectorReadoutResult::Complete {
-            sequence: info.sequence,
+            sequence: info.sample.sequence(),
             discontinuity: workspace.frame.discontinuity(),
         };
         workspace.complete();
@@ -726,13 +726,7 @@ crate::filtergraph_algorithm! {
                 ),
                 workspace,
                 readout_block,
-                DetectorReadoutBlockInfo {
-                    sequence: sample.sequence(),
-                    ordinal,
-                    terminal: sample.is_terminal(),
-                    discontinuity: sample.is_discontinuous(),
-                    corrupted: sample.is_corrupted(),
-                },
+                DetectorReadoutBlockInfo { sample, ordinal },
             )?;
             Ok(match result {
                 DetectorReadoutResult::Pending | DetectorReadoutResult::Dropped(_) => {
