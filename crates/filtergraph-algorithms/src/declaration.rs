@@ -1705,6 +1705,11 @@ pub trait AlgorithmDeclaration: Sized + 'static {
     /// a rejecting declaration must use its ordinary implementation.
     #[doc(hidden)]
     const DENSE_ERROR: Option<fn(crate::GemvError) -> Self::ProcessError> = None;
+    /// Map a worker's indexed accumulation error through the declaration's sample policy.
+    #[doc(hidden)]
+    const INCREMENTAL_ERROR: Option<
+        fn(crate::IncrementalDenseReconstructionError) -> Self::ProcessError,
+    > = None;
     /// Translate a specialized pyramid row failure for the same rejection
     /// policy as ordinary processing. Executor faults are never sample errors.
     #[doc(hidden)]
@@ -2359,6 +2364,10 @@ macro_rules! filtergraph_algorithm {
     (@executor_error DenseF32 ; $predicate:ident) => {
         const DENSE_ERROR: Option<fn($crate::GemvError) -> Self::ProcessError> =
             Some($crate::DeclarationProcessError::Algorithm);
+    };
+    (@executor_error IncrementalDenseReconstructionF32 ; $predicate:ident) => {
+        const INCREMENTAL_ERROR: Option<fn($crate::IncrementalDenseReconstructionError) -> Self::ProcessError> =
+            Some(|error| $crate::DeclarationProcessError::Algorithm(error.into()));
     };
     (@executor_error PyramidRowReconstructionF32 ; $predicate:ident) => {
         const PYRAMID_ROW_ERROR: Option<fn($crate::PyramidRowReconstructionError) -> Self::ProcessError> =

@@ -1,7 +1,7 @@
 //! Use the existing FGN declaration adapter and publication protocol. CUDA
 //! preparation and reclamation belong to the control thread. Only the data
 //! loop owns the active device workspace.
-use std::marker::PhantomData;
+use std::{any::Any, marker::PhantomData};
 
 use super::context::{self, Device};
 use crossbeam_utils::atomic::AtomicCell;
@@ -32,6 +32,21 @@ pub(super) trait Execution:
         inputs: AlgorithmInputs<'_, '_>,
         outputs: AlgorithmOutputs<'_, '_>,
     ) -> Result<AlgorithmProcessResult, Failure>;
+
+    /// Replay a grouped member after validation requires sequential execution.
+    fn execute_group_member(
+        device: &mut (dyn Any + Send),
+        inputs: AlgorithmInputs<'_, '_>,
+        outputs: AlgorithmOutputs<'_, '_>,
+    ) -> Result<AlgorithmProcessResult, Failure> {
+        Self::execute(
+            device
+                .downcast_mut::<Self::Device>()
+                .ok_or(Failure::Invalid)?,
+            inputs,
+            outputs,
+        )
+    }
 
     fn inherit(_next: &mut Self::Device, _previous: &Self::Device) -> Result<(), Error> {
         Ok(())

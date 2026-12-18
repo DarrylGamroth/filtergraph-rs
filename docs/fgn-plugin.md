@@ -121,7 +121,7 @@ real-time control loop.
 | --- | --- |
 | Detector and array operations | `pixel-calibration-u16-f32`, `pixel-selection-f32`, `pixel-validity-f32`, `ndarray-copy-f32` |
 | Sensing | `pyramid-pupil-image-f32`, `shack-hartmann-image-f32`, `chopped-image-difference-f32`, `scc-pixel-residual-f32` |
-| Reconstruction | `pwfs-pupil-reconstructor-f32`, `shwfs-reconstructor-f32`, `dense-vector-reconstructor-f32` |
+| Reconstruction | `dense-vector-reconstructor-f32` with ordered coordinates selected by the measurement and calibration schemas |
 | Progressive reconstruction | `pwfs-row-reconstructor-f32`, `pwfs-readout-reconstructor-f32`, `shwfs-row-reconstructor-f32`, `shwfs-readout-reconstructor-f32` |
 | Independent camera control | [`dual-controller-f32`](#two-cameras-sharing-a-mirror) |
 | Control | `leaky-integrator-f32`, `closed-loop-correction-f32`, `closed-loop-integrator-f32`, `biquad-cascade-f32`, `vector-linear-combination-f32`, `vector-offset-f32` |
@@ -141,6 +141,41 @@ By default each instance replays its own CUDA Graph. Each data link passes
 through host memory. Detector and array operations capture the upload,
 device work and download together with `CudaGraphBuilder::build_host`.
 Other instances may submit transfers separately.
+
+### Preparing a block projection
+
+Author the same `dense-vector-reconstructor-f32` node for full frames and
+progressive measurements. Link `measure:measurements` to `project:ordered-input`
+and read `project:output`. Use the complete column count and the matched
+Shack–Hartmann slope or pyramid pixel and matrix schemas. Use the same
+exposure rate on both nodes. Include all external bindings in `inputs`.
+
+The FGN host binds fixed ports. Before loading a composed graph, run
+`filtergraph_fgn::reconstruction::prepare_reconstruction` or its CLI on a
+strict JSON document containing `nodes`, `links`, `inputs` and `outputs`,
+optionally under `filter.graph`. Convert SPA configuration syntax to JSON
+before this step. Use native FGN `workers.helpers` for worker scheduling.
+When sharing examples with Julia, replace its `execution` settings with the
+native deployment settings before loading the graph.
+
+```sh
+cargo run --locked -p filtergraph-fgn --bin prepare-reconstruction -- < graph.json > prepared.json
+```
+
+The prepared internal endpoint is `project:reconstructed`. The tool preserves
+public port names, including implicit names such as `project:output`. It connects the
+counted prefix, zero-based columns and count from the same block producer.
+It selects a fused row or readout implementation for an eligible adjacent
+private pair. Taps, fan-out, replaceable calibrations, weighted sensors and
+FP16 storage keep the indexed implementation. Pass `--materialized` for
+explicit worker scheduling. An independent pyramid sensor commits gain
+before projection. To preserve that commit on failure, fusion requires at
+most 2²⁰ columns and a sum of absolute coefficients ≤ 7/8 in every row.
+
+Inspect the prepared labels before choosing the plugin. The CPU plugin
+supports both forms. The CUDA plugin exposes the four fused row and
+readout declarations listed above. Preparation preserves plugin selection
+and leaves ordinary full-frame and explicit indexed links unchanged.
 
 ### Progressive detector blocks
 

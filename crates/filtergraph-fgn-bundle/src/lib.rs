@@ -55,10 +55,9 @@ use filtergraph_algorithms::{
     PyramidReadoutReconstructorF32, PyramidRowReconstructorF32, RegionExtractionF32,
     SccPixelResidualF32, SccPushPullResponseF32, ShackHartmannImageF32,
     ShackHartmannMeasurementBlockF32, ShackHartmannReadoutReconstructorF32,
-    ShackHartmannReconstructorF32, ShackHartmannSummaryF32, ShackHartmannWeightedCentroidF32,
-    TipTiltCommandF32, VdmFeedbackToControllerF32, VdmToPdmF32, VectorConditioningF32,
-    VectorLinearCombinationF32, VectorOffsetF32, WeightedCenterOfGravityF32,
-    ZonalInteractionMatrixF32, ZonalPushPullF32,
+    ShackHartmannSummaryF32, ShackHartmannWeightedCentroidF32, TipTiltCommandF32,
+    VdmFeedbackToControllerF32, VdmToPdmF32, VectorConditioningF32, VectorLinearCombinationF32,
+    VectorOffsetF32, WeightedCenterOfGravityF32, ZonalInteractionMatrixF32, ZonalPushPullF32,
 };
 
 use filtergraph_algorithms::{
@@ -70,8 +69,7 @@ use filtergraph_algorithms::{
 };
 
 use filtergraph_algorithms::{
-    PyramidMeasurementBlockF32, PyramidPupilFluxU16F64, PyramidPupilReconstructorF32,
-    PyramidReadoutMeasurementBlockF32,
+    PyramidMeasurementBlockF32, PyramidPupilFluxU16F64, PyramidReadoutMeasurementBlockF32,
 };
 
 filtergraph_fgn::export_algorithm_declarations!(
@@ -97,7 +95,6 @@ filtergraph_fgn::export_algorithm_declarations!(
         ZernikePupilSignalF32,
         PyramidMeasurementBlockF32,
         PyramidPupilFluxU16F64,
-        PyramidPupilReconstructorF32,
         PyramidReadoutMeasurementBlockF32,
         LeakyIntegratorF32,
         SccPixelResidualF32,
@@ -128,7 +125,6 @@ filtergraph_fgn::export_algorithm_declarations!(
         DetectorFrameAssemblerF32,
         OpticalGainCorrectionF32,
         ShackHartmannImageF32,
-        ShackHartmannReconstructorF32,
         ShackHartmannMeasurementBlockF32,
         IncrementalDenseReconstructorF32,
         ShackHartmannReadoutReconstructorF32,
@@ -196,7 +192,7 @@ mod tests {
 
     #[test]
     fn production_bundle_contains_every_selected_declaration() {
-        assert_eq!(filtergraph_fgn_registered_declaration_count(), 88);
+        assert_eq!(filtergraph_fgn_registered_declaration_count(), 86);
         let plugin =
             spa_filter_graph_ndarray_plugin_get_interface(filtergraph_fgn::abi::ABI_VERSION);
         assert!(!plugin.is_null());

@@ -115,16 +115,16 @@ def compare_reconstructor_outputs(language, label, mode, outputs, fixture):
 def compare_reconstructor_storage(rust, julia):
     fixture = tomllib.loads((HERE / "catalog/reconstructor_storage.toml").read_text())
     pupil = tomllib.loads((HERE / "catalog/pupil_reconstructor_storage.toml").read_text())
-    labels = {"dense-vector-reconstructor-f32", "shwfs-reconstructor-f32"}
+    coordinates = {"scc", "shwfs"}
     for language, results in (("Rust", rust), ("Julia", julia)):
         for mode in ("default", "fp32", "fp16"):
-            if results[mode].keys() != labels:
-                raise SystemExit(f"{language} {mode} reconstructor labels: {sorted(results[mode])!r}")
+            if results[mode].keys() != coordinates:
+                raise SystemExit(f"{language} {mode} reconstructor coordinates: {sorted(results[mode])!r}")
             for label, outputs in results[mode].items():
                 compare_reconstructor_outputs(language, label, mode, outputs, fixture)
         for mode in ("default", "fp32", "fp16", "fp32-row-major"):
             compare_reconstructor_outputs(
-                language, "pwfs-pupil-reconstructor-f32", mode, results["pupil"][mode], pupil
+                language, "pupil", mode, results["pupil"][mode], pupil
             )
         for storage in ("structured-fp32", "bf16"):
             if results[f"check-{storage}"] is not True:

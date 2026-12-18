@@ -74,11 +74,9 @@ fn image_plan(mask: Vec<bool>) -> PyramidPixelImagePlan<f32> {
 
 fn block_info(sequence: u64, first_row: usize) -> RowBlockInfo {
     RowBlockInfo {
-        sequence,
+        sample: filtergraph_algorithms::SampleMetadata::new(sequence, 0)
+            .with_terminal(first_row + BLOCK_ROWS == IMAGE_ROWS),
         first_row,
-        terminal: first_row + BLOCK_ROWS == IMAGE_ROWS,
-        discontinuity: false,
-        corrupted: false,
     }
 }
 

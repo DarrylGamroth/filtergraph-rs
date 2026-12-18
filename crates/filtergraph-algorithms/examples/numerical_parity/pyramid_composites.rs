@@ -2,11 +2,11 @@
 use super::{Record, record};
 use filtergraph_algorithms::{
     AlgorithmDeclaration, AlgorithmInput, AlgorithmOutput, DeclarationProcessError as DE,
+    DenseVectorReconstructorF32 as Dense, DenseVectorReconstructorF32Configuration as DC,
     DetectorReadoutPlan, GemvError, NativeProcessError as NE, PreparedAlgorithm,
     PyramidMeasurementBlockError as ME, PyramidMeasurementBlockF32 as Rows,
     PyramidMeasurementBlockF32Configuration as RC, PyramidPixelError as PE,
-    PyramidPixelRowProcessError as RE, PyramidPupilReconstructorF32 as Dense,
-    PyramidPupilReconstructorF32Configuration as DC, PyramidReadoutMeasurementBlockF32 as Readout,
+    PyramidPixelRowProcessError as RE, PyramidReadoutMeasurementBlockF32 as Readout,
     PyramidReadoutMeasurementBlockF32Configuration as IC, PyramidReadoutReconstructionError as IE,
     SampleMetadata,
 };
@@ -282,13 +282,16 @@ pub(super) fn run(source: &str, results: &mut Vec<Record>) -> Result<()> {
     )?;
     legacy(&f, results)?;
     let c = f.dense;
+    // The pinned Julia reference records this historical declaration label.
     let label = "pwfs-pupil-reconstructor-f32";
     let mut p = Dense::prepare(DC {
         coefficient_storage: "fp32".into(),
-        reconstructed_count: c.reconstructed_count,
-        selected_pixel_count: c.selected_pixel_count,
+        output_count: c.reconstructed_count,
+        input_count: c.selected_pixel_count * 4,
+        input_schema: filtergraph_algorithms::schemas::PYRAMID_RECONSTRUCTION_PIXELS_V1.into(),
+        reconstructor_schema: filtergraph_algorithms::schemas::PWFS_RECONSTRUCTOR_V1.into(),
         initial_reconstructor: Some(c.matrix),
-        reconstructed_schema: "test.pyramid/reconstructed/1".into(),
+        output_schema: "test.pyramid/reconstructed/1".into(),
     })?;
     for name in [
         "ordinary",

@@ -9,14 +9,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use filtergraph_algorithms::{
     AlgorithmDeclaration, AlgorithmInputs, AlgorithmOutputs, AlgorithmPlan, AlgorithmProcessResult,
     AlgorithmProperties, ClosedLoopCorrectionF32, ClosedLoopCorrectionInput,
-    ClosedLoopCorrectionPlan, ExposureMeanF32, IncrementalDenseReconstructorF32,
-    IncrementalDenseReconstructorF32Configuration, LeakyIntegratorF32,
-    LeakyIntegratorF32Configuration, LeakyIntegratorPlanError, NdarrayCopyF32,
+    ClosedLoopCorrectionPlan, DenseVectorReconstructorF32, ExposureMeanF32,
+    IncrementalDenseReconstructorF32, IncrementalDenseReconstructorF32Configuration,
+    LeakyIntegratorF32, LeakyIntegratorF32Configuration, LeakyIntegratorPlanError, NdarrayCopyF32,
     OpticalGainCorrectionF32, PdmCommandF32, PdmEngineeringOffsetF32, PreparedAlgorithm,
     PreparedGemv, PropertyAssignment, PropertyError, PropertyValue, PyramidPupilImageF32,
     PyramidRowReconstructorF32, PyramidRowReconstructorF32Configuration, SampleMetadata,
-    ShackHartmannImageF32, ShackHartmannImageF32Configuration, ShackHartmannReconstructorF32,
-    VdmToPdmF32,
+    ShackHartmannImageF32, ShackHartmannImageF32Configuration, VdmToPdmF32,
 };
 use filtergraph_fgn::{
     ACTIVE_GENERATION_ID, ACTIVE_PARAMETER_SEQUENCE_ID, AlgorithmDescriptor, Bool8,
@@ -1492,7 +1491,7 @@ fn generated_large_frame_reconstructor_wraps_direct_gemv_without_an_algorithm_pl
         }
     }
 
-    let owned = AlgorithmDescriptor::new::<ShackHartmannReconstructorF32>().unwrap();
+    let owned = AlgorithmDescriptor::new::<DenseVectorReconstructorF32>().unwrap();
     let descriptor = owned.as_abi();
     assert_eq!(descriptor.n_ports, 3);
 
@@ -1516,7 +1515,7 @@ fn generated_large_frame_reconstructor_wraps_direct_gemv_without_an_algorithm_pl
             assert_eq!(
             (descriptor.instantiate.unwrap())(
                 descriptor,
-                c"{\"subaperture_count\":256,\"reconstructed_schema\":\"pipewireao/controller-residual-error-f32/1\",\"rate\":[1000,1],\"reconstructed_count\":277,\"initial_reconstructor\":null}"
+                c"{\"input_count\":512,\"input_schema\":\"pipewireao/shack-hartmann-slopes-f32/1\",\"reconstructor_schema\":\"pipewireao/shwfs-reconstructor-f32/1\",\"output_schema\":\"pipewireao/controller-residual-error-f32/1\",\"rate\":[1000,1],\"output_count\":277,\"initial_reconstructor\":null}"
                     .as_ptr(),
                 &executor,
                 &mut instance,
@@ -2874,6 +2873,40 @@ fn generated_incremental_reconstructor_defers_output_and_projects_sample_metadat
             0
         );
         assert_eq!(output_chunk.size, 0);
+
+        // A corrupt value in the active prefix rejects this acquisition. The
+        // next complete acquisition below must still publish after replacement.
+        measurements[0] = f32::NAN;
+        columns.copy_from_slice(&[2, 3]);
+        input_header.offset = 1;
+        assert_eq!(input_header.offset, 1);
+        let previous = output;
+        assert_eq!(
+            process(
+                instance,
+                inputs.as_ptr(),
+                inputs.len() as u32,
+                outputs.as_mut_ptr(),
+                1
+            ),
+            -abi::ENODATA
+        );
+        assert_eq!(output, previous);
+        assert_eq!(output_chunk.size, 0);
+        measurements.copy_from_slice(&measurement_values[..CAPACITY]);
+        columns.copy_from_slice(&[0, 1]);
+        input_header.offset = 0;
+        assert_eq!(input_header.offset, 0);
+        assert_eq!(
+            process(
+                instance,
+                inputs.as_ptr(),
+                inputs.len() as u32,
+                outputs.as_mut_ptr(),
+                1
+            ),
+            0
+        );
 
         let mut replacement = vec![0.0_f32; ACTUATORS * BLOCKS * CAPACITY];
         let mut parameter_chunk = core::mem::zeroed();

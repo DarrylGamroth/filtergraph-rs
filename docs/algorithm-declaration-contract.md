@@ -117,8 +117,8 @@ projection.
 ### SCC and Shack–Hartmann reconstruction
 
 Both languages accept `coefficient_storage = "fp32"` (the default) or
-`"fp16"` on the SCC form of `dense-vector-reconstructor-f32` and on
-`shwfs-reconstructor-f32`.
+`"fp16"` for the SCC and Shack–Hartmann coordinate forms of
+`dense-vector-reconstructor-f32`.
 The choice applies at preparation and survives replacement through the Float32
 `reconstructor` parameter port. Matrix columns follow the selected dark-hole
 pixel order for SCC and interleaved X/Y slopes per subaperture for Shack–Hartmann.
@@ -127,11 +127,24 @@ The cross-language numerical fixture checks both orders and row-scaled rounding.
 ### Pyramid pupil reconstruction
 
 Both runtimes accept `coefficient_storage` values `"fp32"` (default), `"fp16"`
-and `"fp32-row-major"` on `pwfs-pupil-reconstructor-f32`. Each output row of
-the FP32 calibration contains all selected pixels from pupil 1, then pupils
+and `"fp32-row-major"` on the pupil form of `dense-vector-reconstructor-f32`.
+Each output row of the FP32 calibration contains all selected pixels from pupil 1, then pupils
 2, 3 and 4, in the same selected-pixel order. A complete replacement on the
 FP32 `reconstructor` port uses this order and retains the chosen storage.
 An invalid replacement leaves the previous calibration in effect.
+
+All complete-frame coordinate forms take measurements on `ordered-input` and
+publish `output`. Bind the input and matrix schemas below, and preserve the
+output schema of the calibrated reconstruction. Set `input_count` to the
+matrix column count, which includes every coordinate of each measurement.
+
+| Coordinates | `input_schema` | `reconstructor_schema` |
+| --- | --- | --- |
+| Shack–Hartmann | `pipewireao/shack-hartmann-slopes-f32/1` | `pipewireao/shwfs-reconstructor-f32/1` |
+| Pyramid pupil | `pipewireao/pyramid-reconstruction-pixels-f32/1` | `pipewireao/pwfs-reconstructor-f32/1` |
+
+A nonfinite sample withdraws the publication and allows the next frame.
+Finite input that overflows the reconstruction still reports a processing error.
 
 ### Pyramid pupil mean and minimum flux
 
@@ -458,7 +471,11 @@ The composition MUST own bounded private frame, measurement, and
 reconstruction workspace. It MUST measure each newly ready scientific prefix
 and accumulate only the corresponding reconstructor columns. It MUST publish
 one reconstructed frame result only after a contiguous, correctly identified,
-terminal block completes the detector frame. Gaps, overlaps, changed sequence,
+terminal block completes the detector frame. `RowBlockInfo` and
+`DetectorReadoutBlockInfo` carry `SampleMetadata` alongside the first row or
+packet ordinal. Match physical acquisition identity when available, otherwise
+match publication sequence. Exposure facts MUST agree, including presence.
+Publish the terminal block's sequence and timestamp. Gaps, overlaps, changed acquisition,
 invalid terminal placement, mid-frame discontinuity, out-of-range blocks, and
 corruption MUST abandon the partial frame without changing the published
 output. The next completed output after a locally detected abandonment MUST be
@@ -678,9 +695,8 @@ acquisition identity when present. When absent, it MUST match the publication
 sequence. Identity presence and the presence and values of exposure start,
 exposure duration, reference timestamp, optical classification, and electrical
 trigger classification MUST agree across the frame. The completed frame MUST
-carry the terminal block's publication sequence and timestamp. Readout
-operations accepting only a detector-frame sequence MUST continue to match
-that sequence. The terminal indication MUST agree exactly with the last
+carry the terminal block's publication sequence and timestamp. The
+terminal indication MUST agree exactly with the last
 prepared ordinal. A missing start, mismatched acquisition, skipped or
 duplicate ordinal, invalid terminal indication, mid-frame discontinuity, or
 corruption MUST abandon the partial frame without publishing output and MUST

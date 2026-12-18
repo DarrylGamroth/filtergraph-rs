@@ -2,8 +2,7 @@
 
 use filtergraph_algorithms::{
     AlgorithmPlan, BiquadCascadePlan, ClosedLoopCorrectionPlan, DenseVectorReconstructorF32,
-    DenseVectorReconstructorF32Configuration, PyramidPupilReconstructorF32,
-    PyramidPupilReconstructorF32Configuration, ScalarOrVector, TipTiltCommandF32Configuration,
+    DenseVectorReconstructorF32Configuration, ScalarOrVector, TipTiltCommandF32Configuration,
     VdmExtrapolationStorage, VdmFeedbackToControllerPlan, VdmToControllerProjection, VdmToPdmError,
     VdmToPdmPlan, VdmToPdmProjection, VectorLinearCombinationPlan, schemas,
 };
@@ -698,11 +697,13 @@ fn grouped_pupil_gemv_admits_finite_frames_and_retries_outside_its_bound() {
         })
         .collect();
     let (plan, _, _) =
-        PyramidPupilReconstructorF32::prepare(PyramidPupilReconstructorF32Configuration {
-            reconstructed_count: N,
-            selected_pixel_count: N / 4,
+        DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
+            output_count: N,
+            input_count: N,
+            input_schema: filtergraph_algorithms::schemas::PYRAMID_RECONSTRUCTION_PIXELS_V1.into(),
+            reconstructor_schema: filtergraph_algorithms::schemas::PWFS_RECONSTRUCTOR_V1.into(),
             initial_reconstructor: Some(matrix),
-            reconstructed_schema: schemas::CONTROLLER_RESIDUAL_ERROR_V1.into(),
+            output_schema: schemas::CONTROLLER_RESIDUAL_ERROR_V1.into(),
             coefficient_storage: "fp32".into(),
         })
         .unwrap()
@@ -1287,11 +1288,13 @@ fn bounded_pupil_gemv_preserves_floor_gain_and_downstream_results() {
         matrix[i * SELECTED + i] = 1.0;
     }
     let reconstruction =
-        PyramidPupilReconstructorF32::prepare(PyramidPupilReconstructorF32Configuration {
-            selected_pixel_count: SELECTED / 4,
-            reconstructed_count: RECONSTRUCTED,
+        DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
+            input_count: SELECTED,
+            input_schema: filtergraph_algorithms::schemas::PYRAMID_RECONSTRUCTION_PIXELS_V1.into(),
+            reconstructor_schema: filtergraph_algorithms::schemas::PWFS_RECONSTRUCTOR_V1.into(),
+            output_count: RECONSTRUCTED,
             initial_reconstructor: Some(matrix),
-            reconstructed_schema: schemas::CONTROLLER_RESIDUAL_ERROR_V1.into(),
+            output_schema: schemas::CONTROLLER_RESIDUAL_ERROR_V1.into(),
             coefficient_storage: "fp32".into(),
         })
         .unwrap();

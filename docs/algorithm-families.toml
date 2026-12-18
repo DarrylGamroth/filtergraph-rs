@@ -61,12 +61,10 @@ labels = [
 
 [[family]]
 name = "Linear reconstruction"
-guide = "Use `dense-vector-reconstructor-f32` for a complete measurement. Set `input_count` to the number of matrix columns. Matching input and calibration schemas select N × 2 I4Q (all X then all Y), N × 2 Shack–Hartmann (successive X/Y pairs), 4 × N pupil pixels (one pupil at a time) or selected SCC residuals in controller calibration order. Other vectors follow matrix column order. For I4Q and SCC connect the measurement to `ordered-input` and read `output`. For progressive input, connect measurements, columns and count to `incremental-dense-reconstructor-f32`. The fused sensor declarations also expose sensor outputs. Pseudo-open-loop reconstruction additionally needs the applied mirror shape for the exposure."
+guide = "Use `dense-vector-reconstructor-f32` for a complete measurement. Set `input_count` to the number of matrix columns. Matching input and calibration schemas select N × 2 I4Q (all X then all Y), N × 2 Shack–Hartmann (successive X/Y pairs), 4 × N pupil pixels (one pupil at a time) or selected SCC residuals in controller calibration order. Other vectors follow matrix column order. Connect the measurement to `ordered-input` and read `output`. For progressive input, connect the WFS block’s `measurements` to `ordered-input` with the same full measurement and calibration schemas. Graph preparation binds columns, count and block rate and can fuse a private pair. Use `incremental-dense-reconstructor-f32` directly for external indexed packets. Pseudo-open-loop reconstruction additionally needs the applied mirror shape for the exposure."
 labels = [
     "dense-vector-reconstructor-f32",
     "incremental-dense-reconstructor-f32",
-    "pwfs-pupil-reconstructor-f32",
-    "shwfs-reconstructor-f32",
     "pseudo-open-loop-reconstruction-f32",
 ]
 

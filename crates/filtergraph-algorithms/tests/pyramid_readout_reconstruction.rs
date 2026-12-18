@@ -12,11 +12,9 @@ const RECONSTRUCTED: usize = 3;
 
 fn info(sequence: u64, ordinal: usize, blocks: usize) -> DetectorReadoutBlockInfo {
     DetectorReadoutBlockInfo {
-        sequence,
+        sample: filtergraph_algorithms::SampleMetadata::new(sequence, 0)
+            .with_terminal(ordinal + 1 == blocks),
         ordinal,
-        terminal: ordinal + 1 == blocks,
-        discontinuity: false,
-        corrupted: false,
     }
 }
 
@@ -285,7 +283,7 @@ fn failed_frame_preserves_committed_gain_and_marks_recovery() {
     )
     .unwrap();
     let mut corrupt = info(2, 1, readout.blocks());
-    corrupt.corrupted = true;
+    corrupt.sample = corrupt.sample.with_corrupted(true);
     assert_eq!(
         plan.process_block(
             PyramidReadoutReconstructionOutput::new(&mut pixels, &mut mean, &mut reconstructed),

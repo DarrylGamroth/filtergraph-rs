@@ -1,5 +1,6 @@
 //! Shared scientific identity and recovery for complete detector-row blocks.
 
+use crate::SampleMetadata;
 use core::mem;
 
 /// Portable identity and placement of one complete detector-row block.
@@ -9,16 +10,10 @@ use core::mem;
 /// or another graph runtime can construct it directly.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RowBlockInfo {
-    /// Stable detector-frame identity shared by all blocks in one frame.
-    pub sequence: u64,
+    /// Publication flags, physical acquisition identity and exposure facts.
+    pub sample: SampleMetadata,
     /// Zero-based first detector row in this block.
     pub first_row: usize,
-    /// Whether this is the final block in the detector frame.
-    pub terminal: bool,
-    /// Whether this frame follows a loss or abandoned frame.
-    pub discontinuity: bool,
-    /// Whether acquisition marked this block corrupt.
-    pub corrupted: bool,
 }
 
 /// Recoverable reason that one partial detector frame was abandoned.
@@ -26,7 +21,7 @@ pub struct RowBlockInfo {
 pub enum RowBlockDropReason {
     /// A non-initial block arrived without an active frame.
     MissingStart,
-    /// A block used a different sequence from the active frame.
+    /// Acquisition identity or exposure facts disagree with the first block.
     Sequence,
     /// The next block did not begin at the next required detector row.
     RowGap,
@@ -66,7 +61,7 @@ pub struct AcceptedRowBlock {
 /// Common single-owner ordering state for fixed-height detector-row blocks.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RowBlockFrame {
-    sequence: Option<u64>,
+    first: Option<SampleMetadata>,
     expected_row: usize,
     pending_discontinuity: bool,
     current_discontinuity: bool,
@@ -76,7 +71,7 @@ impl RowBlockFrame {
     /// Start without a partial detector frame or pending discontinuity.
     pub const fn new() -> Self {
         Self {
-            sequence: None,
+            first: None,
             expected_row: 0,
             pending_discontinuity: false,
             current_discontinuity: false,
@@ -90,7 +85,10 @@ impl RowBlockFrame {
 
     /// Return the identity of the detector frame in progress.
     pub const fn sequence(&self) -> Option<u64> {
-        self.sequence
+        match self.first {
+            Some(sample) => Some(sample.sequence()),
+            None => None,
+        }
     }
 
     /// Report whether the admitted detector frame follows a discontinuity.
@@ -99,10 +97,10 @@ impl RowBlockFrame {
     }
 
     fn start(&mut self, info: RowBlockInfo) {
-        self.sequence = Some(info.sequence);
+        self.first = Some(info.sample);
         self.expected_row = 0;
         self.current_discontinuity =
-            mem::take(&mut self.pending_discontinuity) || info.discontinuity;
+            mem::take(&mut self.pending_discontinuity) || info.sample.is_discontinuous();
     }
 
     /// Admit the next block for the prepared block height and detector height.
@@ -112,12 +110,12 @@ impl RowBlockFrame {
         block_rows: usize,
         image_rows: usize,
     ) -> Result<AcceptedRowBlock, RowBlockDropReason> {
-        if info.corrupted {
+        if info.sample.is_corrupted() {
             self.abandon();
             return Err(RowBlockDropReason::Corrupted);
         }
         if info.first_row == 0 {
-            let superseded = self.sequence.is_some();
+            let superseded = self.first.is_some();
             if superseded {
                 self.abandon();
             }
@@ -126,15 +124,15 @@ impl RowBlockFrame {
                 self.current_discontinuity = true;
             }
         } else {
-            let Some(sequence) = self.sequence else {
+            let Some(first) = self.first else {
                 self.abandon();
                 return Err(RowBlockDropReason::MissingStart);
             };
-            if sequence != info.sequence {
+            if !first.same_acquisition(info.sample) {
                 self.abandon();
                 return Err(RowBlockDropReason::Sequence);
             }
-            if info.discontinuity {
+            if info.sample.is_discontinuous() {
                 self.abandon();
                 return Err(RowBlockDropReason::MidFrameDiscontinuity);
             }
@@ -151,7 +149,7 @@ impl RowBlockFrame {
             self.abandon();
             return Err(RowBlockDropReason::RowRange);
         }
-        if info.terminal != (end_row == image_rows) {
+        if info.sample.is_terminal() != (end_row == image_rows) {
             self.abandon();
             return Err(RowBlockDropReason::Terminal);
         }
@@ -161,7 +159,7 @@ impl RowBlockFrame {
 
     /// Abandon the partial frame and mark the next frame discontinuous.
     pub fn abandon(&mut self) {
-        self.sequence = None;
+        self.first = None;
         self.expected_row = 0;
         self.pending_discontinuity = true;
         self.current_discontinuity = false;
@@ -169,7 +167,7 @@ impl RowBlockFrame {
 
     /// Clear the frame after successful terminal publication.
     pub fn complete(&mut self) {
-        self.sequence = None;
+        self.first = None;
         self.expected_row = 0;
         self.pending_discontinuity = false;
         self.current_discontinuity = false;

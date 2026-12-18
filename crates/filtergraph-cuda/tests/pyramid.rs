@@ -1,8 +1,8 @@
 #![cfg(feature = "cuda")]
 
 use filtergraph_algorithms::{
-    PreparedGemv, PyramidPixelImagePlan, PyramidPupilImageF32, PyramidPupilImageF32Configuration,
-    PyramidPupilReconstructorF32, PyramidPupilReconstructorF32Configuration,
+    DenseVectorReconstructorF32, DenseVectorReconstructorF32Configuration, PreparedGemv,
+    PyramidPixelImagePlan, PyramidPupilImageF32, PyramidPupilImageF32Configuration,
     schemas::CONTROLLER_RESIDUAL_ERROR_V1,
 };
 use filtergraph_cuda::PyramidPupilReconstruction;
@@ -26,11 +26,13 @@ fn masked_nonsquare_pupils_match_cpu_declarations() {
     let reconstructor = PreparedGemv::new(3, 12, coefficients.clone().into()).unwrap();
     let mut gpu = PyramidPupilReconstruction::new(0, normalizer.plan(), &reconstructor).unwrap();
     let mut cpu_reconstructor =
-        PyramidPupilReconstructorF32::prepare(PyramidPupilReconstructorF32Configuration {
-            reconstructed_count: reconstructor.rows(),
-            selected_pixel_count: reconstructor.columns() / 4,
+        DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
+            output_count: reconstructor.rows(),
+            input_count: reconstructor.columns(),
+            input_schema: filtergraph_algorithms::schemas::PYRAMID_RECONSTRUCTION_PIXELS_V1.into(),
+            reconstructor_schema: filtergraph_algorithms::schemas::PWFS_RECONSTRUCTOR_V1.into(),
             initial_reconstructor: Some(coefficients),
-            reconstructed_schema: CONTROLLER_RESIDUAL_ERROR_V1.into(),
+            output_schema: CONTROLLER_RESIDUAL_ERROR_V1.into(),
             coefficient_storage: "fp32".into(),
         })
         .unwrap();
@@ -46,7 +48,7 @@ fn masked_nonsquare_pupils_match_cpu_declarations() {
         if frame == 21 {
             gpu.reset().unwrap();
             PyramidPupilImageF32::reset(&mut normalizer);
-            PyramidPupilReconstructorF32::reset(&mut cpu_reconstructor);
+            DenseVectorReconstructorF32::reset(&mut cpu_reconstructor);
         }
         if frame == 2 {
             // A detector pixel outside all pupils is never read.
@@ -98,7 +100,7 @@ fn masked_nonsquare_pupils_match_cpu_declarations() {
         cpu_result.unwrap();
         gpu_result.unwrap();
         let mut expected_reconstructed = [f32::NAN; 3];
-        PyramidPupilReconstructorF32::process(
+        DenseVectorReconstructorF32::process(
             &mut cpu_reconstructor,
             &expected_pixels,
             &mut expected_reconstructed,

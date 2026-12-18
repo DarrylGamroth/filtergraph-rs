@@ -77,7 +77,6 @@ static void test_sensor_priming(const char *plugin, bool pyramid)
 	float pixels[16] = { 0 }, value = 0;
 	struct spa_buffer *outputs[] = { &command.buffer };
 	const char *sensor_label = pyramid ? "pyramid-pupil-image-f32" : "shack-hartmann-image-f32";
-	const char *reconstructor_label = pyramid ? "pwfs-pupil-reconstructor-f32" : "shwfs-reconstructor-f32";
 	const char *measurement = pyramid ? "reconstruction-pixels" : "slopes";
 	const char *sensor_config = pyramid
 		? "{ image_size=[4 4] pupil_size=[2 2] pupil_origins=[[0 0] [0 2] [2 0] [2 2]]"
@@ -85,7 +84,9 @@ static void test_sensor_priming(const char *plugin, bool pyramid)
 		: "{ image_size=[2 4] image_schema=test.detector/1 subaperture_size=[2 2]"
 		  " subaperture_count=2 coordinate_scale=1 pixel_threshold=0 flux_threshold=0"
 		  " active=[false true] initial_subaperture_origins=null reference_slopes=null rate=[1000 1] }";
-	const char *dimension = pyramid ? "selected_pixel_count=1" : "subaperture_count=2";
+	const char *schemas = pyramid
+		? "input_schema=pipewireao/pyramid-reconstruction-pixels-f32/1 reconstructor_schema=pipewireao/pwfs-reconstructor-f32/1"
+		: "input_schema=pipewireao/shack-hartmann-slopes-f32/1 reconstructor_schema=pipewireao/shwfs-reconstructor-f32/1";
 	const char *parameters = pyramid ?
 		"\"sensor:pupil-origins\" \"sensor:pupil-mask\"" :
 		"\"sensor:subaperture-origins\" \"sensor:coordinates\" \"sensor:reference-slopes\""
@@ -96,18 +97,18 @@ static void test_sensor_priming(const char *plugin, bool pyramid)
 	int result = snprintf(config, sizeof(config),
 		"{ nodes=["
 		" { type=ndarray name=sensor plugin=\"%s\" label=%s config=%s }"
-		" { type=ndarray name=reconstruct plugin=\"%s\" label=%s"
-		" config={ reconstructed_count=1 %s initial_reconstructor=[1 0 0 0]"
-		" reconstructed_schema=pipewireao/controller-residual-error-f32/1 rate=[1000 1] } }"
+		" { type=ndarray name=reconstruct plugin=\"%s\" label=dense-vector-reconstructor-f32"
+		" config={ input_count=4 output_count=1 %s initial_reconstructor=[1 0 0 0]"
+		" output_schema=pipewireao/controller-residual-error-f32/1 rate=[1000 1] } }"
 		" { type=ndarray name=controller plugin=\"%s\" label=leaky-integrator-f32"
 		" measurement-source=sensor config={ extent=1 initial_state=0 prime_on_input=input"
 		" input_schema=pipewireao/controller-residual-error-f32/1"
 		" output_schema=pipewireao/controller-command-f32/1 rate=[1000 1] } props={ closed=false } } ]"
-		" links=[{ output=\"sensor:%s\" input=\"reconstruct:%s\" }"
-		" { output=\"reconstruct:reconstructed\" input=\"controller:input\" }]"
+		" links=[{ output=\"sensor:%s\" input=\"reconstruct:ordered-input\" }"
+		" { output=\"reconstruct:output\" input=\"controller:input\" }]"
 		" inputs=[\"sensor:image\" %s \"reconstruct:reconstructor\"] outputs=[\"controller:output\"] }",
-		plugin, sensor_label, sensor_config, plugin, reconstructor_label, dimension,
-		plugin, measurement, measurement, parameters);
+		plugin, sensor_label, sensor_config, plugin, schemas,
+		plugin, measurement, parameters);
 	assert(result > 0 && (size_t)result < sizeof(config));
 	result = spa_fgn_graph_new(config, &graph);
 	if (result < 0)

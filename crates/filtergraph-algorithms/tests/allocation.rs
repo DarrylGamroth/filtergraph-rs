@@ -362,11 +362,9 @@ fn warmed_cpu_processing_paths_allocate_no_heap_storage() {
             for ordinal in 0..readout.blocks() {
                 let start = ordinal * readout.block_elements();
                 let info = DetectorReadoutBlockInfo {
-                    sequence: 1,
+                    sample: filtergraph_algorithms::SampleMetadata::new(1, 0)
+                        .with_terminal(ordinal + 1 == readout.blocks()),
                     ordinal,
-                    terminal: ordinal + 1 == readout.blocks(),
-                    discontinuity: false,
-                    corrupted: false,
                 };
                 readout_calibration
                     .process_block(
@@ -2413,19 +2411,22 @@ fn warmed_cpu_processing_paths_allocate_no_heap_storage() {
             }),
             0
         );
-        let mut shwfs = filtergraph_algorithms::ShackHartmannReconstructorF32::prepare(
-            filtergraph_algorithms::ShackHartmannReconstructorF32Configuration {
+        let mut shwfs = filtergraph_algorithms::DenseVectorReconstructorF32::prepare(
+            filtergraph_algorithms::DenseVectorReconstructorF32Configuration {
                 coefficient_storage: storage.into(),
-                subaperture_count: 1,
-                reconstructed_count: 3,
-                reconstructed_schema: "test/reconstructed/1".into(),
+                input_count: 2,
+                input_schema: filtergraph_algorithms::schemas::SHACK_HARTMANN_SLOPES_V1.into(),
+                reconstructor_schema: filtergraph_algorithms::schemas::SHWFS_RECONSTRUCTOR_V1
+                    .into(),
+                output_count: 3,
+                output_schema: "test/reconstructed/1".into(),
                 initial_reconstructor: Some(vec![1.0, -2.0, 3.5, 4.0, 5.0, -1.0]),
             },
         )
         .unwrap();
         assert_eq!(
             allocations(
-                || filtergraph_algorithms::ShackHartmannReconstructorF32::process(
+                || filtergraph_algorithms::DenseVectorReconstructorF32::process(
                     &mut shwfs,
                     &[1.0, 2.0],
                     &mut vector_output
@@ -3132,17 +3133,20 @@ fn assert_equivalence_port_allocations() {
     );
     for storage in ["fp32", "fp16", "fp32-row-major"] {
         let mut pupil_reconstruction =
-            PyramidPupilReconstructorF32::prepare(PyramidPupilReconstructorF32Configuration {
+            DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
                 coefficient_storage: storage.into(),
-                selected_pixel_count: 1,
-                reconstructed_count: 2,
+                input_count: 4,
+                input_schema: filtergraph_algorithms::schemas::PYRAMID_RECONSTRUCTION_PIXELS_V1
+                    .into(),
+                reconstructor_schema: filtergraph_algorithms::schemas::PWFS_RECONSTRUCTOR_V1.into(),
+                output_count: 2,
                 initial_reconstructor: Some(vec![1.0, 2.0, 3.0, 4.0, 4.0, 3.0, 2.0, 1.0]),
-                reconstructed_schema: "test.reconstructed/1".into(),
+                output_schema: "test.reconstructed/1".into(),
             })
             .unwrap();
         assert_eq!(
             allocations(|| {
-                PyramidPupilReconstructorF32::process(
+                DenseVectorReconstructorF32::process(
                     &mut pupil_reconstruction,
                     &[0.001; 4],
                     &mut output,
@@ -3150,7 +3154,7 @@ fn assert_equivalence_port_allocations() {
                 .unwrap();
                 pupil_reconstruction.reset();
                 assert!(
-                    PyramidPupilReconstructorF32::process(
+                    DenseVectorReconstructorF32::process(
                         &mut pupil_reconstruction,
                         &[f32::NAN; 4],
                         &mut output
@@ -3465,29 +3469,31 @@ fn sparse_feedback_frames_and_fallbacks_allocate_no_heap_storage() {
 #[test]
 fn pupil_reconstructor_process_does_not_allocate_with_a_skippable_span() {
     use filtergraph_algorithms::{
-        PyramidPupilReconstructorF32, PyramidPupilReconstructorF32Configuration,
+        DenseVectorReconstructorF32, DenseVectorReconstructorF32Configuration,
     };
 
     let (rows, columns) = (128, 2048);
     let mut matrix = vec![0.0; rows * columns];
     matrix[11 * columns] = 2.0;
     let mut pupil =
-        PyramidPupilReconstructorF32::prepare(PyramidPupilReconstructorF32Configuration {
+        DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
             coefficient_storage: "fp32".into(),
-            selected_pixel_count: columns / 4,
-            reconstructed_count: rows,
+            input_count: columns,
+            input_schema: filtergraph_algorithms::schemas::PYRAMID_RECONSTRUCTION_PIXELS_V1.into(),
+            reconstructor_schema: filtergraph_algorithms::schemas::PWFS_RECONSTRUCTOR_V1.into(),
+            output_count: rows,
             initial_reconstructor: Some(matrix),
-            reconstructed_schema: "test.reconstructed/1".into(),
+            output_schema: "test.reconstructed/1".into(),
         })
         .unwrap();
     let mut input = vec![1.0; columns];
     let mut output = vec![0.0; rows];
-    PyramidPupilReconstructorF32::process(&mut pupil, &input, &mut output).unwrap();
+    DenseVectorReconstructorF32::process(&mut pupil, &input, &mut output).unwrap();
     assert_eq!(
         allocations(|| {
-            PyramidPupilReconstructorF32::process(&mut pupil, &input, &mut output).unwrap();
+            DenseVectorReconstructorF32::process(&mut pupil, &input, &mut output).unwrap();
             input[1] = f32::MAX;
-            PyramidPupilReconstructorF32::process(&mut pupil, &input, &mut output).unwrap();
+            DenseVectorReconstructorF32::process(&mut pupil, &input, &mut output).unwrap();
         }),
         0
     );

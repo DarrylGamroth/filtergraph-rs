@@ -23,11 +23,8 @@ fn plan(blocks: usize) -> IncrementalDenseReconstructionPlan<f32> {
 }
 fn info(sequence: u64, index: usize, terminal: bool) -> RowBlockInfo {
     RowBlockInfo {
-        sequence,
+        sample: filtergraph_algorithms::SampleMetadata::new(sequence, 0).with_terminal(terminal),
         first_row: index,
-        terminal,
-        discontinuity: false,
-        corrupted: false,
     }
 }
 
@@ -86,14 +83,14 @@ fn faults_abandon_partial_sample_preserve_output_and_mark_recovery() {
         (info(8, 1, true), RowBlockDropReason::Sequence),
         (
             RowBlockInfo {
-                discontinuity: true,
+                sample: info(7, 1, true).sample.with_discontinuity(true),
                 ..info(7, 1, true)
             },
             RowBlockDropReason::MidFrameDiscontinuity,
         ),
         (
             RowBlockInfo {
-                corrupted: true,
+                sample: info(7, 1, true).sample.with_corrupted(true),
                 ..info(7, 1, true)
             },
             RowBlockDropReason::Corrupted,

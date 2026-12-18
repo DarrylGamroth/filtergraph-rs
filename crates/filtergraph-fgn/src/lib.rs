@@ -23,6 +23,7 @@ mod property_parameter;
 mod publication;
 #[cfg(all(feature = "rdma", target_os = "linux"))]
 pub mod rdma;
+pub mod reconstruction;
 mod source;
 mod unary;
 

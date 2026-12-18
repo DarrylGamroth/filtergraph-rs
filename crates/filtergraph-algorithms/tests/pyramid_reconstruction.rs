@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use filtergraph_algorithms::schemas::{CONTROLLER_RESIDUAL_ERROR_V1, PWFS_RECONSTRUCTOR_V1};
 use filtergraph_algorithms::{
-    AlgorithmDeclaration, AlgorithmInput, AlgorithmOperation, AlgorithmOperationPlan, PreparedGemv,
-    PyramidPupilReconstructorF32, PyramidPupilReconstructorF32Configuration,
+    AlgorithmDeclaration, AlgorithmInput, AlgorithmOperation, AlgorithmOperationPlan,
+    DenseVectorReconstructorF32, DenseVectorReconstructorF32Configuration, PreparedGemv,
 };
 
 #[test]
@@ -25,20 +25,22 @@ fn pupil_reconstructor_is_the_typed_dense_operation_with_pwfs_schemas() {
     direct.multiply(&mut expected, &input).unwrap();
 
     let mut declared =
-        PyramidPupilReconstructorF32::prepare(PyramidPupilReconstructorF32Configuration {
+        DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
             coefficient_storage: "fp32".into(),
-            reconstructed_count: RECONSTRUCTED,
-            selected_pixel_count: SELECTED_PIXELS,
+            output_count: RECONSTRUCTED,
+            input_count: SELECTED_PIXELS * 4,
+            input_schema: filtergraph_algorithms::schemas::PYRAMID_RECONSTRUCTION_PIXELS_V1.into(),
+            reconstructor_schema: filtergraph_algorithms::schemas::PWFS_RECONSTRUCTOR_V1.into(),
             initial_reconstructor: Some(matrix),
-            reconstructed_schema: CONTROLLER_RESIDUAL_ERROR_V1.into(),
+            output_schema: CONTROLLER_RESIDUAL_ERROR_V1.into(),
         })
         .unwrap();
     assert_eq!(
-        PyramidPupilReconstructorF32::OPERATION,
+        DenseVectorReconstructorF32::OPERATION,
         AlgorithmOperation::DenseF32
     );
     assert!(matches!(
-        PyramidPupilReconstructorF32::operation_plan(declared.plan()),
+        DenseVectorReconstructorF32::operation_plan(declared.plan()),
         AlgorithmOperationPlan::DenseF32(_)
     ));
     assert_eq!(declared.formats()[0].shape(), &[4, SELECTED_PIXELS as u32]);
@@ -50,7 +52,7 @@ fn pupil_reconstructor_is_the_typed_dense_operation_with_pwfs_schemas() {
     assert_eq!(declared.formats()[2].schema(), PWFS_RECONSTRUCTOR_V1);
 
     let mut actual = [0.0_f32; RECONSTRUCTED];
-    PyramidPupilReconstructorF32::process(&mut declared, &input, &mut actual).unwrap();
+    DenseVectorReconstructorF32::process(&mut declared, &input, &mut actual).unwrap();
     assert_eq!(actual, expected);
 
     let identity_rows = [
@@ -62,7 +64,7 @@ fn pupil_reconstructor_is_the_typed_dense_operation_with_pwfs_schemas() {
         .replace_parameter(2, AlgorithmInput::from(&identity_rows[..]))
         .unwrap()
         .unwrap();
-    PyramidPupilReconstructorF32::process(&mut declared, &input, &mut actual).unwrap();
+    DenseVectorReconstructorF32::process(&mut declared, &input, &mut actual).unwrap();
     assert_eq!(actual, input[..RECONSTRUCTED]);
 }
 
@@ -77,12 +79,14 @@ fn pupil_reconstructor_matches_dense_overflow_and_recovers_after_replacement() {
     matrix[8] = -f32::MAX;
     matrix[16] = f32::MAX;
     let mut declared =
-        PyramidPupilReconstructorF32::prepare(PyramidPupilReconstructorF32Configuration {
+        DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
             coefficient_storage: "fp32".into(),
-            reconstructed_count: ROWS,
-            selected_pixel_count: COLUMNS / 4,
+            output_count: ROWS,
+            input_count: COLUMNS,
+            input_schema: filtergraph_algorithms::schemas::PYRAMID_RECONSTRUCTION_PIXELS_V1.into(),
+            reconstructor_schema: filtergraph_algorithms::schemas::PWFS_RECONSTRUCTOR_V1.into(),
             initial_reconstructor: Some(matrix.clone()),
-            reconstructed_schema: CONTROLLER_RESIDUAL_ERROR_V1.into(),
+            output_schema: CONTROLLER_RESIDUAL_ERROR_V1.into(),
         })
         .unwrap();
     let mut input = vec![1.0; COLUMNS];
@@ -106,7 +110,7 @@ fn pupil_reconstructor_matches_dense_overflow_and_recovers_after_replacement() {
         }
 
         filtergraph_blas::sgemv(ROWS, COLUMNS, &matrix, &input, &mut expected);
-        let result = PyramidPupilReconstructorF32::process(&mut declared, &input, &mut actual);
+        let result = DenseVectorReconstructorF32::process(&mut declared, &input, &mut actual);
         let finite = expected.iter().all(|value| value.is_finite());
         assert_eq!(result.is_ok(), finite);
         if finite {
@@ -117,14 +121,14 @@ fn pupil_reconstructor_matches_dense_overflow_and_recovers_after_replacement() {
     input[0] = 1.0;
     input[8] = 1.0;
     input[16] = 1.0;
-    PyramidPupilReconstructorF32::process(&mut declared, &input, &mut actual).unwrap();
+    DenseVectorReconstructorF32::process(&mut declared, &input, &mut actual).unwrap();
     assert_eq!(actual[0], 1.0);
 
     let before = actual;
     for nonfinite in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         // Even a coordinate with all-zero coefficients must be checked.
         input[COLUMNS - 1] = nonfinite;
-        assert!(PyramidPupilReconstructorF32::process(&mut declared, &input, &mut actual).is_err());
+        assert!(DenseVectorReconstructorF32::process(&mut declared, &input, &mut actual).is_err());
         assert_eq!(actual, before);
     }
 }
@@ -133,18 +137,20 @@ fn pupil_reconstructor_matches_dense_overflow_and_recovers_after_replacement() {
 fn empty_matrix_and_invalid_sparse_coefficients_preserve_prepared_pupil_shapes() {
     use filtergraph_algorithms::{DeclarationParameterError, PreparedGemvError};
     let mut prepared =
-        PyramidPupilReconstructorF32::prepare(PyramidPupilReconstructorF32Configuration {
+        DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
             coefficient_storage: "fp32".into(),
-            reconstructed_count: 1,
-            selected_pixel_count: 2,
+            output_count: 1,
+            input_count: 8,
+            input_schema: filtergraph_algorithms::schemas::PYRAMID_RECONSTRUCTION_PIXELS_V1.into(),
+            reconstructor_schema: filtergraph_algorithms::schemas::PWFS_RECONSTRUCTOR_V1.into(),
             initial_reconstructor: None,
-            reconstructed_schema: CONTROLLER_RESIDUAL_ERROR_V1.into(),
+            output_schema: CONTROLLER_RESIDUAL_ERROR_V1.into(),
         })
         .unwrap();
 
     let input = [2.0_f32; 8];
     let mut output = [17.0];
-    PyramidPupilReconstructorF32::process(&mut prepared, &input, &mut output).unwrap();
+    DenseVectorReconstructorF32::process(&mut prepared, &input, &mut output).unwrap();
     assert_eq!(output, [0.0]);
     assert_eq!(prepared.formats()[2].shape(), &[1, 8]);
 
@@ -157,6 +163,6 @@ fn empty_matrix_and_invalid_sparse_coefficients_preserve_prepared_pupil_shapes()
         DeclarationParameterError::Algorithm(PreparedGemvError::NonFiniteMatrix)
     );
     assert!(error.to_string().contains("finite"));
-    PyramidPupilReconstructorF32::process(&mut prepared, &input, &mut output).unwrap();
+    DenseVectorReconstructorF32::process(&mut prepared, &input, &mut output).unwrap();
     assert_eq!(output, [0.0]);
 }

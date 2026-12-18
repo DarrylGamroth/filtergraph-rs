@@ -665,13 +665,7 @@ crate::filtergraph_algorithm! {
                 ),
                 workspace,
                 row_block,
-                RowBlockInfo {
-                    sequence: sample.sequence(),
-                    first_row,
-                    terminal: sample.is_terminal(),
-                    discontinuity: sample.is_discontinuous(),
-                    corrupted: sample.is_corrupted(),
-                },
+                RowBlockInfo { sample, first_row },
             )?;
             Ok(match result {
                 RowBlockResult::Pending | RowBlockResult::Dropped(_) => {

@@ -13,11 +13,8 @@ fn finite_fma_cancellation_is_accepted() {
     let mut w = p.workspace();
     let mut out = [71.0];
     let info = RowBlockInfo {
-        sequence: 1,
+        sample: filtergraph_algorithms::SampleMetadata::new(1, 0).with_terminal(true),
         first_row: 0,
-        terminal: true,
-        discontinuity: false,
-        corrupted: false,
     };
     p.process_block(&mut out, &mut w, &[f32::MAX; 2], &[0, 1], 2, info)
         .expect("current JFG accepts finite FMA cancellation");
@@ -29,7 +26,7 @@ fn finite_fma_cancellation_is_accepted() {
         &[0, 1],
         2,
         RowBlockInfo {
-            sequence: 2,
+            sample: filtergraph_algorithms::SampleMetadata::new(2, 0).with_terminal(true),
             ..info
         },
     )
@@ -77,11 +74,8 @@ fn fused_progressive_lanes_and_tail_preserve_failure_atomicity() {
         let mut workspace = plan.workspace();
         let mut output = vec![71.0; rows];
         let info = RowBlockInfo {
-            sequence: 1,
+            sample: filtergraph_algorithms::SampleMetadata::new(1, 0).with_terminal(true),
             first_row: 0,
-            terminal: true,
-            discontinuity: false,
-            corrupted: false,
         };
         plan.process_block(
             &mut output,
@@ -102,7 +96,7 @@ fn fused_progressive_lanes_and_tail_preserve_failure_atomicity() {
                 &[0, 1],
                 2,
                 RowBlockInfo {
-                    sequence: 2,
+                    sample: filtergraph_algorithms::SampleMetadata::new(2, 0).with_terminal(true),
                     ..info
                 }
             )
@@ -116,7 +110,7 @@ fn fused_progressive_lanes_and_tail_preserve_failure_atomicity() {
             &[0, 1],
             2,
             RowBlockInfo {
-                sequence: 3,
+                sample: filtergraph_algorithms::SampleMetadata::new(3, 0).with_terminal(true),
                 ..info
             },
         )

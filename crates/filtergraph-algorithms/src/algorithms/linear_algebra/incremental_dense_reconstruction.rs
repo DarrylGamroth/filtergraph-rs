@@ -113,8 +113,7 @@ impl From<IncrementalDenseReconstructionError> for IncrementalDenseReconstructio
     }
 }
 
-/// Metadata for one indexed block. Native row blocks supply their frame sequence;
-/// graph buffers may also carry a qualified camera acquisition identity.
+/// Metadata for one indexed block. Row offsets remain native-width.
 #[derive(Clone, Copy, Debug)]
 pub struct IndexedBlock {
     metadata: SampleMetadata,
@@ -133,10 +132,7 @@ impl From<SampleMetadata> for IndexedBlock {
 impl From<RowBlockInfo> for IndexedBlock {
     fn from(info: RowBlockInfo) -> Self {
         Self {
-            metadata: SampleMetadata::new(info.sequence, 0)
-                .with_terminal(info.terminal)
-                .with_discontinuity(info.discontinuity)
-                .with_corrupted(info.corrupted),
+            metadata: info.sample,
             offset: info.first_row as u64,
         }
     }
@@ -651,7 +647,13 @@ crate::filtergraph_algorithm! {
             })
         }
         process_error = IncrementalDenseReconstructionProcessError;
+        sample_rejection |error| {
+            matches!(error, IncrementalDenseReconstructionProcessError::Algorithm(
+                IncrementalDenseReconstructionError::NonFiniteInput |
+                IncrementalDenseReconstructionError::NonFiniteOutput))
+        }
         reset |_plan, workspace| { workspace.reset(); }
+        abandon_sample |workspace| { workspace.abandon(); }
         plan_adopted |_plan, workspace| { workspace.abandon(); }
     }
 }

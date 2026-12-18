@@ -1488,7 +1488,10 @@ impl CudaExecutionGroup {
             // publication discards every candidate together. Member callbacks
             // can skip replay only for a private, stateless prefix.
             if publication != Publication::Sequential
-                && matches!(p.nodes[index].stage, CudaGroupStage::Dense(_))
+                && matches!(
+                    p.nodes[index].stage,
+                    CudaGroupStage::Dense(_) | CudaGroupStage::Reconstructor(_)
+                )
                 && rank == 1
                 && (publication == Publication::Whole
                     || p.nodes[..index].iter().all(|node| {

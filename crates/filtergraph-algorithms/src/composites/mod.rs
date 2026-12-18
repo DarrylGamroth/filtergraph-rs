@@ -17,7 +17,6 @@ mod shack_hartmann_weighted;
 pub use shack_hartmann_weighted::*;
 mod shack_hartmann_measurement_block;
 mod shack_hartmann_readout_reconstruction;
-mod shack_hartmann_reconstruction;
 
 pub use deformable_mirror_command::{
     DeformableMirrorCommandError, DeformableMirrorCommandInput, DeformableMirrorCommandOutput,
@@ -71,9 +70,6 @@ pub use shack_hartmann_readout_reconstruction::{
     ShackHartmannReadoutReconstructionWorkspace, ShackHartmannReadoutReconstructorF32,
     ShackHartmannReadoutReconstructorF32Configuration,
 };
-pub use shack_hartmann_reconstruction::{
-    ShackHartmannReconstructorF32, ShackHartmannReconstructorF32Configuration,
-};
 
 pub use shack_hartmann_measurement_block::{
     ShackHartmannMeasurementBlockError, ShackHartmannMeasurementBlockF32,
@@ -93,9 +89,6 @@ pub use shack_hartmann_row_reconstruction::*;
 
 mod scc_correction;
 pub use scc_correction::*;
-
-mod pyramid_pupil_reconstruction;
-pub use pyramid_pupil_reconstruction::*;
 
 mod pyramid_measurement_block;
 pub use pyramid_measurement_block::*;

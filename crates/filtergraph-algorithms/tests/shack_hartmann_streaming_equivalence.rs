@@ -360,11 +360,8 @@ fn unweighted_incompatible_workspace_is_rejected_before_frame_mutation() {
             &mut workspace,
             &[2.0; 10],
             RowBlockInfo {
-                sequence: 7,
+                sample: filtergraph_algorithms::SampleMetadata::new(7, 0),
                 first_row: 0,
-                terminal: false,
-                discontinuity: false,
-                corrupted: false,
             },
         )
     }));
@@ -389,11 +386,8 @@ fn weighted_nested_scratch_rejection_does_not_create_discontinuity() {
     let other = Block::prepare(c).unwrap();
     let mut workspace = other.plan().workspace();
     let info = RowBlockInfo {
-        sequence: 9,
+        sample: filtergraph_algorithms::SampleMetadata::new(9, 0),
         first_row: 0,
-        terminal: false,
-        discontinuity: false,
-        corrupted: false,
     };
     let mut values = [-99.0; 6];
     let mut columns = [999; 6];
@@ -757,11 +751,8 @@ fn row_reconstructor_retains_the_single_rounded_column_update() {
     let mut result = [0.];
     for first_row in 0..2 {
         let block = RowBlockInfo {
-            sequence: 1,
+            sample: filtergraph_algorithms::SampleMetadata::new(1, 0).with_terminal(first_row == 1),
             first_row,
-            terminal: first_row == 1,
-            discontinuity: false,
-            corrupted: false,
         };
         plan.process_block(&mut result, &mut ws, &[1.], block)
             .unwrap();

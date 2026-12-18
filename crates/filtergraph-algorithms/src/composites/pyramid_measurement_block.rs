@@ -94,13 +94,7 @@ fn process(
         &mut workspace.terminal_mean,
         &mut workspace.source,
         input,
-        RowBlockInfo {
-            sequence: sample.sequence(),
-            first_row,
-            terminal: sample.is_terminal(),
-            discontinuity: sample.is_discontinuous(),
-            corrupted: sample.is_corrupted(),
-        },
+        RowBlockInfo { sample, first_row },
         |_, pixels, ranges| {
             for range in ranges {
                 for column in range.clone() {
@@ -127,8 +121,13 @@ fn process(
     measurements[..staged_count].copy_from_slice(&workspace.measurements[..staged_count]);
     columns[..staged_count].copy_from_slice(&workspace.columns[..staged_count]);
     count[0] = staged_count as u32;
-    let discontinuity =
-        sample.is_discontinuous() || (first_row == 0 && workspace.source.frame_discontinuity());
+    let discontinuity = sample.is_discontinuous()
+        || (first_row == 0
+            && match result {
+                // A single terminal block already cleared its admission state.
+                RowBlockResult::Complete { discontinuity, .. } => discontinuity,
+                _ => workspace.source.frame_discontinuity(),
+            });
     Ok(AlgorithmProcessResult::complete_with_metadata(
         sample.with_discontinuity(discontinuity),
     ))
@@ -181,7 +180,12 @@ crate::filtergraph_algorithm! {
         prepare_error=PyramidPixelRowPreparationError;
         process|plan,workspace|{process(measurements,columns,count,plan,workspace,row_block,row_sample)}
         process_error=PyramidMeasurementBlockError;
+        sample_rejection |error| {
+            matches!(error, PyramidMeasurementBlockError::Source(PyramidPixelRowProcessError::Algorithm(
+                crate::PyramidPixelRowError::Pyramid(reason))) if reason.rejects_sample())
+        }
         reset|_plan,workspace|{workspace.reset();}
+        abandon_sample|workspace|{workspace.plan_adopted();}
         plan_adopted|_plan,workspace|{workspace.plan_adopted();}
     }
 }

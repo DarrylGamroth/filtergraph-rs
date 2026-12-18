@@ -307,7 +307,7 @@ impl ShackHartmannWeightedMeasurementBlockPlan {
         while workspace.ready.get(end).copied() == Some(true) {
             end += 1;
         }
-        if info.terminal && end != self.sensing.sensing().measurement().len() {
+        if info.sample.is_terminal() && end != self.sensing.sensing().measurement().len() {
             workspace.abandon();
             return Ok(ShackHartmannWeightedMeasurementBlockResult::Dropped(
                 RowBlockDropReason::RowRange,
@@ -343,9 +343,9 @@ impl ShackHartmannWeightedMeasurementBlockPlan {
         }
         count[0] = block_count as u32;
         workspace.published_subapertures = end;
-        let discontinuity =
-            info.discontinuity || (info.first_row == 0 && workspace.frame.discontinuity());
-        if info.terminal {
+        let discontinuity = info.sample.is_discontinuous()
+            || (info.first_row == 0 && workspace.frame.discontinuity());
+        if info.sample.is_terminal() {
             workspace.frame.complete();
             workspace.clear_partial();
         }
@@ -551,10 +551,7 @@ crate::filtergraph_algorithm! {
             let first_row = usize::try_from(sample.offset())
                 .map_err(|_| ShackHartmannWeightedMeasurementBlockProcessError::OffsetOverflow)?;
             let result = plan.process_block(measurements, columns, count, workspace, row_block,
-                RowBlockInfo {
-                    sequence: sample.sequence(), first_row, terminal: sample.is_terminal(),
-                    discontinuity: sample.is_discontinuous(), corrupted: sample.is_corrupted(),
-                },
+                RowBlockInfo { sample, first_row },
             )?;
             Ok(match result {
                 ShackHartmannWeightedMeasurementBlockResult::Dropped(_) => AlgorithmProcessResult::deferred(),
@@ -567,6 +564,7 @@ crate::filtergraph_algorithm! {
         }
         process_error = ShackHartmannWeightedMeasurementBlockProcessError;
         reset |_plan, workspace| { workspace.reset(); }
+        abandon_sample |workspace| { workspace.abandon(); }
         plan_adopted |_plan, workspace| { workspace.abandon(); }
     }
 }

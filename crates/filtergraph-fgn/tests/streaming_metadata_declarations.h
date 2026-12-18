@@ -205,13 +205,14 @@ static void test_streaming_metadata_declarations(const char *plugin)
     value[0]=0;column[0]=0;input.header.seq=34;input.header.offset=0;input.header.flags=0;
     assert(spa_fgn_graph_process(graph,inputs,3,outputs,1)==0);
     value[0]=FLT_MAX;column[0]=1;input.header.offset=1;input.header.flags=SPA_META_HEADER_FLAG_MARKER;
-    assert(spa_fgn_graph_process(graph,inputs,3,outputs,1)<0);
-    assert(result[0]==FLT_MAX && output.header.seq==0);
+    assert(spa_fgn_graph_process(graph,inputs,3,outputs,1)==SPA_FGN_PROCESS_RESULT_SAMPLE_REJECTED);
+    assert(output.chunk.size==0 && result[0]==FLT_MAX && output.header.seq==0);
     value[0]=1;column[0]=0;input.header.seq=35;input.header.offset=0;input.header.flags=0;
     assert(spa_fgn_graph_process(graph,inputs,3,outputs,1)==0);
     column[0]=1;input.header.offset=1;input.header.flags=SPA_META_HEADER_FLAG_MARKER;
     assert(spa_fgn_graph_process(graph,inputs,3,outputs,1)==0);
     assert(result[0]==1.0f && output.header.seq==35);
+    assert(output.header.flags & SPA_META_HEADER_FLAG_DISCONT);
     assert(spa_fgn_graph_deactivate(graph)==0);spa_fgn_graph_free(graph);
 
     n=snprintf(config,sizeof(config),

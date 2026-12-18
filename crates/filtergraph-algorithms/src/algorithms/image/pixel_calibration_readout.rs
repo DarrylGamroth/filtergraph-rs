@@ -234,13 +234,7 @@ crate::filtergraph_algorithm! {
             plan.process_block(
                 calibrated,
                 raw,
-                DetectorReadoutBlockInfo {
-                    sequence: sample.sequence(),
-                    ordinal,
-                    terminal: sample.is_terminal(),
-                    discontinuity: sample.is_discontinuous(),
-                    corrupted: sample.is_corrupted(),
-                },
+                DetectorReadoutBlockInfo { sample, ordinal },
             )?;
             let pending_discontinuity = workspace.take_discontinuity();
             let discontinuity = sample.is_discontinuous() || pending_discontinuity;
@@ -366,7 +360,7 @@ where
             .process_window(
                 output,
                 raw,
-                self.calibration_window(info.ordinal, info.terminal)?,
+                self.calibration_window(info.ordinal, info.sample.is_terminal())?,
             )
             .map_err(Into::into)
     }
