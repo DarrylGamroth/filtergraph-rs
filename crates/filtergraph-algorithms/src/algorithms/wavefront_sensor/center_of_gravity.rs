@@ -155,6 +155,46 @@ pub(super) struct CenterOfGravityMeasurement<T> {
     pub(super) validity: bool,
 }
 
+// Weight selection is fixed by each caller. Preserve separate rounding in
+// ordinary moments, and round the weighted pixel before each fused update.
+struct CentroidMoments<T> {
+    x: T,
+    y: T,
+    flux: T,
+}
+
+impl<T: Float> CentroidMoments<T> {
+    fn new() -> Self {
+        Self {
+            x: T::zero(),
+            y: T::zero(),
+            flux: T::zero(),
+        }
+    }
+
+    #[inline]
+    fn add(&mut self, value: T, x: T, y: T, threshold: Option<T>, weight: Option<T>) {
+        // Nonfinite samples must invalidate the result, even with zero weight.
+        if value.is_finite() && threshold.is_some_and(|limit| value < limit) {
+            return;
+        }
+        if let Some(weight) = weight {
+            let weighted = weight * value;
+            self.x = weighted.mul_add(x, self.x);
+            self.y = weighted.mul_add(y, self.y);
+            self.flux = self.flux + weighted;
+        } else {
+            self.x = self.x + value * x;
+            self.y = self.y + value * y;
+            self.flux = self.flux + value;
+        }
+    }
+
+    fn finish(self, reference: [T; 2], threshold: T) -> CenterOfGravityMeasurement<T> {
+        finish_center_of_gravity(self.x, self.y, self.flux, reference, threshold)
+    }
+}
+
 pub(super) fn measure_center_of_gravity<T>(
     pixel_count: usize,
     mut pixel: impl FnMut(usize) -> T,
@@ -167,22 +207,17 @@ pub(super) fn measure_center_of_gravity<T>(
 where
     T: Float,
 {
-    let mut x_moment = T::zero();
-    let mut y_moment = T::zero();
-    let mut flux = T::zero();
+    let mut moments = CentroidMoments::new();
     for index in 0..pixel_count {
-        let value = pixel(index);
-        let selected = pixel_threshold.is_none_or(|threshold| value >= threshold);
-        // Preserve non-finite input so validity rejects the measurement instead
-        // of silently turning the input into zero.
-        if !value.is_finite() || selected {
-            x_moment = x_moment + value * x_coordinates[index];
-            y_moment = y_moment + value * y_coordinates[index];
-            flux = flux + value;
-        }
+        moments.add(
+            pixel(index),
+            x_coordinates[index],
+            y_coordinates[index],
+            pixel_threshold,
+            None,
+        );
     }
-
-    finish_center_of_gravity(x_moment, y_moment, flux, reference_centroid, flux_threshold)
+    moments.finish(reference_centroid, flux_threshold)
 }
 
 // Keep the irregular detector-row loop separate from the much larger batched
@@ -199,27 +234,21 @@ pub(super) fn measure_center_of_gravity_rows<'pixels, T>(
 where
     T: Float + 'pixels,
 {
-    let mut x_moment = T::zero();
-    let mut y_moment = T::zero();
-    let mut flux = T::zero();
+    let mut moments = CentroidMoments::new();
     let mut index = 0;
     for row in rows {
         let end = index + row.len();
         let xs = &x_coordinates[index..end];
         let ys = &y_coordinates[index..end];
         for ((&value, &x), &y) in row.iter().zip(xs).zip(ys) {
-            if !value.is_finite() || pixel_threshold.is_none_or(|threshold| value >= threshold) {
-                x_moment = x_moment + value * x;
-                y_moment = y_moment + value * y;
-                flux = flux + value;
-            }
+            moments.add(value, x, y, pixel_threshold, None);
         }
         index = end;
     }
     debug_assert_eq!(index, x_coordinates.len());
     debug_assert_eq!(index, y_coordinates.len());
 
-    finish_center_of_gravity(x_moment, y_moment, flux, reference_centroid, flux_threshold)
+    moments.finish(reference_centroid, flux_threshold)
 }
 
 #[inline]
@@ -322,6 +351,31 @@ where
             pixel_threshold,
             flux_threshold,
         })
+    }
+
+    #[inline]
+    pub(super) fn measure_pixels(
+        &self,
+        input: &[T],
+        weights: Option<&[T]>,
+    ) -> Result<CenterOfGravityMeasurement<T>, ProcessError> {
+        if input.len() != self.len() {
+            return Err(ProcessError::InputExtent {
+                expected: self.len(),
+                actual: input.len(),
+            });
+        }
+        let mut moments = CentroidMoments::new();
+        for (index, &value) in input.iter().enumerate() {
+            moments.add(
+                value,
+                self.x_coordinates[index],
+                self.y_coordinates[index],
+                self.pixel_threshold(),
+                weights.map(|w| w[index]),
+            );
+        }
+        Ok(moments.finish(self.reference_centroid(), self.flux_threshold))
     }
 
     /// Measure a detector selection directly in calibration order without
@@ -546,32 +600,23 @@ where
         _workspace: &mut Self::Workspace,
         input: Self::Input<'input>,
     ) -> Result<(), Self::Error> {
-        if input.len() != self.len() {
-            return Err(ProcessError::InputExtent {
-                expected: self.len(),
-                actual: input.len(),
-            });
-        }
-        let measurement = measure_center_of_gravity(
-            self.len(),
-            |pixel| input[pixel],
-            &self.x_coordinates,
-            &self.y_coordinates,
-            self.reference_centroid(),
-            self.pixel_threshold(),
-            self.flux_threshold,
-        );
-        output.publish(measurement);
+        output.publish(self.measure_pixels(input, None)?);
         Ok(())
     }
 }
 
 crate::filtergraph_algorithm! {
     /// Portable Float32 center-of-gravity measurement for one detector region.
+    ///
+    /// See [`CenterOfGravityF32Configuration`] for preparation and coordinate conventions.
     pub CenterOfGravityF32 {
         label = "center-of-gravity-f32";
+        /// Prepare [`CenterOfGravityF32`]. Supply one coordinate pair per selected pixel in
+        /// input order. The centroid inherits the coordinate units.
         configuration CenterOfGravityF32Configuration {
+            /// Number of pixels.
             pixel_count: usize = GraphRebuild;
+            /// Coordinate pairs in selected pixel order.
             initial_coordinates: Option<Vec<[f32; 2]>> = Construction;
         }
         plan = CenterOfGravityPlan<f32>;

@@ -118,6 +118,24 @@ fn julia_tip_tilt_trajectory_matches_in_metres() {
             [requested[0] - expected[0], requested[1] - expected[1]]
         );
     }
+    let previous = (demanded, feedback);
+    assert_eq!(
+        TipTiltCommandF32::process(
+            &mut prepared,
+            &[-1e-6, f32::NAN],
+            &mut demanded,
+            &mut feedback
+        ),
+        Err(DeclarationProcessError::Algorithm(
+            PdmCommandError::NonFiniteInput
+        ))
+    );
+    assert_eq!((demanded, feedback), previous);
+    TipTiltCommandF32::process(&mut prepared, &[0.0; 2], &mut demanded, &mut feedback).unwrap();
+    assert_eq!(demanded, [1e-6 - 0.5e-6, requested[1] + 0.5e-6]);
+    prepared.reset();
+    TipTiltCommandF32::process(&mut prepared, &[0.0; 2], &mut demanded, &mut feedback).unwrap();
+    assert_eq!((demanded, feedback), ([0.0; 2], [0.0; 2]));
 }
 
 #[test]

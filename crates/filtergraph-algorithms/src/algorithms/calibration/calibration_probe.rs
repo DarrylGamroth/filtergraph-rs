@@ -192,7 +192,8 @@ impl PushPullSequence {
         }
     }
 
-    fn advance(&mut self) {
+    fn publish(&mut self, step: &mut CalibrationProbeStep) {
+        *step = self.step();
         match self.polarity {
             CalibrationProbePolarity::Positive => {
                 self.polarity = CalibrationProbePolarity::Negative;
@@ -356,8 +357,7 @@ where
                 }
             }
         }
-        *output.step = sequence.step();
-        workspace.sequence.advance();
+        workspace.sequence.publish(output.step);
         Ok(())
     }
 }
@@ -462,8 +462,7 @@ where
             CalibrationProbePolarity::Positive => self.amplitudes[corrector_coordinate],
             CalibrationProbePolarity::Negative => -self.amplitudes[corrector_coordinate],
         };
-        *output.step = sequence.step();
-        workspace.sequence.advance();
+        workspace.sequence.publish(output.step);
         Ok(())
     }
 }
@@ -581,8 +580,7 @@ where
                 base_positive == (sequence.polarity == CalibrationProbePolarity::Positive);
             *excitation = if positive { *amplitude } else { -*amplitude };
         }
-        *output.step = sequence.step();
-        workspace.sequence.advance();
+        workspace.sequence.publish(output.step);
         Ok(())
     }
 }
@@ -609,13 +607,21 @@ fn validate_output_extent(expected: usize, actual: usize) -> Result<(), Calibrat
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 arbitrary modal push/pull source declaration.
+    /// Float32 arbitrary modal push/pull source.
+    ///
+    /// See [`ModalPushPullF32Configuration`] for preparation and coordinate conventions.
     pub ModalPushPullF32 {
         label = "modal-push-pull-f32";
+        /// Prepare [`ModalPushPullF32`]. Supply positive command vectors in modal probe
+        /// order. Each negative probe reverses the corresponding vector.
         configuration ModalPushPullF32Configuration {
+            /// Number of modes.
             mode_count: usize = GraphRebuild;
+            /// Number of corrector coordinates.
             corrector_coordinate_count: usize = GraphRebuild;
+            /// Positive half of each modal probe pair.
             initial_positive_commands: Vec<f32> = Construction;
+            /// Scientific schema identifier for excitation.
             excitation_schema: String = GraphRebuild;
         }
         plan = ModalPushPullPlan<f32>;
@@ -678,11 +684,17 @@ crate::filtergraph_algorithm! {
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 balanced Hadamard push/pull source declaration.
+    /// Float32 balanced Hadamard push/pull source.
+    ///
+    /// See [`HadamardPushPullF32Configuration`] for preparation and coordinate conventions.
     pub HadamardPushPullF32 {
         label = "hadamard-push-pull-f32";
+        /// Prepare [`HadamardPushPullF32`]. Use the same coordinate amplitudes and Sylvester
+        /// ordering for probe generation and decoding.
         configuration HadamardPushPullF32Configuration {
+            /// Probe magnitude per corrector coordinate in command units.
             amplitudes: Vec<f32> = GraphRebuild;
+            /// Scientific schema identifier for excitation.
             excitation_schema: String = GraphRebuild;
         }
         plan = HadamardPushPullPlan<f32>;
@@ -739,11 +751,17 @@ crate::filtergraph_algorithm! {
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 zonal push/pull source declaration.
+    /// Float32 zonal push/pull source.
+    ///
+    /// See [`ZonalPushPullF32Configuration`] for preparation and coordinate conventions.
     pub ZonalPushPullF32 {
         label = "zonal-push-pull-f32";
+        /// Prepare [`ZonalPushPullF32`]. Use one amplitude per corrector coordinate. Each
+        /// push and pull excites the same single coordinate with opposite signs.
         configuration ZonalPushPullF32Configuration {
+            /// Probe magnitude per corrector coordinate in command units.
             amplitudes: Vec<f32> = GraphRebuild;
+            /// Scientific schema identifier for excitation.
             excitation_schema: String = GraphRebuild;
         }
         plan = ZonalPushPullPlan<f32>;

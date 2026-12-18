@@ -205,15 +205,17 @@ static void test_shape_dense_ml_declarations(const char *plugin)
 
 	res = snprintf(config, sizeof(config),
 		"{ nodes = [ { type = ndarray name = model plugin = \"%s\" label = ml-llowfs-f32"
-		" config = { model = legacy-simplechains-llowfs-v1 } } ]"
+		" config = { modes_schema = test/modes/1 parameters_schema = test/weights/1"
+        " model = { image_size = [ 20 20 ] layers = [ { type = flatten }"
+        " { type = dense outputs = 14 activation = identity } ] } } } ]"
 		" inputs = [ \"model:region-pixels\" \"model:model-parameters\" ] outputs = [ \"model:modes\" ] }", plugin);
 	assert(res > 0 && (size_t)res < sizeof(config)); assert(spa_fgn_graph_new(config, &graph) == 0);
 	float pixels[400], modes[14];
-	float *parameters = calloc(240584, sizeof(float)); assert(parameters != NULL);
+	float *parameters = calloc((401*14), sizeof(float)); assert(parameters != NULL);
 	for (unsigned i = 0; i < 400; i++) pixels[i] = 1 + i % 7;
-	for (unsigned i = 0; i < 14; i++) { modes[i] = 71; parameters[240584-14+i] = (float)i - 3; }
+	for (unsigned i = 0; i < 14; i++) { modes[i] = 71; parameters[(401*14)-14+i] = (float)i - 3; }
 	init_raw_buffer(&input, pixels, sizeof(pixels)); init_raw_buffer(&output, modes, sizeof(modes));
-	init_raw_buffer(&parameter, parameters, 240584*sizeof(float));
+	init_raw_buffer(&parameter, parameters, (401*14)*sizeof(float));
 	input.header.seq = 221; output.header.seq = 199;
 	assert(spa_fgn_graph_activate(graph) == 0);
 	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) < 0);

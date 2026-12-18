@@ -135,12 +135,31 @@ fn process(
 }
 crate::filtergraph_algorithm! {
     /// Publish newly immutable normalized pupil pixels with canonical dense columns.
+    ///
+    /// See [`PyramidMeasurementBlockF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub PyramidMeasurementBlockF32 {
         label="pyramid-measurement-block-f32";
+        /// Prepare [`PyramidMeasurementBlockF32`]. Keep the pupil mask in the same order as
+        /// the reconstruction columns. A published sparse block carries a count, which bounds
+        /// both the values and column indices.
         configuration PyramidMeasurementBlockF32Configuration {
-            image_size:(usize,usize)=GraphRebuild;row_block_rows:usize=GraphRebuild;pupil_size:(usize,usize)=GraphRebuild;
-            pupil_origins:Vec<[usize;2]>=GraphRebuild;pupil_mask:Option<Vec<bool>>=Construction;
-            measurements_schema:String=GraphRebuild;column_indices_schema:String=GraphRebuild;measurement_count_schema:String=GraphRebuild;
+            /// Dimensions of a complete input image in pixels.
+            image_size:(usize,usize)=GraphRebuild;
+            /// Number of image rows in an input block.
+            row_block_rows:usize=GraphRebuild;
+            /// Pixel dimensions shared by the pupils.
+            pupil_size:(usize,usize)=GraphRebuild;
+            /// Pupil locations in calibration order.
+            pupil_origins:Vec<[usize;2]>=GraphRebuild;
+            /// Selected locations in the calibrated pupil layout.
+            pupil_mask:Option<Vec<bool>>=Construction;
+            /// Scientific schema identifier for measurements.
+            measurements_schema:String=GraphRebuild;
+            /// Scientific schema identifier for column indices.
+            column_indices_schema:String=GraphRebuild;
+            /// Scientific schema identifier for measurement count.
+            measurement_count_schema:String=GraphRebuild;
         }
         plan=PyramidPixelRowPlan<f32>;workspace=PyramidMeasurementBlockWorkspace;properties=none;
         dimensions|plan,_workspace|{rows=plan.block_rows();columns=plan.image().pupil_regions().image_size().1;pupil_rows=plan.image().pupil_regions().region_size().0;pupil_columns=plan.image().pupil_regions().region_size().1;capacity=plan.image().normalization().output_pixel_count();rate=u32::try_from(plan.image().pupil_regions().image_size().0/rows).map_err(|_|crate::DeclarationPreparationError::Format(crate::FormatError::Rate))?;}

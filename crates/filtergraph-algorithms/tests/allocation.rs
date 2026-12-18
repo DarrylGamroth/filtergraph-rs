@@ -2343,9 +2343,6 @@ fn warmed_cpu_processing_paths_allocate_no_heap_storage() {
             feedback_schema: "org.example.vector/1".into(),
             slew_limit: Some(filtergraph_algorithms::ScalarOrVector::Scalar(0.25)),
             initial_current: None,
-            quantization_origin: None,
-            quantization_step: None,
-            dither_seed: None,
             command_limits: (
                 filtergraph_algorithms::ScalarOrVector::Scalar(-1.0),
                 filtergraph_algorithms::ScalarOrVector::Scalar(1.0),
@@ -2597,25 +2594,6 @@ fn assert_equivalence_port_allocations() {
     use filtergraph_algorithms::*;
     assert_incremental_reconstruction_allocations();
     assert_structured_reconstruction_allocations();
-    let ml = MlLlowfsPlan::new(ML_LLOWFS_MODEL)
-        .unwrap()
-        .with_parameters(&vec![0.0; ML_LLOWFS_PARAMETER_COUNT])
-        .unwrap();
-    let mut ml_workspace = ml.workspace();
-    let input: Vec<f32> = (0..400).map(|i| 1.0 + (i % 7) as f32).collect();
-    let mut modes = [0.0; 14];
-    ml.process(&mut modes, &mut ml_workspace, &input).unwrap();
-    assert_eq!(
-        allocations(|| {
-            ml.process(&mut modes, &mut ml_workspace, &input).unwrap();
-            ml_workspace.reset();
-            assert!(
-                ml.process(&mut modes, &mut ml_workspace, &[f32::NAN; 400])
-                    .is_err()
-            );
-        }),
-        0
-    );
     let model = MlLlowfsModel::new(
         [5, 7],
         &[
@@ -2633,18 +2611,19 @@ fn assert_equivalence_port_allocations() {
         ],
     )
     .unwrap();
+    let input: [f32; 35] = core::array::from_fn(|i| 1.0 + (i % 7) as f32);
     let topology = MlLlowfsPlan::from_model(model)
         .with_parameters(&[0.0; 24])
         .unwrap();
     let mut workspace = topology.workspace();
     let mut modes = [0.0; 2];
     topology
-        .process(&mut modes, &mut workspace, &input[..35])
+        .process(&mut modes, &mut workspace, &input)
         .unwrap();
     assert_eq!(
         allocations(|| {
             topology
-                .process(&mut modes, &mut workspace, &input[..35])
+                .process(&mut modes, &mut workspace, &input)
                 .unwrap();
             assert_eq!(
                 topology.process(&mut modes, &mut workspace, &[0.0; 35]),

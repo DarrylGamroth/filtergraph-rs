@@ -5,7 +5,7 @@ use core::fmt;
 
 use crate::{MatrixElement, PreparedGemv};
 
-use super::gemv::multiply_add;
+use super::gemv::{accumulate_columns, pack_columns};
 
 /// Invalid progressive matrix-vector preparation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -180,21 +180,12 @@ where
             input_indices[*cursor] = input;
             *cursor += 1;
         }
-        let extent = canonical
-            .rows()
-            .checked_mul(canonical.columns())
-            .ok_or(PreparedProgressiveGemvError::ExtentOverflow)?;
-        let mut coefficients = Vec::with_capacity(extent);
-        for &input in &input_indices {
-            for output in 0..canonical.rows() {
-                coefficients.push(canonical.matrix()[output * canonical.columns() + input]);
-            }
-        }
+        let coefficients = pack_columns(&canonical, input_indices.iter().copied());
         Ok(Self {
             canonical,
             group_offsets: group_offsets.into_boxed_slice(),
             input_indices: input_indices.into_boxed_slice(),
-            coefficients: Arc::from(coefficients),
+            coefficients,
         })
     }
 
@@ -249,12 +240,14 @@ where
             return Err(ProgressiveGemvError::NonFiniteInput { input: input_index });
         }
         let first = self.group_offsets[ordinal];
-        for (packed_input, &input_index) in indices.iter().enumerate() {
-            let coefficient_start = (first + packed_input) * self.canonical.rows();
-            let coefficients =
-                &self.coefficients[coefficient_start..coefficient_start + self.canonical.rows()];
-            multiply_add(input[input_index], coefficients, output);
-        }
+        let rows = self.canonical.rows();
+        accumulate_columns(output, indices.len(), |i| {
+            let start = (first + i) * rows;
+            (
+                input[indices[i]],
+                self.coefficients[start..start + rows].iter().copied(),
+            )
+        });
         if output.iter().any(|value| !value.is_finite()) {
             return Err(ProgressiveGemvError::NonFiniteOutput);
         }

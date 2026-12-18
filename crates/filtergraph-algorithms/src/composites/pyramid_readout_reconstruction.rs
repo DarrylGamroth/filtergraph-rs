@@ -531,22 +531,41 @@ where
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 multi-region pyramid reconstruction declaration.
+    /// Float32 multi-region pyramid reconstruction.
+    ///
+    /// See [`PyramidReadoutReconstructorF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub PyramidReadoutReconstructorF32 {
         label = "pwfs-readout-reconstructor-f32";
+        /// Prepare [`PyramidReadoutReconstructorF32`]. Use detector origins and steps to
+        /// locate the four pupils in the readout stream. Apply matrix columns in the
+        /// calibrated pupil selection order.
         configuration PyramidReadoutReconstructorF32Configuration {
+            /// Dimensions of the full detector before region mapping.
             detector_size: (usize, usize) = GraphRebuild;
+            /// Readout line extents of the detector regions.
             region_lines: usize = GraphRebuild;
+            /// Readout lines carried by a block.
             block_lines: usize = GraphRebuild;
+            /// Sample extents of the detector regions.
             region_samples: usize = GraphRebuild;
+            /// Detector location of the first sample of each region.
             detector_origins: Vec<[usize; 2]> = GraphRebuild;
+            /// Detector displacement per readout line.
             detector_line_steps: Vec<[i32; 2]> = GraphRebuild;
+            /// Detector displacement per successive sample.
             detector_sample_steps: Vec<[i32; 2]> = GraphRebuild;
+            /// Pixel dimensions shared by the pupils.
             pupil_size: (usize, usize) = GraphRebuild;
+            /// Pupil locations in calibration order.
             pupil_origins: Vec<[usize; 2]> = GraphRebuild;
+            /// Selected locations in the calibrated pupil layout.
             pupil_mask: Option<Vec<bool>> = Construction;
+            /// Length of the reconstructed output vector.
             reconstructed_count: usize = GraphRebuild;
+            /// Starting linear map from measurement columns to output rows.
             initial_reconstructor: Option<Vec<f32>> = Construction;
+            /// Scientific schema identifier for reconstructed.
             reconstructed_schema: alloc::string::String = GraphRebuild;
         }
         plan = PyramidReadoutReconstructionPlan<f32>;

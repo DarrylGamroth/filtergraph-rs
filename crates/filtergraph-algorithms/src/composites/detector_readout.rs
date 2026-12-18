@@ -1014,15 +1014,28 @@ impl From<DetectorFrameAssemblerError> for DetectorFrameAssemblerProcessError {
 
 crate::filtergraph_algorithm! {
     /// Portable Float32 detector readout block to complete-frame assembly.
+    ///
+    /// See [`DetectorFrameAssemblerF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub DetectorFrameAssemblerF32 {
         label = "detector-frame-assembler-f32";
+        /// Prepare [`DetectorFrameAssemblerF32`]. Specify detector origins and signed line
+        /// and sample steps for each region. Only a complete frame is ready for downstream
+        /// image processing.
         configuration DetectorFrameAssemblerF32Configuration {
+            /// Dimensions of the full detector before region mapping.
             detector_size: (usize, usize) = GraphRebuild;
+            /// Readout line extents of the detector regions.
             region_lines: usize = GraphRebuild;
+            /// Readout lines carried by a block.
             block_lines: usize = GraphRebuild;
+            /// Sample extents of the detector regions.
             region_samples: usize = GraphRebuild;
+            /// Detector location of the first sample of each region.
             detector_origins: Vec<[usize; 2]> = GraphRebuild;
+            /// Detector displacement per readout line.
             detector_line_steps: Vec<[i32; 2]> = GraphRebuild;
+            /// Detector displacement per successive sample.
             detector_sample_steps: Vec<[i32; 2]> = GraphRebuild;
         }
         plan = DetectorFrameAssemblerPlan;

@@ -45,7 +45,7 @@ def production_declarations(repository: Path) -> dict[str, str]:
     declaration_name = re.compile(r"\bpub\s+([A-Za-z][A-Za-z0-9_]*)\s*\{")
     declaration_label = re.compile(r'\blabel\s*=\s*"([a-z0-9-]+)"')
     for path in sorted(algorithm_source.rglob("*.rs")):
-        source = path.read_text()
+        source = re.sub(r"(?m)^[ \t]*///.*\n", "", path.read_text())
         for start in declaration_start.finditer(source):
             end = start.end() + 512
             name = declaration_name.search(source, start.end(), end)

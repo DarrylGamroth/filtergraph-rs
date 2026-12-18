@@ -48,10 +48,18 @@ impl ChoppedDetectorDifferenceWorkspace {
 
 crate::filtergraph_algorithm! {
     /// Difference adjacent opposite-role optical exposures on the full detector ROI.
+    ///
+    /// See [`ChoppedDetectorDifferenceF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub ChoppedDetectorDifferenceF32 {
         label = "chopped-detector-difference-f32";
+        /// Prepare [`ChoppedDetectorDifferenceF32`]. Keep the complete detector region in the
+        /// input schema's pixel order. A completed pair uses fringed minus unfringed
+        /// independent of acquisition order.
         configuration ChoppedDetectorDifferenceF32Configuration {
+            /// Dimensions of a complete input image in pixels.
             image_size: (usize, usize) = GraphRebuild;
+            /// Scientific schema identifier for input.
             input_schema: String = GraphRebuild;
         }
         plan = ChoppedDetectorDifferencePlan;

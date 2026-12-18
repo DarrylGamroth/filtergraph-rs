@@ -12,7 +12,7 @@ use crate::{
     AlgorithmProcessResult, MatrixElement, PYRAMID_PUPIL_COUNT, PreparedGemv, PreparedGemvError,
     PyramidPixelImagePlan, PyramidPixelImagePreparationError, PyramidPixelRowError,
     PyramidPixelRowExecutionError, PyramidPixelRowPlan, PyramidPixelRowPlanError,
-    PyramidPixelRowPreparationError, PyramidPixelRowWorkspace, multiply_add,
+    PyramidPixelRowPreparationError, PyramidPixelRowWorkspace, accumulate_columns, pack_columns,
 };
 
 use super::row_block::{RowBlockInfo, RowBlockResult};
@@ -258,22 +258,11 @@ where
                 actual: reconstructor.columns(),
             });
         }
-        let rows = reconstructor.rows();
-        let columns = reconstructor.columns();
-        let extent = rows
-            .checked_mul(columns)
-            .ok_or(PyramidRowReconstructionPlanError::ExtentOverflow)?;
-        let mut reconstructor_by_pixel = vec![T::zero(); extent];
-        for row in 0..rows {
-            for column in 0..columns {
-                reconstructor_by_pixel[column * rows + row] =
-                    reconstructor.matrix()[row * columns + column];
-            }
-        }
+        let reconstructor_by_pixel = pack_columns(&reconstructor, 0..reconstructor.columns());
         Ok(Self {
             pixels,
             reconstructor,
-            reconstructor_by_pixel: Arc::from(reconstructor_by_pixel),
+            reconstructor_by_pixel,
         })
     }
 
@@ -354,20 +343,18 @@ where
             .filter(|&last| last <= self.reconstructor.rows())
             .ok_or(PyramidRowReconstructionError::PartitionOutputRange)?;
         let rows = self.reconstructor.rows();
-        for column in columns {
-            let coefficient_start = column
-                .checked_mul(rows)
-                .and_then(|start| start.checked_add(first_output))
-                .ok_or(PyramidRowReconstructionError::PartitionOutputRange)?;
-            let coefficient_end = coefficient_start
-                .checked_add(last_output - first_output)
-                .ok_or(PyramidRowReconstructionError::PartitionOutputRange)?;
-            let coefficients = self
-                .reconstructor_by_pixel
-                .get(coefficient_start..coefficient_end)
-                .ok_or(PyramidRowReconstructionError::PartitionOutputRange)?;
-            multiply_add(pixels[column], coefficients, output);
-        }
+        // The plan validated rows × columns and both partition bounds above
+        // lie inside that matrix, including an empty shard at the end.
+        accumulate_columns(output, columns.len(), |i| {
+            let column = columns.start + i;
+            let start = column * rows;
+            (
+                pixels[column],
+                self.reconstructor_by_pixel[start + first_output..start + last_output]
+                    .iter()
+                    .copied(),
+            )
+        });
         Ok(())
     }
 
@@ -540,17 +527,31 @@ where
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 row-block pyramid normalization and reconstruction declaration.
+    /// Float32 row-block pyramid normalization and reconstruction.
+    ///
+    /// See [`PyramidRowReconstructorF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub PyramidRowReconstructorF32 {
         label = "pwfs-row-reconstructor-f32";
+        /// Prepare [`PyramidRowReconstructorF32`]. Accumulate the matrix contributions of
+        /// successive pupil rows. Match the pupil mask to the column ordering used at
+        /// calibration.
         configuration PyramidRowReconstructorF32Configuration {
+            /// Dimensions of a complete input image in pixels.
             image_size: (usize, usize) = GraphRebuild;
+            /// Number of image rows in an input block.
             row_block_rows: usize = GraphRebuild;
+            /// Pixel dimensions shared by the pupils.
             pupil_size: (usize, usize) = GraphRebuild;
+            /// Pupil locations in calibration order.
             pupil_origins: Vec<[usize; 2]> = GraphRebuild;
+            /// Selected locations in the calibrated pupil layout.
             pupil_mask: Option<Vec<bool>> = Construction;
+            /// Length of the reconstructed output vector.
             reconstructed_count: usize = GraphRebuild;
+            /// Starting linear map from measurement columns to output rows.
             initial_reconstructor: Option<Vec<f32>> = Construction;
+            /// Scientific schema identifier for reconstructed.
             reconstructed_schema: String = GraphRebuild;
         }
         plan = PyramidRowReconstructionPlan<f32>;

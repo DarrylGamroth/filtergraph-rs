@@ -257,20 +257,38 @@ impl AlgorithmPlan for ShackHartmannWeightedCentroidPlan {
 
 crate::filtergraph_algorithm! {
     /// Complete-image weighted centroids, weighted flux, and measured validity.
+    ///
+    /// See [`ShackHartmannWeightedCentroidF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub ShackHartmannWeightedCentroidF32{
         label = "shack-hartmann-weighted-centroid-f32";
-        configuration ShackHartmannWeightedCentroidF32Configuration{
+        /// Prepare [`ShackHartmannWeightedCentroidF32`]. Align weights and reference slopes
+        /// with the configured subaperture origins. The SIMD width changes processing layout
+        /// while coordinate scale sets the slope units.
+        configuration ShackHartmannWeightedCentroidF32Configuration {
+            /// Dimensions of a complete input image in pixels.
             image_size: (usize, usize) = GraphRebuild;
+            /// Scientific schema identifier for image.
             image_schema: String = GraphRebuild;
+            /// Pixel dimensions of each subaperture.
             subaperture_size: (usize, usize) = GraphRebuild;
+            /// Number of subapertures.
             subaperture_count: usize = GraphRebuild;
+            /// Top-left pixel locations in subaperture order.
             initial_subaperture_origins: Option<Vec<[usize;2]>> = Construction;
+            /// Conversion from detector pixels to slope coordinates.
             coordinate_scale: f32 = Construction;
+            /// Cutoff applied to individual detector pixels.
             pixel_threshold: f32 = Construction;
+            /// Flux cutoff for a whole subaperture.
             flux_threshold: f32 = Construction;
+            /// Calibrated slope zero points in subaperture order.
             reference_slopes: Option<Vec<f32>> = Construction;
+            /// Flags enabling individual subapertures.
             active: Option<Vec<bool>> = Construction;
+            /// Starting weights aligned with the measurement pixels.
             initial_weights: Vec<Vec<f32>> = Construction;
+            /// Number of lanes in the prepared processing layout.
             simd_width: usize = Construction, default = 0;
         }
         plan = ShackHartmannWeightedCentroidPlan;

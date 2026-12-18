@@ -1214,15 +1214,27 @@ fn encode_docrime_status(status: DocrimeInteractionMatrixStatus) -> (u8, [u64; 2
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 open-loop DO-CRIME interaction-matrix solve declaration.
+    /// Float32 open-loop DO-CRIME interaction-matrix solve.
+    ///
+    /// See [`DocrimeOpenLoopInteractionMatrixF32Configuration`] for preparation and
+    /// coordinate conventions.
     pub DocrimeOpenLoopInteractionMatrixF32 {
         label = "docrime-open-loop-interaction-matrix-f32";
+        /// Prepare [`DocrimeOpenLoopInteractionMatrixF32`]. Align cross-covariance columns
+        /// with the corrector covariance. Express the minimum variance in squared corrector
+        /// units for the open-loop solve.
         configuration DocrimeOpenLoopInteractionMatrixF32Configuration {
+            /// Number of measurements.
             measurement_count: usize = GraphRebuild;
+            /// Number of corrector coordinates.
             corrector_coordinate_count: usize = GraphRebuild;
+            /// Variance floor in squared corrector units.
             minimum_corrector_variance: f32 = Construction;
+            /// Scientific schema identifier for cross covariance.
             cross_covariance_schema: String = GraphRebuild;
+            /// Scientific schema identifier for corrector covariance.
             corrector_covariance_schema: String = GraphRebuild;
+            /// Scientific schema identifier for interaction matrix.
             interaction_matrix_schema: String = GraphRebuild;
         }
         plan = DocrimeOpenLoopInteractionMatrixPlan<f32>;
@@ -1315,15 +1327,27 @@ crate::filtergraph_algorithm! {
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 closed-loop DO-CRIME interaction-matrix solve declaration.
+    /// Float32 closed-loop DO-CRIME interaction-matrix solve.
+    ///
+    /// See [`DocrimeClosedLoopInteractionMatrixF32Configuration`] for preparation and
+    /// coordinate conventions.
     pub DocrimeClosedLoopInteractionMatrixF32 {
         label = "docrime-closed-loop-interaction-matrix-f32";
+        /// Prepare [`DocrimeClosedLoopInteractionMatrixF32`]. Use covariances from the
+        /// matched closed-loop streams. Keep the same corrector basis and squared-unit
+        /// variance floor throughout the solve.
         configuration DocrimeClosedLoopInteractionMatrixF32Configuration {
+            /// Number of measurements.
             measurement_count: usize = GraphRebuild;
+            /// Number of corrector coordinates.
             corrector_coordinate_count: usize = GraphRebuild;
+            /// Variance floor in squared corrector units.
             minimum_corrector_variance: f32 = Construction;
+            /// Scientific schema identifier for cross covariance.
             cross_covariance_schema: String = GraphRebuild;
+            /// Scientific schema identifier for corrector covariance.
             corrector_covariance_schema: String = GraphRebuild;
+            /// Scientific schema identifier for interaction matrix.
             interaction_matrix_schema: String = GraphRebuild;
         }
         plan = DocrimeClosedLoopInteractionMatrixPlan<f32>;

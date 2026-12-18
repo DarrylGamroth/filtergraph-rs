@@ -183,12 +183,21 @@ impl AlgorithmPlan for VectorOffsetPlan {
 
 crate::filtergraph_algorithm! {
     /// Finite Float32 linear combination preserving the configured schema.
+    ///
+    /// See [`VectorLinearCombinationF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub VectorLinearCombinationF32 {
         label = "vector-linear-combination-f32";
+        /// Prepare [`VectorLinearCombinationF32`]. Use one coordinate order for both vectors.
+        /// The signed scales determine whether each contribution is added or subtracted.
         configuration VectorLinearCombinationF32Configuration {
+            /// Number of elements in a complete sample.
             extent: usize = GraphRebuild;
+            /// Signed multiplier on the left operand.
             left_scale: f32 = Construction;
+            /// Signed multiplier on the right operand.
             right_scale: f32 = Construction;
+            /// Scientific identifier shared by input and output.
             schema: String = GraphRebuild;
         }
         plan = VectorLinearCombinationPlan;
@@ -212,10 +221,16 @@ crate::filtergraph_algorithm! {
 }
 crate::filtergraph_algorithm! {
     /// Same-schema offset with successful-frame current-offset telemetry.
+    ///
+    /// See [`VectorOffsetF32Configuration`] for preparation and coordinate conventions.
     pub VectorOffsetF32 {
         label = "vector-offset-f32";
+        /// Prepare [`VectorOffsetF32`]. Choose one extent and schema for the input and
+        /// additive offset. Keep offset updates in input units and coordinate order.
         configuration VectorOffsetF32Configuration {
+            /// Number of elements in a complete sample.
             extent: usize = GraphRebuild;
+            /// Scientific identifier shared by input and output.
             schema: String = GraphRebuild;
         }
         plan = VectorOffsetPlan;

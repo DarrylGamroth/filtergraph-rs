@@ -10,7 +10,7 @@ use num_traits::Float;
 /// Invalid model preparation, storage, input, or inference result.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MlLlowfsError {
-    /// The model identifier, layer sequence, or geometry is unsupported.
+    /// The layer sequence or geometry is unsupported.
     Model,
     /// The model requires mode and parameter schemas compatible with Float32.
     Schemas,
@@ -58,10 +58,6 @@ impl MlLlowfsWorkspace {
     }
 }
 impl MlLlowfsPlan {
-    /// Construct the legacy preset without model parameters.
-    pub fn new(model: &str) -> Result<Self, MlLlowfsError> {
-        Ok(Self::from_model(MlLlowfsModel::preset(model)?))
-    }
     /// Construct a plan from a validated topology without model parameters.
     pub fn from_model(model: MlLlowfsModel) -> Self {
         Self {
@@ -124,11 +120,10 @@ impl MlLlowfsPlan {
 
 impl MlLlowfsActivation {
     #[inline]
-    fn apply(self, value: f32, legacy: bool) -> f32 {
+    fn apply(self, value: f32) -> f32 {
         match self {
             Self::Identity => value,
             Self::Tanh => Float::tanh(value),
-            Self::Relu if legacy => value.max(0.0),
             Self::Relu if value < 0.0 => 0.0,
             Self::Relu => value,
         }
@@ -218,7 +213,6 @@ fn max_pool(
     [rows, columns, _]: [usize; 3],
     [out_rows, out_columns, channels]: [usize; 3],
     [window_rows, window_columns]: [usize; 2],
-    legacy: bool,
 ) {
     for ch in 0..channels {
         for col in 0..out_columns {
@@ -230,13 +224,7 @@ fn max_pool(
                         let pixel = input[start + row + rows * col];
                         // The structured topology follows SimpleChains' observed
                         // max selection on unordered operands.
-                        value = if legacy {
-                            value.max(pixel)
-                        } else if value > pixel {
-                            value
-                        } else {
-                            pixel
-                        };
+                        value = if value > pixel { value } else { pixel };
                     }
                 }
                 output[row + out_rows * (col + out_columns * ch)] = value;
@@ -324,61 +312,6 @@ fn dense_scalar(
     }
 }
 
-// Julia 1.13.2's Array{Float32,3} mapreduce on the qualified znver3 CPU
-// initializes with the first two values, accumulates four eight-lane groups,
-// then a four-lane epilogue and scalar tail. Preserve that observed order:
-// cancellation can change the flux/deviation rejection category. See the
-// recorded code-generation evidence.
-fn model_sum(input: &[f32], map: impl Fn(f32) -> f32) -> f32 {
-    debug_assert_eq!(input.len(), 400);
-    let mut lanes = [[-0.0f32; 8]; 4];
-    lanes[0][0] = map(input[0]) + map(input[1]);
-    for block in input[2..386].as_chunks::<32>().0 {
-        for group in 0..4 {
-            for lane in 0..8 {
-                lanes[group][lane] += map(block[group * 8 + lane]);
-            }
-        }
-    }
-    let mut combined = [0.0; 8];
-    for lane in 0..8 {
-        combined[lane] = ((lanes[1][lane] + lanes[0][lane]) + lanes[2][lane]) + lanes[3][lane];
-    }
-    let reduce4 = |v: [f32; 4]| (v[0] + v[2]) + (v[1] + v[3]);
-    let mut epilogue = [
-        reduce4(core::array::from_fn(|i| combined[i] + combined[i + 4])),
-        -0.0,
-        -0.0,
-        -0.0,
-    ];
-    for block in input[386..398].as_chunks::<4>().0 {
-        for lane in 0..4 {
-            epilogue[lane] += map(block[lane]);
-        }
-    }
-    (reduce4(epilogue) + map(input[398])) + map(input[399])
-}
-fn normalize_legacy(input: &mut [f32]) -> Result<(), MlLlowfsError> {
-    let flux = model_sum(input, |value| value);
-    if !flux.is_finite() || flux <= 0.0 {
-        return Err(MlLlowfsError::InvalidFlux);
-    }
-    for value in &mut *input {
-        *value /= flux;
-    }
-    let mean = model_sum(input, |value| value) / 400.0;
-    for value in &mut *input {
-        *value -= mean;
-    }
-    // The historical Julia Statistics.std uses a fresh mean of the centered image.
-    let centered_mean = model_sum(input, |value| value) / 400.0;
-    let variance = model_sum(input, |value| {
-        let d = value - centered_mean;
-        d * d
-    }) / 399.0;
-    divide_by_deviation(input, Float::sqrt(variance))
-}
-
 fn normalize(input: &mut [f32]) -> Result<(), MlLlowfsError> {
     let (total, correction) = input
         .iter()
@@ -417,7 +350,7 @@ fn divide_by_deviation(input: &mut [f32], deviation: f32) -> Result<(), MlLlowfs
 }
 
 impl Layer {
-    fn process(&self, input: &[f32], output: &mut [f32], parameters: &[f32], legacy: bool) {
+    fn process(&self, input: &[f32], output: &mut [f32], parameters: &[f32]) {
         let output = &mut output[..self.output_elements];
         match self.operation {
             Operation::Convolution {
@@ -431,7 +364,7 @@ impl Layer {
                 input_rows,
                 output_shape,
                 taps,
-                |value| activation.apply(value, legacy),
+                |value| activation.apply(value),
                 &parameters[self.parameters.clone()],
             ),
             Operation::MaxPool {
@@ -439,14 +372,14 @@ impl Layer {
                 output: output_shape,
                 window,
             } => {
-                max_pool(input, output, input_shape, output_shape, window, legacy);
+                max_pool(input, output, input_shape, output_shape, window);
             }
             Operation::Dense(activation) => {
                 dense(
                     input,
                     output,
                     &parameters[self.parameters.clone()],
-                    |value| activation.apply(value, legacy),
+                    |value| activation.apply(value),
                 );
             }
         }
@@ -488,21 +421,15 @@ impl AlgorithmPlan for MlLlowfsPlan {
                 workspace.input[row + rows * col] = value;
             }
         }
-        if model.legacy {
-            normalize_legacy(&mut workspace.input)?;
-        } else {
-            normalize(&mut workspace.input)?;
-        }
-
-        // Prepared layers omit Flatten, which leaves the column-major tensor in place.
+        normalize(&mut workspace.input)?;
         let mut layers = model.layers.iter();
         let first = layers.next().expect("a parameterized model has a layer");
         let mut previous = &mut workspace.left;
         let mut next = &mut workspace.right;
-        first.process(&workspace.input, previous, parameters, model.legacy);
+        first.process(&workspace.input, previous, parameters);
         let mut elements = first.output_elements;
         for layer in layers {
-            layer.process(&previous[..elements], next, parameters, model.legacy);
+            layer.process(&previous[..elements], next, parameters);
             elements = layer.output_elements;
             core::mem::swap(&mut previous, &mut next);
         }
@@ -517,12 +444,20 @@ impl AlgorithmPlan for MlLlowfsPlan {
 
 crate::filtergraph_algorithm! {
     /// CPU inference for the configured LLOWFS model.
+    ///
+    /// See [`MlLlowfsF32Configuration`] for preparation and coordinate conventions.
     pub MlLlowfsF32 {
         label = "ml-llowfs-f32";
+        /// Prepare [`MlLlowfsF32`]. Use the model's input ordering and trained normalization.
+        /// Explicit mode and parameter schemas identify the output basis and the matching
+        /// coefficient layout. Both schema bindings are required.
         configuration MlLlowfsF32Configuration {
+            /// Trained model including its input and coefficient layout.
             model: MlLlowfsModel = GraphRebuild;
-            modes_schema: Option<String> = GraphRebuild, default = None;
-            parameters_schema: Option<String> = GraphRebuild, default = None;
+            /// Scientific schema identifier for modes.
+            modes_schema: String = GraphRebuild;
+            /// Scientific schema identifier for parameters.
+            parameters_schema: String = GraphRebuild;
         }
         plan = MlLlowfsPlan;
         properties = none;
@@ -539,18 +474,13 @@ crate::filtergraph_algorithm! {
                 optional_sample_metadata = ["chopped_image_kind", "trigger_state",
                     "acquisition_identity", "exposure_duration_nanoseconds"];
         }
-        outputs { modes: f32 [mode_count] = "modes", schema = configuration.modes_schema.as_deref().unwrap_or(crate::schemas::LLOWFS_MODES_V1), metadata_from = "region-pixels"; }
-        parameters { model_parameters: f32 [parameter_count] = "model-parameters", schema = configuration.parameters_schema.as_deref().unwrap_or(crate::schemas::ML_LLOWFS_PARAMETERS_V1), replace |plan, values| { plan.with_parameters(values) }; }
+        outputs { modes: f32 [mode_count] = "modes", schema = configuration.modes_schema.as_str(), metadata_from = "region-pixels"; }
+        parameters { model_parameters: f32 [parameter_count] = "model-parameters", schema = configuration.parameters_schema.as_str(), replace |plan, values| { plan.with_parameters(values) }; }
         parameter_error = MlLlowfsError;
         prepare |configuration| {
-            if !configuration.model.legacy
-                && (configuration.modes_schema.is_none() || configuration.parameters_schema.is_none())
-            {
-                return Err(MlLlowfsError::Schemas);
-            }
             let schemas = [
-                configuration.modes_schema.as_deref().unwrap_or(crate::schemas::LLOWFS_MODES_V1),
-                configuration.parameters_schema.as_deref().unwrap_or(crate::schemas::ML_LLOWFS_PARAMETERS_V1),
+                configuration.modes_schema.as_str(),
+                configuration.parameters_schema.as_str(),
             ];
             if !schemas.into_iter().all(crate::schemas::admits_f32_binding) {
                 return Err(MlLlowfsError::Schemas);
@@ -605,7 +535,7 @@ mod tests {
                         }
                     }
                     output[row + out_rows * (col + out_columns * o)] =
-                        activation.apply(sum + parameters[weights + o], true);
+                        activation.apply(sum + parameters[weights + o]);
                 }
             }
         }
@@ -645,7 +575,6 @@ mod tests {
             &convolution_input,
             &mut output,
             plan.parameters.as_deref().unwrap(),
-            true,
         );
         convolution_scalar(
             &convolution_input,
@@ -665,10 +594,10 @@ mod tests {
             let mut output = [0.0; 43];
             let mut reference = output;
             dense(&input, &mut output, &parameters, |value| {
-                activation.apply(value, true)
+                activation.apply(value)
             });
             dense_scalar(&input, &mut reference, &parameters, |value| {
-                activation.apply(value, true)
+                activation.apply(value)
             });
             assert_eq!(output.map(f32::to_bits), reference.map(f32::to_bits));
         }

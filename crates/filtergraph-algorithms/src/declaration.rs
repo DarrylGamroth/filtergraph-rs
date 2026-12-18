@@ -1996,8 +1996,9 @@ macro_rules! filtergraph_algorithm {
         $(#[$meta:meta])*
         $vis:vis $declaration:ident {
             label = $label:literal;
+            $(#[doc = $config_doc:expr])*
             configuration $configuration:ident {
-                $($field:ident : $field_type:ty = $field_update:ident $(, default = $field_default:expr)?;)*
+                $($(#[doc = $field_doc:expr])* $field:ident : $field_type:ty = $field_update:ident $(, default = $field_default:expr)?;)*
             }
             plan = $plan:ty;
             $(operation = $operation:ident;)?
@@ -2049,8 +2050,9 @@ macro_rules! filtergraph_algorithm {
     ) => {
         #[allow(missing_docs)]
         #[derive(Clone, Debug, PartialEq)]
+        $(#[doc = $config_doc])*
         $vis struct $configuration {
-            $(pub $field: $field_type,)*
+            $($(#[doc = $field_doc])* pub $field: $field_type,)*
         }
 
         impl<'de> $crate::__private::Deserialize<'de> for $configuration {

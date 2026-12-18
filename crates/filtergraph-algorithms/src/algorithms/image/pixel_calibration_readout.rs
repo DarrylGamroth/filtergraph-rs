@@ -140,17 +140,31 @@ impl fmt::Display for DetectorReadoutCalibrationProcessError {
 
 crate::filtergraph_algorithm! {
     /// Portable U16-to-F32 pixel calibration in detector acquisition order.
+    ///
+    /// See [`PixelCalibrationReadoutU16F32Configuration`] for preparation and coordinate
+    /// conventions.
     pub PixelCalibrationReadoutU16F32 {
         label = "pixel-calibration-readout-u16-f32";
+        /// Prepare [`PixelCalibrationReadoutU16F32`]. Map each readout sample to detector
+        /// coordinates before selecting its background and flat calibration.
         configuration PixelCalibrationReadoutU16F32Configuration {
+            /// Dimensions of the full detector before region mapping.
             detector_size: (usize, usize) = GraphRebuild;
+            /// Readout line extents of the detector regions.
             region_lines: usize = GraphRebuild;
+            /// Readout lines carried by a block.
             block_lines: usize = GraphRebuild;
+            /// Sample extents of the detector regions.
             region_samples: usize = GraphRebuild;
+            /// Detector location of the first sample of each region.
             detector_origins: alloc::vec::Vec<[usize; 2]> = GraphRebuild;
+            /// Detector displacement per readout line.
             detector_line_steps: alloc::vec::Vec<[i32; 2]> = GraphRebuild;
+            /// Detector displacement per successive sample.
             detector_sample_steps: alloc::vec::Vec<[i32; 2]> = GraphRebuild;
+            /// Multiplicative calibration after background subtraction.
             initial_flat: Option<alloc::vec::Vec<f32>> = Construction;
+            /// Background subtracted in detector sample units.
             initial_background: Option<alloc::vec::Vec<f32>> = Construction;
         }
         plan = DetectorReadoutCalibrationPlan<f32, u16>;
@@ -203,12 +217,9 @@ crate::filtergraph_algorithm! {
                 &configuration.detector_sample_steps,
             )?;
             let detector_elements = readout.detector_elements();
-            let flat = configuration
-                .initial_flat
-                .unwrap_or_else(|| alloc::vec![1.0; detector_elements]);
-            let background = configuration
-                .initial_background
-                .unwrap_or_else(|| alloc::vec![0.0; detector_elements]);
+            let (flat, background) = super::pixel_calibration::calibration_planes(
+                detector_elements, configuration.initial_flat, configuration.initial_background,
+            );
             Ok((
                 DetectorReadoutCalibrationPlan::new(readout, &flat, &background)?,
                 DetectorReadoutCalibrationWorkspace::new(),

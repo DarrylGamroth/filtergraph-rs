@@ -8,14 +8,25 @@ use crate::{
 };
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 dense Shack-Hartmann reconstruction declaration.
+    /// Float32 dense Shack-Hartmann reconstruction.
+    ///
+    /// See [`ShackHartmannReconstructorF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub ShackHartmannReconstructorF32 {
         label = "shwfs-reconstructor-f32";
+        /// Prepare [`ShackHartmannReconstructorF32`]. Match matrix columns to the two slope
+        /// coordinates of the configured subapertures. Rows determine the reconstructed
+        /// output order.
         configuration ShackHartmannReconstructorF32Configuration {
+            /// Length of the reconstructed output vector.
             reconstructed_count: usize = GraphRebuild;
+            /// Number of subapertures.
             subaperture_count: usize = GraphRebuild;
+            /// Starting linear map from measurement columns to output rows.
             initial_reconstructor: Option<Vec<f32>> = Construction;
+            /// Scientific schema identifier for reconstructed.
             reconstructed_schema: String = GraphRebuild;
+            /// Storage representation of the reconstruction coefficients.
             coefficient_storage: String = GraphRebuild, default = String::from("fp32");
         }
         plan = DenseVectorReconstructorPlan;

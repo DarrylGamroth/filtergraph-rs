@@ -318,12 +318,20 @@ impl AlgorithmPlan for VdmShapeOffsetPlan {
 }
 crate::filtergraph_algorithm! {
     /// Add an adopted physical shape in independent VDM coordinates before completion.
+    ///
+    /// See [`VdmShapeOffsetF32Configuration`] for preparation and coordinate conventions.
     pub VdmShapeOffsetF32{
         label="vdm-shape-offset-f32";
-        configuration VdmShapeOffsetF32Configuration{
+        /// Prepare [`VdmShapeOffsetF32`]. Match the adopted shape to the active VDM basis.
+        /// Preserve the full VDM ordering when mapping to physical actuator coordinates.
+        configuration VdmShapeOffsetF32Configuration {
+            /// Active coordinates on the virtual mirror.
             active_vdm_count:usize=GraphRebuild;
+            /// Virtual mirror coordinates including inactive entries.
             full_vdm_count:usize=GraphRebuild;
+            /// Number of physical actuators.
             physical_actuator_count:usize=GraphRebuild;
+            /// Scientific schema identifier for requested.
             requested_schema: Option<String> = GraphRebuild, default = None;
         }
         plan=VdmShapeOffsetPlan;properties=none;

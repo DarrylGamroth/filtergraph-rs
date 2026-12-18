@@ -150,7 +150,7 @@ static void test_frame_delay_and_vector_conditioning(const char *plugin)
 		"{ nodes = [ { type = ndarray name = condition plugin = \"%s\""
 		" label = vector-conditioning-f32 config = { count = 2 command_limits = [ -1.0 1.0"
 		" ]  slew_limit = 0.25 requested_schema = org.example.vector/1 demanded_schema = org.example.vector/1"
-		" feedback_schema = org.example.vector/1  initial_current = null  quantization_origin = null  quantization_step = null  dither_seed = null } } ]"
+		" feedback_schema = org.example.vector/1  initial_current = null } } ]"
 		" inputs = [ \"condition:requested\" ] outputs = [ \"condition:demanded\" \"condition:constraint-feedback\" ] }", plugin);
 	assert(res > 0 && (size_t)res < sizeof(config));
 	assert(spa_fgn_graph_new(config, &graph) == 0);
@@ -335,13 +335,9 @@ static void test_command_conditioning_dac_configuration(const char *plugin)
 		int result;
 	} cases[] = {
 		{ "", 0 },
-		{ "quantization_origin = null quantization_step = null dither_seed = null", 0 },
-		{ "dither_seed = 18446744073709551615", 0 },
-		{ "dither_seed = -1", -EINVAL },
-		{ "dither_seed = 18446744073709551616", -EINVAL },
-		{ "quantization_origin = 0.0", -EINVAL },
+		{ "quantization_origin = null", -EINVAL },
 		{ "quantization_step = 0.25", -EINVAL },
-		{ "quantization_origin = 0.0 quantization_step = 0.25", -EINVAL },
+		{ "dither_seed = 42", -EINVAL },
 	};
 	for (size_t d = 0; d < SPA_N_ELEMENTS(declarations); ++d) {
 		for (size_t c = 0; c < SPA_N_ELEMENTS(cases); ++c) {
@@ -388,7 +384,7 @@ static void test_conditioning_feedback_overflow(const char *plugin)
 		"{ nodes = [ { type = ndarray name = condition plugin = \"%s\""
 		" label = vector-conditioning-f32 config = { count = 2 command_limits = [ -3.0e38 3.0e38"
 		" ]  slew_limit = 0 initial_current = [ 0 -3.0e38 ] requested_schema = org.example.vector/1 demanded_schema = org.example.vector/1"
-		" feedback_schema = org.example.vector/1  quantization_origin = null  quantization_step = null  dither_seed = null } } ]"
+		" feedback_schema = org.example.vector/1 } } ]"
 		" inputs = [ \"condition:requested\" ] outputs = [ \"condition:demanded\" \"condition:constraint-feedback\" ] }", plugin);
 	assert(res > 0 && (size_t)res < sizeof(config));
 	assert(spa_fgn_graph_new(config, &graph) == 0);

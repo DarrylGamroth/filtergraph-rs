@@ -12,12 +12,12 @@ use filtergraph_algorithms::schemas::{
 };
 use filtergraph_algorithms::{
     AlgorithmDeclaration, AlgorithmInput, AlgorithmPlan, ControllerProjection, ControllerToVdmF32,
-    ControllerToVdmF32Configuration, ControllerToVdmPlan, DeclarationParameterError, PdmCommandF32,
-    PdmFeedbackToVdmF32, PdmFeedbackToVdmF32Configuration, PdmFeedbackToVdmPlan, PdmProjection,
-    PdmProjectionArtifacts, PdmProjectionError, PortDirection, PortRole, PropertyPolicy,
-    VdmFeedbackToControllerF32, VdmFeedbackToControllerF32Configuration,
+    ControllerToVdmF32Configuration, ControllerToVdmPlan, DeclarationParameterError,
+    PdmCommandF32Configuration, PdmFeedbackToVdmF32, PdmFeedbackToVdmF32Configuration,
+    PdmFeedbackToVdmPlan, PdmProjection, PdmProjectionArtifacts, PdmProjectionError, PortDirection,
+    PortRole, PropertyPolicy, VdmFeedbackToControllerF32, VdmFeedbackToControllerF32Configuration,
     VdmFeedbackToControllerPlan, VdmToPdmF32, VdmToPdmF32Configuration, VdmToPdmPlan,
-    VectorConditioningF32,
+    VectorConditioningF32Configuration,
 };
 
 const CONTROLLER_SIZE: usize = 2;
@@ -50,32 +50,25 @@ fn command_declarations_reject_graph_dac_shaping() {
         "initial_current": null,
     });
 
-    for (origin, step) in [
-        (Some(0.0), None),
-        (None, Some(0.25)),
-        (Some(0.0), Some(0.25)),
+    for (field, value) in [
+        ("quantization_origin", Value::Null),
+        ("quantization_step", json!(0.25)),
+        ("dither_seed", json!(42)),
     ] {
-        let with_grid = |mut config: Value| {
-            config["quantization_origin"] = json!(origin);
-            config["quantization_step"] = json!(step);
-            config["dither_seed"] = json!(u64::MAX);
+        let with_setting = |mut config: Value| {
+            config[field] = value.clone();
             config
         };
-        let pdm_error =
-            PdmCommandF32::prepare(serde_json::from_value(with_grid(pdm_config.clone())).unwrap())
-                .err()
-                .expect("PDM command must reject DAC shaping");
-        let vector_error = VectorConditioningF32::prepare(
-            serde_json::from_value(with_grid(vector_config.clone())).unwrap(),
-        )
-        .err()
-        .expect("vector conditioning must reject DAC shaping");
-        for message in [pdm_error.to_string(), vector_error.to_string()] {
-            assert!(
-                message.contains("Configure DAC quantization and dither in the device driver"),
-                "{message}",
-            );
-        }
+        assert!(
+            serde_json::from_value::<PdmCommandF32Configuration>(with_setting(pdm_config.clone()))
+                .is_err()
+        );
+        assert!(
+            serde_json::from_value::<VectorConditioningF32Configuration>(with_setting(
+                vector_config.clone()
+            ))
+            .is_err()
+        );
     }
 }
 

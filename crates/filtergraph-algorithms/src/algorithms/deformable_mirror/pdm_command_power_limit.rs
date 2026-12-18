@@ -168,11 +168,19 @@ where
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 PDM command-power projection declaration.
+    /// Float32 PDM command-power projection.
+    ///
+    /// See [`PdmCommandPowerLimitF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub PdmCommandPowerLimitF32 {
         label = "pdm-command-power-limit-f32";
+        /// Prepare [`PdmCommandPowerLimitF32`]. Bound the sum of squared actuator commands in
+        /// squared command units. The projected vector still requires downstream command
+        /// conditioning.
         configuration PdmCommandPowerLimitF32Configuration {
+            /// Number of actuators.
             actuator_count: usize = GraphRebuild;
+            /// Upper bound on the sum of squared actuator commands.
             max_command_power: f32 = Construction;
         }
         plan = PdmCommandPowerLimitPlan<f32>;

@@ -515,18 +515,34 @@ fn prepare(
 }
 crate::filtergraph_algorithm! {
     /// CPU sequential residual allocation with ordered stage commands and controller feedback.
+    ///
+    /// See [`CorrectorAllocationF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub CorrectorAllocationF32 {
         label = "corrector-allocation-f32";
+        /// Prepare [`CorrectorAllocationF32`]. Order stages by allocation priority. Pair each
+        /// command projection with its realization map so the next stage sees the remaining
+        /// residual in controller coordinates.
         configuration CorrectorAllocationF32Configuration {
+            /// Number of controller commands.
             controller_command_count: usize = GraphRebuild;
+            /// Command vector lengths in allocation priority order.
             stage_command_counts: Vec<usize> = GraphRebuild;
+            /// Intervals between stage updates.
             update_periods: Vec<usize> = Construction;
+            /// Maps controller residuals into stage commands.
             command_projection: Vec<f32> = Construction;
+            /// Maps stage realizations back into controller coordinates.
             realization_projection: Vec<f32> = Construction;
+            /// Number of sections.
             section_count: usize = Construction;
+            /// Coefficients used before the first parameter replacement.
             initial_coefficients: Option<Vec<f32>> = Construction;
+            /// Allowed command bounds in command units.
             command_limits: (Vec<f32>,Vec<f32>) = Construction;
+            /// Permitted change per stage update.
             slew_limits: Option<Vec<f32>> = Construction;
+            /// Scientific schema identifier for command.
             command_schema: String = GraphRebuild;
         }
         plan = CorrectorAllocationPlan;

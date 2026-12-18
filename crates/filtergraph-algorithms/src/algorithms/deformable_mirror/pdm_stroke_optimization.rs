@@ -366,14 +366,25 @@ where
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 calibrated PDM stroke-optimization declaration.
+    /// Float32 calibrated PDM stroke-optimization.
+    ///
+    /// See [`PdmStrokeOptimizationF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub PdmStrokeOptimizationF32 {
         label = "pdm-stroke-optimization-f32";
+        /// Prepare [`PdmStrokeOptimizationF32`]. Project deviations from the preferred
+        /// command into the calibrated null basis. Match the return map to the same null-mode
+        /// ordering.
         configuration PdmStrokeOptimizationF32Configuration {
+            /// Number of actuators.
             actuator_count: usize = GraphRebuild;
+            /// Number of null modes.
             null_mode_count: usize = GraphRebuild;
+            /// Target about which null-mode stroke is optimized.
             preferred_command: Vec<f32> = Construction;
+            /// Projects actuator coordinates into the calibrated null basis.
             command_to_null_modes: Vec<f32> = Construction;
+            /// Maps null coefficients back into actuator coordinates.
             null_modes_to_command: Vec<f32> = Construction;
         }
         plan = PdmStrokeOptimizationPlan<f32>;

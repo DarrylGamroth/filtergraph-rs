@@ -148,3 +148,33 @@ AMDGPU comparisons currently use Julia. Record the exact architecture and
 ROCm stack. Verify wavefront and library support separately and use a HIP
 timeline where available. On integrated devices check concurrent CPU and GPU
 traffic before attributing a regression to a kernel.
+
+## Algorithm documentation
+
+- Give each scientific declaration a concise operation summary. Describe the
+  equation, coordinate order, units, sign, precision and rounding boundaries
+  where they affect results. Link to the plan, workspace and failure details
+  for checked execution. Keep configuration help specific to the choices a
+  caller makes, including calibration ordering and coupled constraints.
+- Generate the reference from the public catalog. Preserve exact labels,
+  field and port order, defaults, update classes, element types, parameter
+  roles, metadata sources and conditional publication. Explain required
+  sample facts and shape-dependent schemas alongside the algorithm.
+- Distinguish a write to caller storage from graph publication. Document
+  when a step holds, defers, rejects or commits state and what reset does.
+  Test a short valid, rejected or deferred, then recovered sequence for
+  stateful families. Check status at rounding and threshold boundaries.
+- Review corresponding Rust and Julia contracts together. Identify intentional
+  differences and qualify backend availability separately. Regenerate the
+  package reference and run its drift check whenever declarations change.
+
+Run `python3 scripts/generate_algorithm_reference.py` and repeat with
+`--check`. Document configuration types and fields inside the declaration
+macro so the same help is available in rustdoc.
+
+List each declaration once in `docs/algorithm-families.toml`.
+Keep the family and selection guidance aligned across the two packages for
+shared operations. Group related implementations behind common numerical
+primitives. Preserve declarations with distinct units, schemas, state or
+publication semantics. Verify consumers and a migration path before retiring
+a label. Family order is for navigation only and must not alter execution.

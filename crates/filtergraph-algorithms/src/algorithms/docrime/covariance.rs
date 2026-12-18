@@ -381,36 +381,20 @@ where
             .ok_or(DocrimeCovarianceError::SampleCountNotRepresentable)?;
         let weight = (count - T::one()) / count;
 
-        let mut finite_measurement = true;
-        for (((delta, next_mean), mean), sample) in workspace
-            .measurement_delta
-            .iter_mut()
-            .zip(workspace.next_measurement_mean.iter_mut())
-            .zip(workspace.measurement_mean.iter())
-            .zip(input.measurements)
-        {
-            *delta = *sample - *mean;
-            *next_mean = *mean + *delta / count;
-            finite_measurement &= delta.is_finite() & next_mean.is_finite();
-        }
-        if !finite_measurement {
-            return Err(DocrimeCovarianceError::NonFiniteCalculation);
-        }
-        let mut finite_corrector = true;
-        for (((delta, next_mean), mean), sample) in workspace
-            .corrector_sample_delta
-            .iter_mut()
-            .zip(workspace.next_corrector_sample_mean.iter_mut())
-            .zip(workspace.corrector_sample_mean.iter())
-            .zip(input.corrector_sample)
-        {
-            *delta = *sample - *mean;
-            *next_mean = *mean + *delta / count;
-            finite_corrector &= delta.is_finite() & next_mean.is_finite();
-        }
-        if !finite_corrector {
-            return Err(DocrimeCovarianceError::NonFiniteCalculation);
-        }
+        stage_mean(
+            &mut workspace.measurement_delta,
+            &mut workspace.next_measurement_mean,
+            &workspace.measurement_mean,
+            input.measurements,
+            count,
+        )?;
+        stage_mean(
+            &mut workspace.corrector_sample_delta,
+            &mut workspace.next_corrector_sample_mean,
+            &workspace.corrector_sample_mean,
+            input.corrector_sample,
+            count,
+        )?;
 
         let mut finite_cross = true;
         for ((next_row, row), delta) in workspace
@@ -423,18 +407,12 @@ where
             )
             .zip(workspace.measurement_delta.iter())
         {
-            let weighted_delta = weight * *delta;
-            let mut finite_row = true;
-            for ((next, previous), corrector_delta) in next_row
-                .iter_mut()
-                .zip(row)
-                .zip(workspace.corrector_sample_delta.iter())
-            {
-                let candidate = weighted_delta.mul_add(*corrector_delta, *previous);
-                finite_row &= candidate.is_finite();
-                *next = candidate;
-            }
-            finite_cross &= finite_row;
+            finite_cross &= stage_covariance_row(
+                next_row,
+                row,
+                weight * *delta,
+                &workspace.corrector_sample_delta,
+            );
         }
         if !finite_cross {
             return Err(DocrimeCovarianceError::NonFiniteCalculation);
@@ -450,18 +428,12 @@ where
             for row in row_start..row_end {
                 let start = row * width + row;
                 let end = (row + 1) * width;
-                let weighted_delta = weight * workspace.corrector_sample_delta[row];
-                let mut finite_row = true;
-                for ((next, previous), delta) in workspace.next_corrector_covariance_sum[start..end]
-                    .iter_mut()
-                    .zip(&workspace.corrector_covariance_sum[start..end])
-                    .zip(&workspace.corrector_sample_delta[row..])
-                {
-                    let candidate = weighted_delta.mul_add(*delta, *previous);
-                    finite_row &= candidate.is_finite();
-                    *next = candidate;
-                }
-                if !finite_row {
+                if !stage_covariance_row(
+                    &mut workspace.next_corrector_covariance_sum[start..end],
+                    &workspace.corrector_covariance_sum[start..end],
+                    weight * workspace.corrector_sample_delta[row],
+                    &workspace.corrector_sample_delta[row..],
+                ) {
                     return Err(DocrimeCovarianceError::NonFiniteCalculation);
                 }
             }
@@ -569,6 +541,40 @@ impl<T> DocrimeCovarianceWorkspace<T> {
     }
 }
 
+fn stage_mean<T: MatrixElement>(
+    delta: &mut [T],
+    candidate: &mut [T],
+    mean: &[T],
+    sample: &[T],
+    count: T,
+) -> Result<(), DocrimeCovarianceError> {
+    let mut finite = true;
+    for (((d, next), &previous), &value) in delta.iter_mut().zip(candidate).zip(mean).zip(sample) {
+        *d = value - previous;
+        *next = previous + *d / count;
+        finite &= d.is_finite() & next.is_finite();
+    }
+    if finite {
+        Ok(())
+    } else {
+        Err(DocrimeCovarianceError::NonFiniteCalculation)
+    }
+}
+
+fn stage_covariance_row<T: MatrixElement>(
+    next: &mut [T],
+    previous: &[T],
+    weighted_delta: T,
+    deltas: &[T],
+) -> bool {
+    let mut finite = true;
+    for ((out, &prior), &delta) in next.iter_mut().zip(previous).zip(deltas) {
+        *out = weighted_delta.mul_add(delta, prior);
+        finite &= out.is_finite();
+    }
+    finite
+}
+
 fn validate_input_extent(
     input: DocrimeCovarianceInputKind,
     expected: usize,
@@ -598,16 +604,28 @@ where
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 centered DO-CRIME covariance accumulator declaration.
+    /// Float32 centered DO-CRIME covariance accumulator.
+    ///
+    /// See [`DocrimeCovarianceF32Configuration`] for preparation and coordinate conventions.
     pub DocrimeCovarianceF32 {
         label = "docrime-covariance-f32";
+        /// Prepare [`DocrimeCovarianceF32`]. Accumulate centered measurement and corrector
+        /// pairs over the configured sample budget. Preserve corrector ordering on both
+        /// covariance axes.
         configuration DocrimeCovarianceF32Configuration {
+            /// Number of measurements.
             measurement_count: usize = GraphRebuild;
+            /// Number of corrector coordinates.
             corrector_coordinate_count: usize = GraphRebuild;
+            /// Accumulation budget in samples.
             sample_limit: Option<usize> = Construction;
+            /// Scientific schema identifier for measurements.
             measurements_schema: String = GraphRebuild;
+            /// Scientific schema identifier for corrector sample.
             corrector_sample_schema: String = GraphRebuild;
+            /// Scientific schema identifier for cross covariance.
             cross_covariance_schema: String = GraphRebuild;
+            /// Scientific schema identifier for corrector covariance.
             corrector_covariance_schema: String = GraphRebuild;
         }
         plan = DocrimeCovariancePlan<f32>;

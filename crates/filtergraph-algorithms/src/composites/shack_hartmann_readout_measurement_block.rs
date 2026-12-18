@@ -400,27 +400,51 @@ impl From<ShackHartmannReadoutMeasurementBlockError>
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 progressive Shack–Hartmann measurement-block declaration.
+    /// Convert Shack-Hartmann detector readout blocks into sparse centroid measurements with zero-based columns and valid count.
+    ///
+    /// See [`ShackHartmannReadoutMeasurementBlockF32Configuration`] for preparation and
+    /// coordinate conventions.
     pub ShackHartmannReadoutMeasurementBlockF32 {
         label = "shwfs-readout-measurement-block-f32";
+        /// Prepare [`ShackHartmannReadoutMeasurementBlockF32`]. Map region lines and samples
+        /// into the detector before centroiding. When a sparse block is published, use only
+        /// the reported count of measurements and zero-based column indices.
         configuration ShackHartmannReadoutMeasurementBlockF32Configuration {
+            /// Dimensions of the full detector before region mapping.
             detector_size: (usize, usize) = GraphRebuild;
+            /// Readout line extents of the detector regions.
             region_lines: usize = GraphRebuild;
+            /// Readout lines carried by a block.
             block_lines: usize = GraphRebuild;
+            /// Sample extents of the detector regions.
             region_samples: usize = GraphRebuild;
+            /// Detector location of the first sample of each region.
             detector_origins: Vec<[usize; 2]> = GraphRebuild;
+            /// Detector displacement per readout line.
             detector_line_steps: Vec<[i32; 2]> = GraphRebuild;
+            /// Detector displacement per successive sample.
             detector_sample_steps: Vec<[i32; 2]> = GraphRebuild;
+            /// Pixel dimensions of each subaperture.
             subaperture_size: (usize, usize) = GraphRebuild;
+            /// Number of subapertures.
             subaperture_count: usize = GraphRebuild;
+            /// Top-left pixel locations in subaperture order.
             initial_subaperture_origins: Option<Vec<[usize; 2]>> = Construction;
+            /// Conversion from detector pixels to slope coordinates.
             coordinate_scale: f32 = Construction;
+            /// Cutoff applied to individual detector pixels.
             pixel_threshold: f32 = Construction;
+            /// Flux cutoff for a whole subaperture.
             flux_threshold: f32 = Construction;
+            /// Calibrated slope zero points in subaperture order.
             reference_slopes: Option<Vec<f32>> = Construction;
+            /// Flags enabling individual subapertures.
             active: Option<Vec<bool>> = Construction;
+            /// Scientific schema identifier for measurements.
             measurements_schema: String = GraphRebuild;
+            /// Scientific schema identifier for column indices.
             column_indices_schema: String = GraphRebuild;
+            /// Scientific schema identifier for measurement count.
             measurement_count_schema: String = GraphRebuild;
         }
         plan = ShackHartmannReadoutMeasurementBlockPlan<f32>;

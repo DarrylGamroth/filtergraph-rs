@@ -474,13 +474,22 @@ where
 impl<T> OutputProgress for PixelSelectionPlan<T> where T: Copy + 'static {}
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 packed-image pixel-selection declaration.
+    /// Float32 packed-image pixel-selection.
+    ///
+    /// See [`PixelSelectionF32Configuration`] for preparation and coordinate conventions.
     pub PixelSelectionF32 {
         label = "pixel-selection-f32";
+        /// Prepare [`PixelSelectionF32`]. Align the mask with the complete image. The
+        /// selected pixel order also determines the coordinate order for downstream
+        /// centroiding.
         configuration PixelSelectionF32Configuration {
+            /// Dimensions of a complete input image in pixels.
             image_size: (usize, usize) = GraphRebuild;
+            /// Pixels selected in input order.
             mask: Vec<bool> = GraphRebuild;
+            /// Scientific schema identifier for input.
             input_schema: String = GraphRebuild;
+            /// Scientific schema identifier for output.
             output_schema: String = GraphRebuild;
         }
         plan = PixelSelectionPlan<f32>;

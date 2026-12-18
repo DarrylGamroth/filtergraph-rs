@@ -153,11 +153,17 @@ where
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 additive PDM system-flat declaration.
+    /// Float32 additive PDM system-flat.
+    ///
+    /// See [`PdmSystemFlatF32Configuration`] for preparation and coordinate conventions.
     pub PdmSystemFlatF32 {
         label = "pdm-system-flat-f32";
+        /// Prepare [`PdmSystemFlatF32`]. Keep the flat in the physical actuator order and
+        /// units of the requested command.
         configuration PdmSystemFlatF32Configuration {
+            /// Number of actuators.
             actuator_count: usize = Construction;
+            /// Scientific schema identifier for requested.
             requested_schema: Option<String> = GraphRebuild, default = None;
         }
         plan = PdmSystemFlatPlan<f32>;

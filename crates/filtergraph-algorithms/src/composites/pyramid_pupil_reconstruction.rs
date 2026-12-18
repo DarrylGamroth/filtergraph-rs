@@ -6,11 +6,24 @@ use crate::{
 use alloc::{string::String, vec::Vec};
 crate::filtergraph_algorithm! {
     /// Reconstruct an ordered four-pupil selected-pixel matrix.
+    ///
+    /// See [`PyramidPupilReconstructorF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub PyramidPupilReconstructorF32 {
         label="pwfs-pupil-reconstructor-f32";
+        /// Prepare [`PyramidPupilReconstructorF32`]. Size matrix columns for the selected
+        /// pupil pixels in calibration order. A differential two-coordinate reconstructor
+        /// expects a different input layout.
         configuration PyramidPupilReconstructorF32Configuration {
-            reconstructed_count:usize=GraphRebuild;selected_pixel_count:usize=GraphRebuild;
-            initial_reconstructor:Option<Vec<f32>>=Construction;reconstructed_schema:String=GraphRebuild;
+            /// Length of the reconstructed output vector.
+            reconstructed_count:usize=GraphRebuild;
+            /// Number of selected pixels.
+            selected_pixel_count:usize=GraphRebuild;
+            /// Starting linear map from measurement columns to output rows.
+            initial_reconstructor:Option<Vec<f32>>=Construction;
+            /// Scientific schema identifier for reconstructed.
+            reconstructed_schema:String=GraphRebuild;
+            /// Storage representation of the reconstruction coefficients.
             coefficient_storage:String=GraphRebuild, default=String::from("fp32");
         }
         plan=DenseVectorReconstructorPlan;operation=DenseF32;workspace=DenseVectorReconstructorWorkspace;properties=none;

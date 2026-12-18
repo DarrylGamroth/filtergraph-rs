@@ -122,3 +122,29 @@ fn group_accumulation_checks_extent_and_finite_result() {
     assert_eq!(error, ProgressiveGemvError::NonFiniteOutput);
     assert!(error.to_string().contains("non-finite output"), "{error}");
 }
+
+#[test]
+fn noncontiguous_group_keeps_column_order_and_fuses_before_the_tail() {
+    // At 2^24, adding one rounds back down. Reordering the first row
+    // changes the answer. Separating the product in the second loses -ε².
+    let large = 16_777_216.0_f32;
+    let e = f32::EPSILON;
+    let canonical = PreparedGemv::new(
+        2,
+        6,
+        Arc::from([large, 0., 0., 1., -large, 1., -1., 0., 1. + e, 0., 0., 0.]),
+    )
+    .unwrap();
+    let plan = PreparedProgressiveGemv::new(canonical, &[1, 0, 1, 1, 1, 1], 2).unwrap();
+    let mut input = [1., 1., 1. - e, 1., 1., f32::NAN];
+    let mut output = [0.; 2];
+    plan.accumulate_group(&mut output, &input, 0).unwrap();
+    assert_eq!(
+        plan.accumulate_group(&mut output, &input, 1),
+        Err(ProgressiveGemvError::NonFiniteInput { input: 5 })
+    );
+    assert_eq!(output, [0.; 2]);
+    input[5] = 1.;
+    plan.accumulate_group(&mut output, &input, 1).unwrap();
+    assert_eq!(output, [1., -e * e]);
+}

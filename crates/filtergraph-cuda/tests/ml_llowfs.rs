@@ -1,14 +1,14 @@
 #![cfg(feature = "cuda")]
 
 use filtergraph_algorithms::{
-    AlgorithmPlan, ML_LLOWFS_MODEL, MlLlowfsActivation as Activation, MlLlowfsError, MlLlowfsLayer,
-    MlLlowfsModel, MlLlowfsPlan, SampleMetadata,
+    AlgorithmPlan, MlLlowfsActivation as Activation, MlLlowfsError, MlLlowfsLayer, MlLlowfsModel,
+    MlLlowfsPlan, SampleMetadata,
 };
 use filtergraph_cuda::{CudaMlLlowfs, Error};
 
 #[test]
 #[ignore = "requires a CUDA device"]
-fn legacy_and_structured_models_match_the_cpu_on_asymmetric_images() {
+fn structured_models_match_the_cpu_on_asymmetric_images() {
     let model = MlLlowfsModel::new(
         [3, 5],
         &[
@@ -26,35 +26,30 @@ fn legacy_and_structured_models_match_the_cpu_on_asymmetric_images() {
         ],
     )
     .unwrap();
-    let plans = [
-        MlLlowfsPlan::from_model(model),
-        MlLlowfsPlan::new(ML_LLOWFS_MODEL).unwrap(),
-    ];
-    for plan in plans {
-        let model = plan.model();
-        let [rows, columns] = model.image_size();
-        let parameters: Vec<_> = (0..model.parameter_count())
-            .map(|i| ((i * 13 % 71) as f32 - 28.) / 256.)
+    let plan = MlLlowfsPlan::from_model(model);
+    let model = plan.model();
+    let [rows, columns] = model.image_size();
+    let parameters: Vec<_> = (0..model.parameter_count())
+        .map(|i| ((i * 13 % 71) as f32 - 28.) / 256.)
+        .collect();
+    let plan = plan.with_parameters(&parameters).unwrap();
+    let mut workspace = plan.workspace();
+    let mut gpu = CudaMlLlowfs::new(0, &plan).unwrap();
+    let mut actual = vec![0.; gpu.model().mode_count()];
+    let mut expected = actual.clone();
+    for frame in 0..4 {
+        let input: Vec<_> = (0..rows * columns)
+            .map(|i| ((i * (13 + frame) + frame * 7) % 71) as f32 + 1.)
             .collect();
-        let plan = plan.with_parameters(&parameters).unwrap();
-        let mut workspace = plan.workspace();
-        let mut gpu = CudaMlLlowfs::new(0, &plan).unwrap();
-        let mut actual = vec![0.; gpu.model().mode_count()];
-        let mut expected = actual.clone();
-        for frame in 0..4 {
-            let input: Vec<_> = (0..rows * columns)
-                .map(|i| ((i * (13 + frame) + frame * 7) % 71) as f32 + 1.)
-                .collect();
-            plan.process(&mut expected, &mut workspace, &input).unwrap();
-            gpu.upload_input(&input).unwrap();
-            gpu.process().unwrap();
-            gpu.download_output(&mut actual).unwrap();
-            for (i, (&gpu, &cpu)) in actual.iter().zip(&expected).enumerate() {
-                assert!(
-                    (gpu - cpu).abs() <= 2e-6 + cpu.abs() * 5e-6,
-                    "frame {frame}, mode {i}: GPU {gpu}, CPU {cpu}"
-                );
-            }
+        plan.process(&mut expected, &mut workspace, &input).unwrap();
+        gpu.upload_input(&input).unwrap();
+        gpu.process().unwrap();
+        gpu.download_output(&mut actual).unwrap();
+        for (i, (&gpu, &cpu)) in actual.iter().zip(&expected).enumerate() {
+            assert!(
+                (gpu - cpu).abs() <= 2e-6 + cpu.abs() * 5e-6,
+                "frame {frame}, mode {i}: GPU {gpu}, CPU {cpu}"
+            );
         }
     }
 }
@@ -176,55 +171,6 @@ fn structured_normalization_preserves_rounding_rejections_and_recovery() {
         }
         check(&signed, None);
     }
-}
-
-#[test]
-#[ignore = "requires a CUDA device"]
-fn legacy_statistics_preserve_cancellation_order_and_recover_after_rejection() {
-    use MlLlowfsError::{InvalidFlux, InvalidStandardDeviation, NonFiniteInput};
-
-    let plan = MlLlowfsPlan::new(ML_LLOWFS_MODEL).unwrap();
-    let parameters = vec![0.0; plan.model().parameter_count()];
-    let plan = plan.with_parameters(&parameters).unwrap();
-    let mut workspace = plan.workspace();
-    let mut gpu = CudaMlLlowfs::new(0, &plan).unwrap();
-    let mut modes = vec![0.0; plan.model().mode_count()];
-    // The host image is row-major. The legacy normalization visits columns.
-    let pixel = |i: usize| i % 20 * 20 + i / 20;
-    let mut accepted = [0.0; 400];
-    accepted[pixel(2)] = 16_777_216.0;
-    accepted[pixel(10)] = -16_777_216.0;
-    accepted[pixel(3)] = 1.0;
-    // Elements 2 and 10 cancel before element 3 is added. A serial sum
-    // would lose the unit and reject this exposure.
-    plan.process(&mut modes, &mut workspace, &accepted).unwrap();
-    gpu.upload_input(&accepted).unwrap();
-    gpu.process().unwrap();
-    let published = gpu.output_device_address().unwrap();
-
-    let mut check = |image: &[f32], expected| {
-        assert_eq!(
-            plan.process(&mut modes, &mut workspace, image),
-            Err(expected)
-        );
-        gpu.upload_input(image).unwrap();
-        reject(gpu.process(), expected);
-        assert_eq!(gpu.output_device_address().unwrap(), published);
-    };
-    let mut cancelled = accepted;
-    cancelled[pixel(3)] = 0.0;
-    cancelled[pixel(34)] = 1.0; // same accumulator as element 2
-    check(&cancelled, InvalidFlux);
-    check(&[f32::MAX; 400], InvalidFlux);
-    check(&[1.0; 400], InvalidStandardDeviation);
-    for i in [0, 1, 2, 31, 32, 33, 385, 386, 397, 398, 399] {
-        let mut image = accepted;
-        image[pixel(i)] = if i % 2 == 0 { f32::INFINITY } else { f32::NAN };
-        check(&image, NonFiniteInput);
-    }
-    gpu.upload_input(&accepted).unwrap();
-    gpu.process().unwrap();
-    assert_ne!(gpu.output_device_address().unwrap(), published);
 }
 
 fn reject(

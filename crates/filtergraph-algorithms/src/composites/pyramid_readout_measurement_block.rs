@@ -122,13 +122,41 @@ impl PyramidReadoutMeasurementBlockWorkspace {
 }
 crate::filtergraph_algorithm! {
     /// Publish newly ready normalized pixels with canonical reconstructor columns.
+    ///
+    /// See [`PyramidReadoutMeasurementBlockF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub PyramidReadoutMeasurementBlockF32 {
         label="pyramid-readout-measurement-block-f32";
+        /// Prepare [`PyramidReadoutMeasurementBlockF32`]. Map readout lines and samples
+        /// through the detector geometry before selecting pupil pixels. Use the published
+        /// count to bound both sparse arrays.
         configuration PyramidReadoutMeasurementBlockF32Configuration {
-            detector_size:(usize,usize)=GraphRebuild;region_lines:usize=GraphRebuild;block_lines:usize=GraphRebuild;region_samples:usize=GraphRebuild;
-            detector_origins:Vec<[usize;2]>=GraphRebuild;detector_line_steps:Vec<[i32;2]>=GraphRebuild;detector_sample_steps:Vec<[i32;2]>=GraphRebuild;
-            pupil_size:(usize,usize)=GraphRebuild;pupil_origins:Vec<[usize;2]>=GraphRebuild;pupil_mask:Option<Vec<bool>>=Construction;
-            measurements_schema:String=GraphRebuild;column_indices_schema:String=GraphRebuild;measurement_count_schema:String=GraphRebuild;
+            /// Dimensions of the full detector before region mapping.
+            detector_size:(usize,usize)=GraphRebuild;
+            /// Readout line extents of the detector regions.
+            region_lines:usize=GraphRebuild;
+            /// Readout lines carried by a block.
+            block_lines:usize=GraphRebuild;
+            /// Sample extents of the detector regions.
+            region_samples:usize=GraphRebuild;
+            /// Detector location of the first sample of each region.
+            detector_origins:Vec<[usize;2]>=GraphRebuild;
+            /// Detector displacement per readout line.
+            detector_line_steps:Vec<[i32;2]>=GraphRebuild;
+            /// Detector displacement per successive sample.
+            detector_sample_steps:Vec<[i32;2]>=GraphRebuild;
+            /// Pixel dimensions shared by the pupils.
+            pupil_size:(usize,usize)=GraphRebuild;
+            /// Pupil locations in calibration order.
+            pupil_origins:Vec<[usize;2]>=GraphRebuild;
+            /// Selected locations in the calibrated pupil layout.
+            pupil_mask:Option<Vec<bool>>=Construction;
+            /// Scientific schema identifier for measurements.
+            measurements_schema:String=GraphRebuild;
+            /// Scientific schema identifier for column indices.
+            column_indices_schema:String=GraphRebuild;
+            /// Scientific schema identifier for measurement count.
+            measurement_count_schema:String=GraphRebuild;
         }
         plan=PyramidReadoutMeasurementBlockPlan;workspace=PyramidReadoutMeasurementBlockWorkspace;properties=none;
         dimensions|plan,_workspace|{regions=plan.source().readout().regions().len();lines=plan.source().readout().block_lines();samples=plan.source().readout().region_samples();capacity=plan.source().image().normalization().output_pixel_count();rate=u32::try_from(plan.source().readout().blocks()).map_err(|_|crate::DeclarationPreparationError::Format(crate::FormatError::Rate))?;}

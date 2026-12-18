@@ -1462,6 +1462,10 @@ int main(int argc, char *argv[])
 	test_dense_structured_declaration(argv[1]);
 	test_shack_streaming_declarations(argv[1]);
 	test_pupil_signal_declarations(argv[1]);
+#ifdef SPA_FGN_PREPARE_GROUP_NAME
+	test_private_i4q(argv[1], false);
+	test_private_i4q(argv[1], true);
+#endif
 	test_scc_processing_declarations(argv[1]);
 	test_pyramid_composite_declarations(argv[1]);
 	test_dm_failure_declarations(argv[1]);
@@ -2862,7 +2866,7 @@ int main(int argc, char *argv[])
 		"   label = pdm-command-f32"
 		" config = { actuator_count = 277 command_limits = [ -1.0"
 		" 1.0 ] demanded_schema = \"pipewireao/demanded-pdm-command-f32/1\""
-		"               rate = [ 1000 1 ]  slew_limit = null  initial_current = null  quantization_origin = null  quantization_step = null  dither_seed = null } }"
+		"               rate = [ 1000 1 ]  slew_limit = null  initial_current = null } }"
 		" { type = ndarray name = feedback plugin = \"%s\""
 		"   label = pdm-feedback-to-vdm-f32"
 		" config = { active_vdm_count = 277 full_vdm_count = 277"
@@ -3102,7 +3106,7 @@ int main(int argc, char *argv[])
 		" { type = ndarray name = command plugin = \"%s\""
 		"   label = pdm-command-f32"
 		" config = { actuator_count = 1 command_limits = [ -1.0"
-		" 1.0 ]               rate = [ 1000 1 ]  slew_limit = null  initial_current = null  quantization_origin = null  quantization_step = null  dither_seed = null } }"
+		" 1.0 ]               rate = [ 1000 1 ]  slew_limit = null  initial_current = null } }"
 		"] links = ["
 		" { output = \"measure:slopes\" input = \"reconstruct:slopes\" }"
 		" { output = \"reconstruct:reconstructed\" input = \"integrate:input\" }"

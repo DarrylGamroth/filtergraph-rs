@@ -230,13 +230,13 @@ where
 
         let corrector_count = self.corrector_coordinate_count();
         for corrector_coordinate in 0..corrector_count {
-            let positive_row = 2 * corrector_coordinate * self.measurement_count;
-            let negative_row = positive_row + self.measurement_count;
-            for measurement in 0..self.measurement_count {
-                let difference =
-                    responses[positive_row + measurement] - responses[negative_row + measurement];
+            for (measurement, difference) in
+                response_differences(responses, self.measurement_count, corrector_coordinate)
+                    .enumerate()
+            {
+                let difference = difference?;
                 let coefficient = difference * self.reciprocal_scales[corrector_coordinate];
-                if !difference.is_finite() || !coefficient.is_finite() {
+                if !coefficient.is_finite() {
                     return Err(StructuredInteractionMatrixError::NonFiniteCalculation);
                 }
                 workspace.staged_matrix[measurement * corrector_count + corrector_coordinate] =
@@ -357,14 +357,10 @@ where
         workspace.staged_matrix.fill(T::zero());
         let corrector_count = self.corrector_coordinate_count();
         for row in 0..self.order {
-            let positive_row = 2 * row * self.measurement_count;
-            let negative_row = positive_row + self.measurement_count;
-            for measurement in 0..self.measurement_count {
-                let difference =
-                    responses[positive_row + measurement] - responses[negative_row + measurement];
-                if !difference.is_finite() {
-                    return Err(StructuredInteractionMatrixError::NonFiniteCalculation);
-                }
+            for (measurement, difference) in
+                response_differences(responses, self.measurement_count, row).enumerate()
+            {
+                let difference = difference?;
                 for corrector_coordinate in 0..corrector_count {
                     let base_positive = hadamard_sign_is_positive(row, corrector_coordinate);
                     let signed_difference = if base_positive {
@@ -392,6 +388,23 @@ where
         output.copy_from_slice(&workspace.staged_matrix);
         Ok(())
     }
+}
+
+// Both probe bases store adjacent positive and negative response rows.
+// Check subtraction before applying the basis-specific decoding and scale.
+fn response_differences<T: MatrixElement>(
+    responses: &[T],
+    count: usize,
+    probe: usize,
+) -> impl Iterator<Item = Result<T, StructuredInteractionMatrixError>> + '_ {
+    let (positive, negative) = responses[2 * probe * count..][..2 * count].split_at(count);
+    positive.iter().zip(negative).map(|(&push, &pull)| {
+        let difference = push - pull;
+        difference
+            .is_finite()
+            .then_some(difference)
+            .ok_or(StructuredInteractionMatrixError::NonFiniteCalculation)
+    })
 }
 
 fn validate_preparation<T>(
@@ -496,12 +509,21 @@ where
 
 crate::filtergraph_algorithm! {
     /// Portable Float32 decoder for one complete zonal push/pull response cycle.
+    ///
+    /// See [`ZonalInteractionMatrixF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub ZonalInteractionMatrixF32 {
         label = "zonal-interaction-matrix-f32";
+        /// Prepare [`ZonalInteractionMatrixF32`]. Match response pairs to the zonal probe
+        /// order and amplitudes. Each decoded column corresponds to one corrector coordinate.
         configuration ZonalInteractionMatrixF32Configuration {
+            /// Number of measurements.
             measurement_count: usize = GraphRebuild;
+            /// Probe magnitude per corrector coordinate in command units.
             amplitudes: Vec<f32> = GraphRebuild;
+            /// Scientific schema identifier for response.
             response_schema: String = GraphRebuild;
+            /// Scientific schema identifier for interaction matrix.
             interaction_matrix_schema: String = GraphRebuild;
         }
         plan = ZonalInteractionMatrixPlan<f32>;
@@ -548,12 +570,21 @@ crate::filtergraph_algorithm! {
 
 crate::filtergraph_algorithm! {
     /// Portable Float32 decoder for one complete Hadamard push/pull response cycle.
+    ///
+    /// See [`HadamardInteractionMatrixF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub HadamardInteractionMatrixF32 {
         label = "hadamard-interaction-matrix-f32";
+        /// Prepare [`HadamardInteractionMatrixF32`]. Decode a complete pattern cycle with the
+        /// same Hadamard ordering and coordinate amplitudes used for excitation.
         configuration HadamardInteractionMatrixF32Configuration {
+            /// Number of measurements.
             measurement_count: usize = GraphRebuild;
+            /// Probe magnitude per corrector coordinate in command units.
             amplitudes: Vec<f32> = GraphRebuild;
+            /// Scientific schema identifier for response.
             response_schema: String = GraphRebuild;
+            /// Scientific schema identifier for interaction matrix.
             interaction_matrix_schema: String = GraphRebuild;
         }
         plan = HadamardInteractionMatrixPlan<f32>;

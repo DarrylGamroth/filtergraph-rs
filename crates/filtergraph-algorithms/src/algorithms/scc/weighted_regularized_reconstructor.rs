@@ -457,11 +457,40 @@ impl AlgorithmPlan for SccWeightedRegularizedReconstructionPlan {
 }
 crate::filtergraph_algorithm! {
     /// Dynamic weighted regularized SCC controller reconstruction with bounded PCG.
+    ///
+    /// See [`SccWeightedRegularizedReconstructorF32Configuration`] for preparation and
+    /// coordinate conventions.
+    ///
+    /// For interaction matrix A, diagonal measurement weights W and regularizer L, solve
+    /// (AᵀWA + λLᵀL)x = AᵀWy for controller coordinates x. A zero weight removes a
+    /// measurement. Check the residual norm against the relative tolerance times the right-
+    /// hand-side norm. Exhausting the iteration budget without convergence is a failure.
     pub SccWeightedRegularizedReconstructorF32 {
         label="scc-weighted-regularized-reconstructor-f32";
+        /// Prepare [`SccWeightedRegularizedReconstructorF32`]. Solve the weighted regularized
+        /// system by preconditioned conjugate gradients. Match operator columns to controller
+        /// coordinates and set the iteration budget independently of the relative tolerance.
         configuration SccWeightedRegularizedReconstructorF32Configuration {
-            measurement_count:usize=GraphRebuild;controller_coordinate_count:usize=GraphRebuild;regularization_row_count:usize=GraphRebuild;measurement_schema:String=GraphRebuild;
-            initial_interaction_matrix:Option<Vec<f32>>=Construction;initial_regularization_operator:Option<Vec<f32>>=Construction;regularization:f32=Construction;iterations:usize=Construction;relative_tolerance:f32=Construction;minimum_diagonal:f32=Construction;
+            /// Number of measurements.
+            measurement_count:usize=GraphRebuild;
+            /// Number of controller coordinates.
+            controller_coordinate_count:usize=GraphRebuild;
+            /// Number of regularization rows.
+            regularization_row_count:usize=GraphRebuild;
+            /// Scientific schema identifier for measurement.
+            measurement_schema:String=GraphRebuild;
+            /// Initial map from corrector coordinates to measurements.
+            initial_interaction_matrix:Option<Vec<f32>>=Construction;
+            /// Initial penalty operator with one column per controller coordinate.
+            initial_regularization_operator:Option<Vec<f32>>=Construction;
+            /// Multiplier of the regularization normal matrix.
+            regularization:f32=Construction;
+            /// Solver iteration budget.
+            iterations:usize=Construction;
+            /// Residual norm tolerance relative to the right-hand side.
+            relative_tolerance:f32=Construction;
+            /// Lower bound for the diagonal preconditioner.
+            minimum_diagonal:f32=Construction;
         }
         plan=SccWeightedRegularizedReconstructionPlan;workspace=SccWeightedRegularizedReconstructionWorkspace;properties=none;
         dimensions |plan,_workspace|{measurement_count=plan.measurement_count();controller_count=plan.controller_count();regularization_count=plan.regularization_count();}

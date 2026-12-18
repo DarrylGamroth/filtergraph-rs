@@ -1,0 +1,19 @@
+# Explicit model for the numerical parity fixture.
+modes_schema = "pipewireao/llowfs-modes-f32/1"
+parameters_schema = "pipewireao/ml-llowfs-parameters-f32/1"
+
+[model]
+image_size = [20, 20]
+layers = [
+    { type="convolution", window=[4,4], channels=10, activation="tanh" },
+    { type="convolution", window=[4,4], channels=10, activation="tanh" },
+    { type="max-pool", window=[2,2] },
+    { type="convolution", window=[2,2], channels=20, activation="tanh" },
+    { type="convolution", window=[2,2], channels=20, activation="tanh" },
+    { type="flatten" },
+    { type="dense", outputs=300, activation="relu" },
+    { type="dense", outputs=200, activation="relu" },
+    { type="dense", outputs=100, activation="relu" },
+    { type="dense", outputs=50, activation="relu" },
+    { type="dense", outputs=14, activation="identity" },
+]

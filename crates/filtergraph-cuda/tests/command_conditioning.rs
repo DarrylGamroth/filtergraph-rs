@@ -18,9 +18,6 @@ fn pdm_configuration(count: usize) -> PdmCommandF32Configuration {
         ),
         slew_limit: None,
         initial_current: None,
-        quantization_origin: None,
-        quantization_step: None,
-        dither_seed: None,
         demanded_schema: DEMANDED_PDM_COMMAND_V1.into(),
     }
 }
@@ -45,16 +42,13 @@ fn vector_configuration() -> VectorConditioningF32Configuration {
         ),
         slew_limit: None,
         initial_current: None,
-        quantization_origin: None,
-        quantization_step: None,
-        dither_seed: None,
     }
 }
 
 #[test]
 fn invalid_configurations_fail_before_device_selection() {
     let pdm = PdmCommandF32Configuration {
-        quantization_step: Some(1.0),
+        demanded_schema: "unknown".into(),
         ..pdm_configuration(2)
     };
     let tip_tilt = TipTiltCommandF32Configuration {
@@ -88,7 +82,7 @@ fn invalid_configurations_fail_before_device_selection() {
         CudaCommandConditioning::pdm(device, pdm),
         Err(Error::PdmCommandPreparation(
             DeclarationPreparationError::Algorithm(
-                PdmCommandF32PreparationError::UnsupportedQuantization
+                PdmCommandF32PreparationError::UnsupportedDemandedSchema
             )
         ))
     ));

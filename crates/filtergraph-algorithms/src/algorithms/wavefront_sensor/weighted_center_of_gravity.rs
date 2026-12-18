@@ -1,14 +1,11 @@
 //! Per-pixel dimensionless weighted center of gravity.
-use super::center_of_gravity::{
-    CenterOfGravityPlan, CenterOfGravityPlanError, finish_center_of_gravity,
-};
+use super::center_of_gravity::{CenterOfGravityPlan, CenterOfGravityPlanError};
 use crate::{
     AlgorithmPlan, AlgorithmProperties, NoWorkspace, ProcessError, PropertyAssignment,
     PropertyInfo, PropertyValue,
 };
 use alloc::{sync::Arc, vec::Vec};
 use core::fmt;
-use num_traits::Float;
 
 /// Invalid coordinates, properties, or per-pixel weighted calibration.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -170,33 +167,9 @@ impl AlgorithmPlan for WeightedCenterOfGravityPlan {
         _workspace: &mut Self::Workspace,
         pixels: Self::Input<'input>,
     ) -> Result<(), Self::Error> {
-        if pixels.len() != self.len() {
-            return Err(ProcessError::InputExtent {
-                expected: self.len(),
-                actual: pixels.len(),
-            });
-        }
-        let threshold = self.pixel_threshold();
-        let mut x_moment = 0.0;
-        let mut y_moment = 0.0;
-        let mut measured_flux = 0.0;
-        for (pixel, &value) in pixels.iter().enumerate() {
-            if !value.is_finite() || threshold.is_none_or(|threshold| value >= threshold) {
-                // Round weighting separately; only the moment product and sum
-                // are fused. Nonfinite pixels participate even at zero weight.
-                let weighted_pixel = self.weights[pixel] * value;
-                x_moment = Float::mul_add(weighted_pixel, self.x_coordinates()[pixel], x_moment);
-                y_moment = Float::mul_add(weighted_pixel, self.y_coordinates()[pixel], y_moment);
-                measured_flux += weighted_pixel;
-            }
-        }
-        let measurement = finish_center_of_gravity(
-            x_moment,
-            y_moment,
-            measured_flux,
-            self.reference_centroid(),
-            self.flux_threshold(),
-        );
+        let measurement = self
+            .center_of_gravity
+            .measure_pixels(pixels, Some(&self.weights))?;
         *offset = measurement.centroid_offset;
         *flux = measurement.flux;
         *validity = measurement.validity;
@@ -223,11 +196,20 @@ impl AlgorithmProperties for WeightedCenterOfGravityPlan {
 }
 crate::filtergraph_algorithm! {
     /// Weighted reference-relative centroid, weighted flux, and validity.
+    ///
+    /// See [`WeightedCenterOfGravityF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub WeightedCenterOfGravityF32 {
         label = "weighted-center-of-gravity-f32";
+        /// Prepare [`WeightedCenterOfGravityF32`]. Pair each selected intensity with its own
+        /// coordinate and weight. Interpret the centroid in the supplied coordinate units and
+        /// check validity before use.
         configuration WeightedCenterOfGravityF32Configuration {
+            /// Number of pixels.
             pixel_count: usize = GraphRebuild;
+            /// Coordinate pairs in selected pixel order.
             initial_coordinates: Vec<[f32;2]> = Construction;
+            /// Starting weights aligned with the measurement pixels.
             initial_weights: Vec<f32> = Construction;
         }
         plan = WeightedCenterOfGravityPlan;

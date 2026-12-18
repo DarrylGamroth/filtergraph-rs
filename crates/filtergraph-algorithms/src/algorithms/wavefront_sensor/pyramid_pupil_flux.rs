@@ -115,11 +115,20 @@ impl AlgorithmPlan for PyramidPupilFluxPlan {
 }
 crate::filtergraph_algorithm! {
     /// Four exact Float64 raw detector ADU sums in configured pupil order.
+    ///
+    /// See [`PyramidPupilFluxU16F64Configuration`] for preparation and coordinate
+    /// conventions.
     pub PyramidPupilFluxU16F64 {
         label="pyramid-pupil-flux-u16-f64";
+        /// Prepare [`PyramidPupilFluxU16F64`]. Use the configured pupil rectangles on raw
+        /// detector data. Each sum is in detector ADU and is accumulated in Float64 before
+        /// any pixel calibration.
         configuration PyramidPupilFluxU16F64Configuration {
+            /// Dimensions of a complete input image in pixels.
             image_size:(usize,usize)=GraphRebuild;
+            /// Pixel dimensions shared by the pupils.
             pupil_size:(usize,usize)=GraphRebuild;
+            /// Pupil locations in calibration order.
             pupil_origins:Vec<[usize;2]>=GraphRebuild;
         }
         plan=PyramidPupilFluxPlan;

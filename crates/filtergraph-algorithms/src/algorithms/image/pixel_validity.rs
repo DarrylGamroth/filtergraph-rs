@@ -19,9 +19,18 @@ impl fmt::Display for PixelValidityError {
 impl core::error::Error for PixelValidityError {}
 crate::filtergraph_algorithm! {
     /// Each validity coordinate equals `isfinite(input[i])`.
+    ///
+    /// See [`PixelValidityF32Configuration`] for preparation and coordinate conventions.
     pub PixelValidityF32 {
         label="pixel-validity-f32";
-        configuration PixelValidityF32Configuration { extent:usize=GraphRebuild; input_schema:String=GraphRebuild; }
+        /// Prepare [`PixelValidityF32`]. Preserve the input element order in the Boolean
+        /// mask. Both infinities and NaNs mark individual pixels invalid.
+        configuration PixelValidityF32Configuration {
+            /// Number of elements in a complete sample.
+            extent:usize=GraphRebuild;
+            /// Scientific schema identifier for input.
+            input_schema:String=GraphRebuild;
+        }
         plan=usize;
         workspace=NoWorkspace;
         properties=none;

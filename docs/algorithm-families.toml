@@ -1,0 +1,183 @@
+[[family]]
+name = "Detector calibration and assembly"
+guide = "Use signed calibration for floating samples and unsigned calibration for raw counts. Row offsets locate horizontal strips. Readout ordinals select acquisition blocks. Assemble a frame only for consumers that require one."
+labels = [
+    "pixel-calibration-f32",
+    "pixel-calibration-u16-f32",
+    "pixel-calibration-row-u16-f32",
+    "pixel-calibration-readout-u16-f32",
+    "detector-frame-assembler-f32",
+]
+
+[[family]]
+name = "Selection and centroiding"
+guide = "Use extraction for rectangles, selection for an ordered mask and validity for sample quality. Only use weighted centroiding when the calibration supplies pixel weights."
+labels = [
+    "region-extraction-f32",
+    "pixel-selection-f32",
+    "pixel-validity-f32",
+    "center-of-gravity-f32",
+    "weighted-center-of-gravity-f32",
+]
+
+[[family]]
+name = "Pyramid sensing"
+guide = "Keep I4Q differential signals distinct from normalized pupil pixels. Choose rows for contiguous strips and readout blocks for acquisition order. A partial frame must never replace the committed normalization gain."
+labels = [
+    "pyramid-image-f32",
+    "pyramid-pupil-image-f32",
+    "pyramid-pupil-flux-u16-f64",
+    "pyramid-pixel-row-f32",
+    "pyramid-measurement-block-f32",
+    "pyramid-readout-measurement-block-f32",
+    "pwfs-row-reconstructor-f32",
+    "pwfs-readout-reconstructor-f32",
+]
+
+[[family]]
+name = "Shack–Hartmann sensing"
+guide = "Use an image centroid for complete frames. For progressive processing, emit completed measurements or reconstruct directly. A summary is a separate diagnostic consumer of slopes, flux and validity."
+labels = [
+    "shack-hartmann-image-f32",
+    "shack-hartmann-weighted-centroid-f32",
+    "shack-hartmann-summary-f32",
+    "shack-hartmann-measurement-block-f32",
+    "shack-hartmann-weighted-measurement-block-f32",
+    "shwfs-readout-measurement-block-f32",
+    "shwfs-row-reconstructor-f32",
+    "shwfs-readout-reconstructor-f32",
+]
+
+[[family]]
+name = "Other wavefront sensors"
+guide = "Select by the physical sensing model. For ML-LLOWFS graphs specify the model topology, input schema and output schema explicitly."
+labels = [
+    "bi-o-edge-image-f32",
+    "curvature-paired-channel-f32",
+    "curvature-paired-image-f32",
+    "zernike-pupil-signal-f32",
+    "ml-llowfs-f32",
+]
+
+[[family]]
+name = "Linear reconstruction"
+guide = "Use dense vector reconstruction for a vector in matrix column order. Keep the sensor declarations for their schemas and coordinate conventions. I4Q uses all X followed by all Y. Shack–Hartmann uses successive X/Y pairs. Indexed blocks require progressive reconstruction."
+labels = [
+    "dense-vector-reconstructor-f32",
+    "incremental-dense-reconstructor-f32",
+    "pwfs-reconstructor-f32",
+    "pwfs-pupil-reconstructor-f32",
+    "shwfs-reconstructor-f32",
+    "scc-reconstructor-f32",
+    "pseudo-open-loop-reconstruction-f32",
+]
+
+[[family]]
+name = "SCC sensing and control"
+guide = "Choose individual residual and reconstruction stages when their intermediates are required. Integrated SCC correction also owns exposure checks, sign, bias and command limits. A four-image probe response has a different subtraction order from a single chopped difference."
+labels = [
+    "chopped-image-difference-f32",
+    "chopped-detector-difference-f32",
+    "scc-pixel-residual-f32",
+    "scc-spatial-carrier-demodulation-f32",
+    "scc-weighted-regularized-reconstructor-f32",
+    "scc-push-pull-response-f32",
+    "scc-correction-f32",
+]
+
+[[family]]
+name = "Temporal alignment and filtering"
+guide = "Distinguish delaying a value from averaging an exposure or applying a recursive filter. Preserve the sample identity and reset rules of the selected operation."
+labels = [
+    "frame-delay-f32",
+    "exposure-mean-f32",
+    "biquad-cascade-f32",
+]
+
+[[family]]
+name = "Controllers and allocation"
+guide = "Select the controller by its state equation and validity policy. Allocate a correction to physical coordinates separately from integrating its error."
+labels = [
+    "leaky-integrator-f32",
+    "closed-loop-integrator-f32",
+    "validity-gated-closed-loop-integrator-f32",
+    "closed-loop-correction-f32",
+    "modal-lqg-f32",
+    "corrector-allocation-f32",
+]
+
+[[family]]
+name = "Mirror coordinates and feedback"
+guide = "Choose a transform by its source and destination coordinates. Forward command projection and reverse applied-command feedback have different calibration matrices."
+labels = [
+    "controller-to-vdm-f32",
+    "vdm-to-pdm-f32",
+    "pdm-feedback-to-vdm-f32",
+    "vdm-feedback-to-controller-f32",
+    "vdm-shape-offset-f32",
+    "physical-offset-reference-f32",
+]
+
+[[family]]
+name = "Command conditioning"
+guide = "Use the mirror and tip–tilt command declarations for their physical units. Keep power, stroke and neighbour constraints explicit. A change of limiter placement changes the feedback contract. Configure DAC quantization and dither in the device driver. Use vector conditioning only for generic components with caller-defined schemas."
+labels = [
+    "pdm-command-f32",
+    "tip-tilt-command-f32",
+    "vector-conditioning-f32",
+    "pdm-system-flat-f32",
+    "pdm-engineering-offset-f32",
+    "pdm-command-power-limit-f32",
+    "pdm-stroke-optimization-f32",
+    "inter-actuator-stroke-limit-f32",
+]
+
+[[family]]
+name = "Interaction matrix calibration"
+guide = "Generate positive and negative probes in the calibrated basis. Use the matching zonal or Hadamard decoder. Matched differencing primes both histories together before producing differences."
+labels = [
+    "modal-push-pull-f32",
+    "zonal-push-pull-f32",
+    "hadamard-push-pull-f32",
+    "zonal-interaction-matrix-f32",
+    "hadamard-interaction-matrix-f32",
+    "matched-calibration-differencing-f32",
+    "interaction-matrix-stability-f32",
+]
+
+[[family]]
+name = "DO-CRIME calibration"
+guide = "Distinguish excitation, centered covariance accumulation and the final estimate. Choose open or closed loop according to the acquisition. A rejected sample cannot advance the covariance count."
+labels = [
+    "docrime-excitation-f32",
+    "docrime-binary-excitation-f32",
+    "docrime-covariance-f32",
+    "docrime-open-loop-interaction-matrix-f32",
+    "docrime-closed-loop-interaction-matrix-f32",
+]
+
+[[family]]
+name = "Optical gain"
+guide = "Keep injected dither, estimation, accepted gain updates and application separate. They operate at different stages of the measurement and control cycle."
+labels = [
+    "optical-gain-dither-f32",
+    "optical-gain-estimator-f32",
+    "optical-gain-update-f32",
+    "optical-gain-correction-f32",
+]
+
+[[family]]
+name = "Statistics and spectra"
+guide = "Use array statistics for one sample."
+labels = [
+    "array-statistics-f32",
+]
+
+[[family]]
+name = "Vector utilities"
+guide = "Use a linear combination for multiple scaled inputs and an offset for an additive calibration. Connect readers directly unless an independent buffer is required. Use the explicit copy to establish that ownership boundary."
+labels = [
+    "ndarray-copy-f32",
+    "vector-linear-combination-f32",
+    "vector-offset-f32",
+]

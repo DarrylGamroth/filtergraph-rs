@@ -712,13 +712,21 @@ pub struct VdmToPdmWorkspace<T> {
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 active-VDM to physical-DM projection declaration.
+    /// Float32 active-VDM to physical-DM projection.
+    ///
+    /// See [`VdmToPdmF32Configuration`] for preparation and coordinate conventions.
     pub VdmToPdmF32 {
         label = "vdm-to-pdm-f32";
+        /// Prepare [`VdmToPdmF32`]. Expand active virtual coordinates to the full virtual
+        /// mirror before mapping to physical actuators. The output is a requested command.
         configuration VdmToPdmF32Configuration {
+            /// Active coordinates on the virtual mirror.
             active_vdm_count: usize = GraphRebuild;
+            /// Virtual mirror coordinates including inactive entries.
             full_vdm_count: usize = GraphRebuild;
+            /// Number of physical actuators.
             physical_actuator_count: usize = GraphRebuild;
+            /// Scientific schema identifier for requested.
             requested_schema: Option<String> = GraphRebuild, default = None;
         }
         plan = VdmToPdmPlan<f32>;

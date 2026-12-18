@@ -487,9 +487,15 @@ where
 
 crate::filtergraph_algorithm! {
     /// Portable Float32 source of synchronized modal optical-gain dithers.
+    ///
+    /// See [`OpticalGainDitherF32Configuration`] for preparation and coordinate conventions.
     pub OpticalGainDitherF32 {
         label = "optical-gain-dither-f32";
+        /// Prepare [`OpticalGainDitherF32`]. Keep probe modes synchronized with the
+        /// estimator's phase and window definitions. Reordering modes changes the
+        /// interpretation of the dither vector.
         configuration OpticalGainDitherF32Configuration {
+            /// Modal definitions shared by excitation and demodulation.
             modes: Vec<OpticalGainDitherMode<f32>> = GraphRebuild;
         }
         plan = OpticalGainDitherPlan<f32>;

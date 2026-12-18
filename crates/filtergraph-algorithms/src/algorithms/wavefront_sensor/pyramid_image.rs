@@ -221,6 +221,7 @@ impl PyramidImagePlan {
     /// Prepare fixed signal staging and the reference's 256 reduction lanes.
     pub fn workspace(&self) -> PyramidImageWorkspace {
         PyramidImageWorkspace {
+            component_major: false,
             staged_signal: vec![0.0; 2 * self.selected_count()].into_boxed_slice(),
             normalization_partials: Box::new([0.0; NORMALIZATION_LANES]),
         }
@@ -342,6 +343,13 @@ impl PyramidImagePlan {
         if !(d.is_finite() && d > minimum) {
             return Err(PyramidImageError::InvalidNormalization);
         }
+        // The reference and gain always use public X/Y pairs. Only the
+        // private destination may use the reconstructor's X-then-Y order.
+        let (stride, y_base) = if w.component_major {
+            (1, self.selected_count())
+        } else {
+            (2, 1)
+        };
         let mut finite_signal = true;
         for (i, &offset) in self.selected_offsets.iter().enumerate() {
             let [a, b, c, e] = self.pupil_values(image, offset);
@@ -350,8 +358,8 @@ impl PyramidImagePlan {
             let y = self.optical_gain[2 * i + 1]
                 * (normalized_pupil_difference(a, e, b, c, d) - self.reference_signal[2 * i + 1]);
             finite_signal &= x.is_finite() & y.is_finite();
-            w.staged_signal[2 * i] = x;
-            w.staged_signal[2 * i + 1] = y;
+            w.staged_signal[stride * i] = x;
+            w.staged_signal[stride * i + y_base] = y;
         }
         if !finite_signal {
             return Err(PyramidImageError::NonFiniteOutput);
@@ -364,10 +372,19 @@ impl PyramidImagePlan {
 /// Disposable output staging and fixed normalization reduction lanes.
 #[derive(Clone, Debug)]
 pub struct PyramidImageWorkspace {
+    component_major: bool,
     staged_signal: Box<[f32]>,
     normalization_partials: Box<[f32; NORMALIZATION_LANES]>,
 }
 impl PyramidImageWorkspace {
+    pub(crate) fn select_component_order(&mut self, columns: usize) -> bool {
+        if self.staged_signal.len() != columns {
+            return false;
+        }
+        self.component_major = true;
+        true
+    }
+
     /// Stateless reset retains calibration and has no numerical effect.
     pub fn reset(&mut self) {}
 }
@@ -387,13 +404,30 @@ impl AlgorithmPlan for PyramidImagePlan {
 }
 crate::filtergraph_algorithm! {
     /// Current-frame pyramid I4Q differential signal, with column-major support coordinates.
+    ///
+    /// See [`PyramidImageF32Configuration`] for preparation and coordinate conventions.
     pub PyramidImageF32 {
         label="pyramid-image-f32";
+        /// Prepare [`PyramidImageF32`]. Keep the four pupil origins in calibration order. The
+        /// I4Q support, reference and optical gain must describe the same differential
+        /// signal.
         configuration PyramidImageF32Configuration {
-            image_size:(usize,usize)=GraphRebuild;pupil_size:(usize,usize)=GraphRebuild;
-            pupil_origins:Vec<[usize;2]>=GraphRebuild;i4q_support:Option<Vec<bool>>=Construction;
-            initial_reference_signal:Option<Vec<f32>>=Construction;initial_optical_gain:Option<Vec<f32>>=Construction;
-            normalization_policy:String=GraphRebuild;incidence_flux:f32=Construction;
+            /// Dimensions of a complete input image in pixels.
+            image_size:(usize,usize)=GraphRebuild;
+            /// Pixel dimensions shared by the pupils.
+            pupil_size:(usize,usize)=GraphRebuild;
+            /// Pupil locations in calibration order.
+            pupil_origins:Vec<[usize;2]>=GraphRebuild;
+            /// Pupil locations contributing to the four-quadrant differential signal.
+            i4q_support:Option<Vec<bool>>=Construction;
+            /// Signal zero point in calibrated coordinate order.
+            initial_reference_signal:Option<Vec<f32>>=Construction;
+            /// Starting gain for the calibrated signal.
+            initial_optical_gain:Option<Vec<f32>>=Construction;
+            /// Rule for scaling the signal by illumination.
+            normalization_policy:String=GraphRebuild;
+            /// Incident flux used by the selected normalization policy.
+            incidence_flux:f32=Construction;
         }
         plan=PyramidImagePlan;workspace=PyramidImageWorkspace;properties=none;
         dimensions|plan,_workspace|{image_rows=plan.image_size().0;image_columns=plan.image_size().1;pupil_rows=plan.pupil_size().0;pupil_columns=plan.pupil_size().1;selected=plan.selected_count();}

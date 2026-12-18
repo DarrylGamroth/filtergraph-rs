@@ -224,10 +224,16 @@ where
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 reciprocal optical-gain correction declaration.
+    /// Float32 reciprocal optical-gain correction.
+    ///
+    /// See [`OpticalGainCorrectionF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub OpticalGainCorrectionF32 {
         label = "optical-gain-correction-f32";
+        /// Prepare [`OpticalGainCorrectionF32`]. Match each optical gain to its calibrated
+        /// mode. Keep the gain vector in signal order when updating the correction.
         configuration OpticalGainCorrectionF32Configuration {
+            /// Gain factors in signal order for reciprocal correction.
             optical_gains: Vec<f32> = Construction;
         }
         plan = OpticalGainCorrectionPlan<f32>;

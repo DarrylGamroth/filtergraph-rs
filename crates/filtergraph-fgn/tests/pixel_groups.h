@@ -1,5 +1,57 @@
 /* SPDX-License-Identifier: MIT */
 #ifdef SPA_FGN_PREPARE_GROUP_NAME
+static void test_private_i4q(const char *plugin, bool tap)
+{
+	struct spa_fgn_graph *graph = NULL;
+	char config[4096];
+	int n = snprintf(config, sizeof(config),
+		"{ execution-groups = true nodes = ["
+		" { name = pupil plugin = \"%s\" label = pyramid-image-f32"
+		" config = { image_size = [ 2 4 ] pupil_size = [ 1 2 ]"
+		" pupil_origins = [ [ 0 0 ] [ 1 0 ] [ 1 2 ] [ 0 2 ] ]"
+		" normalization_policy = incidence-flux incidence_flux = 1"
+		" i4q_support = null initial_reference_signal = null initial_optical_gain = null } }"
+		" { name = rec plugin = \"%s\" label = pwfs-reconstructor-f32"
+		" config = { reconstructed_count = 1 selected_coordinate_count = 2"
+		" initial_reconstructor = [ 1 2 4 8 ] reconstructed_schema = test.result/1 } } ]"
+		" links = [ { output = \"pupil:signal\" input = \"rec:signal\" } ]"
+		" inputs = [ \"pupil:image\" \"rec:reconstructor\" ]"
+		" outputs = [ \"rec:reconstructed\" %s ] }",
+		plugin, plugin, tap ? "\"pupil:signal\"" : "");
+	assert(n > 0 && (size_t)n < sizeof(config));
+	assert(spa_fgn_graph_new(config, &graph) == 0);
+	float image[] = { 8, 5, 5, 1, 2, 1, 1, 0 }, matrix[] = { 1, 2, 4, 8 };
+	float result, signal[4];
+	struct raw_test_buffer in, param, out, pairs;
+	struct spa_buffer *inputs[] = { &in.buffer, NULL };
+	struct spa_buffer *outputs[] = { &out.buffer, &pairs.buffer };
+	init_raw_buffer(&in, image, sizeof(image));
+	init_raw_buffer(&param, matrix, sizeof(matrix));
+	init_raw_buffer(&out, &result, sizeof(result));
+	init_raw_buffer(&pairs, signal, sizeof(signal));
+	assert(spa_fgn_graph_activate(graph) == 0);
+	for (unsigned frame = 1; frame <= 4; frame++) {
+		if (frame == 4)
+			assert(spa_fgn_graph_reset(graph) == 0);
+		in.header.seq = frame;
+		image[0] = frame == 2 ? NAN : 8;
+		int res = spa_fgn_graph_process(graph, inputs, 2, outputs, tap ? 2 : 1);
+		if (frame == 2) {
+			assert(res < 0 && out.chunk.size == 0 && result == 76);
+			continue;
+		}
+		assert(res == 0 && out.header.seq == frame);
+		/* Matrix columns are X1 X2 Y1 Y2. An external signal remains paired. */
+		assert(result == 76);
+		if (tap)
+			assert(signal[0] == 10 && signal[1] == 4 && signal[2] == 5 && signal[3] == 5);
+	}
+	/* Successful group admission locks parameters. A fallback cannot pass both cases. */
+	assert(spa_fgn_graph_update_parameter(graph, 1, &param.buffer) == (tap ? 0 : -EBUSY));
+	assert(spa_fgn_graph_deactivate(graph) == 0);
+	spa_fgn_graph_free(graph);
+}
+
 static void test_private_windows(const char *plugin, bool tap)
 {
 	struct spa_fgn_graph *graph = NULL;

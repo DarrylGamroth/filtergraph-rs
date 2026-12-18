@@ -575,19 +575,36 @@ impl IndexedSample {
 
 crate::filtergraph_algorithm! {
     /// Sensor-independent Float32 reconstruction from indexed measurement blocks.
+    ///
+    /// See [`IncrementalDenseReconstructorF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub IncrementalDenseReconstructorF32 {
         label = "incremental-dense-reconstructor-f32";
+        /// Prepare [`IncrementalDenseReconstructorF32`]. Distinguish the full matrix width
+        /// from sparse block capacity. Accumulate the specified number of blocks per sample
+        /// using only each block's counted prefix.
         configuration IncrementalDenseReconstructorF32Configuration {
+            /// Number of measurements.
             measurement_count: usize = GraphRebuild;
+            /// Maximum number of sparse entries per block.
             measurement_block_capacity: usize = GraphRebuild;
+            /// Number of contributions needed for one complete sample.
             blocks_per_sample: usize = GraphRebuild;
+            /// Length of the reconstructed output vector.
             reconstructed_count: usize = GraphRebuild;
+            /// Starting linear map from measurement columns to output rows.
             initial_reconstructor: Option<Vec<f32>> = Construction;
+            /// Scientific schema identifier for measurements.
             measurements_schema: String = GraphRebuild;
+            /// Scientific schema identifier for column indices.
             column_indices_schema: String = GraphRebuild;
+            /// Scientific schema identifier for measurement count.
             measurement_count_schema: String = GraphRebuild;
+            /// Scientific schema identifier for reconstructed.
             reconstructed_schema: String = GraphRebuild;
+            /// Scientific schema identifier for reconstructor.
             reconstructor_schema: String = GraphRebuild;
+            /// Storage representation of the reconstruction coefficients.
             coefficient_storage: String = GraphRebuild, default = String::from("fp32");
         }
         plan = IncrementalDenseReconstructorF32Plan;

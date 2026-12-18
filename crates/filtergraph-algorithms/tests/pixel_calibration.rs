@@ -186,7 +186,22 @@ fn range_local_output_extent_is_checked_before_mutation() {
     let mut output = [-1.0_f32; 2];
     let mut workspace = plan.workspace();
 
+    assert_eq!(
+        plan.process(&mut output, &mut workspace, &raw),
+        Err(ProcessError::OutputExtent {
+            expected: 3,
+            actual: 2
+        })
+    );
     plan.start(&mut workspace).unwrap();
+    // A short local destination is valid, but a local source would lose the detector offset.
+    assert_eq!(
+        plan.process_range_window(&mut output, &mut workspace, &raw[..2], 0..2),
+        Err(ProcessError::InputExtent {
+            expected: 3,
+            actual: 2
+        })
+    );
     assert_eq!(
         plan.process_range_window(&mut output, &mut workspace, &raw, 0..1),
         Err(ProcessError::OutputExtent {
@@ -317,9 +332,10 @@ fn declaration_preserves_mixed_elements_and_named_calibration_planes() {
 fn declaration_rejects_overflow_and_initial_plane_mismatches() {
     use PixelCalibrationU16F32PreparationError::*;
     use core::error::Error;
-    for (image_size, initial_flat, expected, detail) in [
+    for (image_size, initial_flat, initial_background, expected, detail) in [
         (
             (usize::MAX, 2),
+            None,
             None,
             ImageExtentOverflow,
             "image extent overflow",
@@ -327,16 +343,27 @@ fn declaration_rejects_overflow_and_initial_plane_mismatches() {
         (
             (1, 2),
             Some(vec![1.0]),
+            None,
             Calibration(PixelCalibrationError::ExtentMismatch {
                 flat: 1,
                 background: 2,
             }),
             "flat extent 1 does not match background extent 2",
         ),
+        (
+            (1, 2),
+            None,
+            Some(vec![0.0]),
+            Calibration(PixelCalibrationError::ExtentMismatch {
+                flat: 2,
+                background: 1,
+            }),
+            "flat extent 2 does not match background extent 1",
+        ),
     ] {
         let error = PixelCalibrationU16F32::prepare(PixelCalibrationU16F32Configuration {
             initial_flat,
-            initial_background: None,
+            initial_background,
             image_size,
         })
         .err()
@@ -699,4 +726,23 @@ fn row_calibration_reports_invalid_geometry_and_metadata() {
         assert!(error.to_string().contains(detail), "{error}");
         assert_eq!(output, [19.0; 6]);
     }
+}
+
+#[test]
+fn full_frame_checks_calibrated_byte_extent_before_preparing_planes() {
+    // The element count fits usize but the Float32 output would require 2^32 bytes.
+    // Supply both planes so a missed guard cannot cause a large allocation here.
+    let error = PixelCalibrationU16F32::prepare(PixelCalibrationU16F32Configuration {
+        image_size: (32768, 32768),
+        initial_flat: Some(vec![]),
+        initial_background: Some(vec![]),
+    })
+    .err()
+    .unwrap();
+    assert_eq!(
+        error,
+        DeclarationPreparationError::Algorithm(
+            PixelCalibrationU16F32PreparationError::ImageExtentOverflow
+        )
+    );
 }

@@ -186,12 +186,31 @@ impl AlgorithmPlan for BiOEdgeImagePlan {
 }
 crate::filtergraph_algorithm! {
     /// Signature-admitted current-frame Bi-O-edge differential signal.
+    ///
+    /// See [`BiOEdgeImageF32Configuration`] for preparation and coordinate conventions.
     pub BiOEdgeImageF32 {
         label="bi-o-edge-image-f32";
+        /// Prepare [`BiOEdgeImageF32`]. Align pupil origins and support with the calibrated
+        /// reference signal. Use the same flux normalization for calibration and measurement.
         configuration BiOEdgeImageF32Configuration {
-            image_size:(usize,usize)=GraphRebuild;pupil_size:(usize,usize)=GraphRebuild;pupil_origins:Vec<[usize;2]>=GraphRebuild;
-            bi_o_edge_support:Option<Vec<bool>>=Construction;initial_reference_signal:Option<Vec<f32>>=Construction;initial_optical_gain:Option<Vec<f32>>=Construction;
-            normalization_policy:String=GraphRebuild;incidence_flux:f32=Construction;initial_calibration_signature:u64=Construction;
+            /// Dimensions of a complete input image in pixels.
+            image_size:(usize,usize)=GraphRebuild;
+            /// Pixel dimensions shared by the pupils.
+            pupil_size:(usize,usize)=GraphRebuild;
+            /// Pupil locations in calibration order.
+            pupil_origins:Vec<[usize;2]>=GraphRebuild;
+            /// Bi-O-edge locations retained by the calibrated support.
+            bi_o_edge_support:Option<Vec<bool>>=Construction;
+            /// Signal zero point in calibrated coordinate order.
+            initial_reference_signal:Option<Vec<f32>>=Construction;
+            /// Starting gain for the calibrated signal.
+            initial_optical_gain:Option<Vec<f32>>=Construction;
+            /// Rule for scaling the signal by illumination.
+            normalization_policy:String=GraphRebuild;
+            /// Incident flux used by the selected normalization policy.
+            incidence_flux:f32=Construction;
+            /// Identifier tying the starting calibration components together.
+            initial_calibration_signature:u64=Construction;
         }
         plan=BiOEdgeImagePlan;workspace=BiOEdgeImageWorkspace;properties=none;
         dimensions|plan,_workspace|{image_rows=plan.image_size().0;image_columns=plan.image_size().1;pupil_rows=plan.pupil_size().0;pupil_columns=plan.pupil_size().1;selected=plan.selected_count();}

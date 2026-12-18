@@ -27,7 +27,7 @@ struct Buffers {
     parameters: DeviceBuffer<f32>,
     normalize_kernel: Function,
     layers: Vec<Layer>,
-    detector: [u32; 3],
+    detector: [u32; 2],
 }
 
 fn view(buffer: &DeviceBuffer<f32>, range: Range<usize>) -> [u64; 2] {
@@ -115,7 +115,7 @@ fn activation_code(activation: MlLlowfsActivation) -> u32 {
     }
 }
 
-/// Device-resident inference for the legacy preset or a prepared SimpleChains model.
+/// Device-resident inference for a prepared SimpleChains model.
 pub struct CudaMlLlowfs {
     replay: ResidentVector<Buffers>,
     plan: MlLlowfsPlan,
@@ -128,7 +128,6 @@ impl CudaMlLlowfs {
         let model = plan.model();
         let [rows, columns] = model.image_size();
         let input_elements = rows * columns;
-        let legacy = u32::from(model.is_legacy());
         let layers = model.prepared_layers();
         let mut tensor_lengths = [0; 2];
         for (i, layer) in layers.iter().enumerate() {
@@ -166,7 +165,6 @@ impl CudaMlLlowfs {
                                         output[1] as u32,
                                         output[2] as u32,
                                         activation_code(*activation),
-                                        legacy,
                                     ],
                                 )
                             }
@@ -184,13 +182,12 @@ impl CudaMlLlowfs {
                                     output[1] as u32,
                                     window[0] as u32,
                                     window[1] as u32,
-                                    legacy,
                                 ],
                             ),
                             MlLlowfsOperation::Dense(activation) => (
                                 "ml_llowfs_dense_f32",
                                 None,
-                                vec![activation_code(*activation), legacy],
+                                vec![activation_code(*activation)],
                             ),
                         };
                         Ok(Layer {
@@ -218,7 +215,7 @@ impl CudaMlLlowfs {
                     parameters,
                     normalize_kernel: module.load_function("ml_llowfs_normalize_f32")?,
                     layers,
-                    detector: [rows as u32, columns as u32, legacy],
+                    detector: [rows as u32, columns as u32],
                 })
             },
         )?;
