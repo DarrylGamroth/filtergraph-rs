@@ -40,6 +40,8 @@ jobs:
       - uses: julia-actions/setup-julia@da908477b5db94c10ffce8cfea9f2b3b9d5db687 # v3.0.3
         with:
           version: '1.13'
+      - name: Check the algorithm reference
+        run: python3 scripts/generate_algorithm_reference.py --check
       - name: Compare the public catalogs
         run: |
           julia_repo=.julia-filtergraph

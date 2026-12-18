@@ -535,7 +535,7 @@ pub const PYRAMID_OPTICAL_GAIN_V1: &str = "pipewireao/pyramid-optical-gain-f32/1
 /// F32 LLOWFS modal coefficients in the calibrated shared LLOWFS mode order consumed by the modes-to-controlled-VDM projection.
 pub const LLOWFS_MODES_V1: &str = "pipewireao/llowfs-modes-f32/1";
 
-/// Finite F32 SimpleChains parameters in the exact legacy-simplechains-llowfs-v1 model order. This is a sparse prepared artifact rather than a per-frame input.
+/// Finite F32 parameters in the declared LLOWFS model’s SimpleChains order. This is a sparse prepared artifact rather than a per-frame input.
 pub const ML_LLOWFS_PARAMETERS_V1: &str = "pipewireao/ml-llowfs-parameters-f32/1";
 
 /// F32 mask-aware SCC spatial-carrier measurements with all selected real components followed by all selected imaginary components.

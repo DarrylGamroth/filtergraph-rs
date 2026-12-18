@@ -190,7 +190,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let path = std::path::Path::new(&path);
     if conditioning_only {
         let mut results = Vec::new();
-        conditioning::run(&std::fs::read_to_string(path)?, true, &mut results)?;
+        conditioning::run(&std::fs::read_to_string(path)?, &mut results)?;
         print!("{}", toml::to_string(&Results { results })?);
         return Ok(());
     }
@@ -235,7 +235,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
     conditioning::run(
         &std::fs::read_to_string(path.with_file_name("conditioning.toml"))?,
-        false,
         &mut results.results,
     )?;
     pixel_f32::run(

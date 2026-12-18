@@ -542,12 +542,46 @@ fn prepare(
 }
 crate::filtergraph_algorithm! {
     /// Rolling SCC exposure correction with coherent calibration and bounded commands.
+    ///
+    /// See [`SccCorrectionF32Configuration`] for preparation and coordinate conventions.
     pub SccCorrectionF32 {
         label="scc-correction-f32";
+        /// Prepare [`SccCorrectionF32`]. Match exposure duration in nanoseconds and
+        /// coordinate order to the calibrated responses. Apply the configured reconstructor
+        /// sign to the fringed-minus-unfringed convention.
         configuration SccCorrectionF32Configuration {
-            frame_size:(usize,usize)=GraphRebuild;controller_coordinate_count:usize=GraphRebuild;image_schema:String=GraphRebuild;
-            exposure_duration_nanoseconds:i64=Construction;coordinate_order:Vec<usize>=Construction;command_unit:String=Construction;reconstructor_sign:String=Construction;
-            reference_difference:Vec<f32>=Construction;correction_mask:Vec<bool>=Construction;reconstructor:Vec<f32>=Construction;fringed_response:Vec<f32>=Construction;unfringed_response:Vec<f32>=Construction;bias_command:Vec<f32>=Construction;command_limits:(ScalarOrVector<f32>,ScalarOrVector<f32>)=Construction;gain:f32=Construction;pole:f32=Construction;
+            /// Dimensions of a complete exposure in pixels.
+            frame_size:(usize,usize)=GraphRebuild;
+            /// Number of controller coordinates.
+            controller_coordinate_count:usize=GraphRebuild;
+            /// Scientific schema identifier for image.
+            image_schema:String=GraphRebuild;
+            /// Required exposure duration in nanoseconds.
+            exposure_duration_nanoseconds:i64=Construction;
+            /// Ordering of controller coordinates in the calibration.
+            coordinate_order:Vec<usize>=Construction;
+            /// Unit shared by the controller bias and command bounds.
+            command_unit:String=Construction;
+            /// Sign convention for applying the reconstruction.
+            reconstructor_sign:String=Construction;
+            /// Reference in the fringed-minus-unfringed convention.
+            reference_difference:Vec<f32>=Construction;
+            /// Detector pixels retained for correction.
+            correction_mask:Vec<bool>=Construction;
+            /// Map from the masked response into controller coordinates.
+            reconstructor:Vec<f32>=Construction;
+            /// Calibrated controller response for a fringed exposure.
+            fringed_response:Vec<f32>=Construction;
+            /// Calibrated controller response for an unfringed exposure.
+            unfringed_response:Vec<f32>=Construction;
+            /// Baseline command in controller coordinate order.
+            bias_command:Vec<f32>=Construction;
+            /// Allowed command bounds in command units.
+            command_limits:(ScalarOrVector<f32>,ScalarOrVector<f32>)=Construction;
+            /// Multiplier on the incoming correction.
+            gain:f32=Construction;
+            /// Multiplier on the previous state.
+            pole:f32=Construction;
         }
         plan=SccCorrectionPlan;workspace=SccCorrectionExecution;properties=runtime;
         dimensions |plan,_workspace|{rows=plan.calibration.frame_shape.0;columns=plan.calibration.frame_shape.1;coordinates=plan.calibration.bias_command.len();}

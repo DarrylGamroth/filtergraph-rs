@@ -12,6 +12,7 @@ pub(crate) fn f32_detector_elements((rows, columns): (usize, usize)) -> Option<u
 }
 
 mod pixel_calibration;
+pub(crate) use pixel_calibration::calibrated_pixel;
 mod pixel_calibration_f32;
 pub use pixel_calibration_f32::*;
 mod pixel_calibration_readout;

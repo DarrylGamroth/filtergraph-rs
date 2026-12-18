@@ -292,10 +292,6 @@ def compare(rust, julia):
         field_count += len(common)
         for name in sorted(common):
             a, b = rf[name].copy(), jf[name].copy()
-            if label == "ml-llowfs-f32" and name in ("modes_schema", "parameters_schema"):
-                # Rust also decodes the original preset with its implicit schemas.
-                # A model topology in either language requires both explicit bindings.
-                check(f"{label}.{name} preset omission", (a.pop("required"), b.pop("required")), (False, True))
             check(f"{label}.{name}", a, b)
     if problems:
         raise SystemExit("\n".join(problems))

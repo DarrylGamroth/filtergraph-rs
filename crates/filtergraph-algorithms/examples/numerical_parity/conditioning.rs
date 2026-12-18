@@ -17,43 +17,28 @@ struct Fixture {
 }
 type Limits = (ScalarOrVector<f32>, ScalarOrVector<f32>);
 
-#[derive(Default)]
-struct LegacySettings {
-    origin: Option<f32>,
-    step: Option<f32>,
-    seed: Option<u64>,
-}
-
-pub(super) fn run(
-    source: &str,
-    check_legacy: bool,
-    results: &mut Vec<Record>,
-) -> Result<(), Box<dyn Error>> {
+pub(super) fn run(source: &str, results: &mut Vec<Record>) -> Result<(), Box<dyn Error>> {
     let f: Fixture = toml::from_str(source)?;
     trajectory(
         &f,
         "pdm-command-f32",
-        |actuator_count, command_limits, slew_limit, initial_current, legacy| {
+        |actuator_count, command_limits, slew_limit, initial_current| {
             Ok(PdmCommandF32::prepare(PdmCommandF32Configuration {
                 demanded_schema: filtergraph_algorithms::schemas::DEMANDED_PDM_COMMAND_V1.into(),
                 actuator_count,
                 command_limits,
                 slew_limit,
                 initial_current,
-                quantization_origin: legacy.origin,
-                quantization_step: legacy.step,
-                dither_seed: legacy.seed,
             })?)
         },
         PdmCommandF32::process,
         |prepared| prepared.reset(),
-        check_legacy,
         results,
     )?;
     trajectory(
         &f,
         "vector-conditioning-f32",
-        |count, command_limits, slew_limit, initial_current, legacy| {
+        |count, command_limits, slew_limit, initial_current| {
             Ok(VectorConditioningF32::prepare(
                 VectorConditioningF32Configuration {
                     count,
@@ -63,15 +48,11 @@ pub(super) fn run(
                     command_limits,
                     slew_limit,
                     initial_current,
-                    quantization_origin: legacy.origin,
-                    quantization_step: legacy.step,
-                    dither_seed: legacy.seed,
                 },
             )?)
         },
         VectorConditioningF32::process,
         |prepared| prepared.reset(),
-        check_legacy,
         results,
     )
 }
@@ -84,7 +65,6 @@ fn trajectory<P>(
         Limits,
         Option<ScalarOrVector<f32>>,
         Option<Vec<f32>>,
-        LegacySettings,
     ) -> Result<P, Box<dyn Error>>,
     process: impl Fn(
         &mut P,
@@ -93,11 +73,10 @@ fn trajectory<P>(
         &mut [f32],
     ) -> Result<(), DeclarationProcessError<PdmCommandError>>,
     reset: impl Fn(&mut P),
-    check_legacy: bool,
     results: &mut Vec<Record>,
 ) -> Result<(), Box<dyn Error>> {
     let n = f.initial.len();
-    let prepare_scenario = |slew_limit, legacy| {
+    let prepare_scenario = |slew_limit| {
         prepare(
             n,
             (
@@ -106,14 +85,13 @@ fn trajectory<P>(
             ),
             slew_limit,
             Some(f.initial.clone()),
-            legacy,
         )
     };
     for (mode, slew_limit) in [
         ("bounds", None),
         ("slew", Some(ScalarOrVector::Vector(f.slew.clone()))),
     ] {
-        let mut d = prepare_scenario(slew_limit, LegacySettings::default())?;
+        let mut d = prepare_scenario(slew_limit)?;
         let mut out = vec![71.0; n];
         let mut feedback = vec![71.0; n];
         for phase in ["first", "after-reject", "third", "fourth", "reset"] {
@@ -173,7 +151,6 @@ fn trajectory<P>(
         ),
         Some(ScalarOrVector::Scalar(1.0)),
         Some(vec![0.0, -f.overflow_limit]),
-        LegacySettings::default(),
     )?;
     let mut output = [71.0; 2];
     let mut feedback = [-17.0; 2];
@@ -210,54 +187,5 @@ fn trajectory<P>(
         "after-feedback-overflow-feedback".into(),
         feedback.iter().map(|&v| v as f64).collect(),
     );
-    if check_legacy {
-        let slew_limit = Some(ScalarOrVector::Vector(f.slew.clone()));
-        for (name, origin, step) in [
-            ("origin", Some(0.0), None),
-            ("step", None, Some(0.25)),
-            ("grid", Some(0.0), Some(0.25)),
-        ] {
-            let rejected = prepare_scenario(
-                slew_limit.clone(),
-                LegacySettings {
-                    origin,
-                    step,
-                    seed: None,
-                },
-            )
-            .is_err_and(|error| error.to_string().contains("device driver"));
-            if !rejected {
-                return Err(
-                    format!("{label} did not reject legacy {name} with driver guidance").into(),
-                );
-            }
-            record(results, label, format!("legacy-{name}-status"), vec![1.0]);
-        }
-        let mut unseeded = prepare_scenario(slew_limit.clone(), LegacySettings::default())?;
-        let mut seeded = prepare_scenario(
-            slew_limit,
-            LegacySettings {
-                seed: Some(u64::MAX),
-                ..LegacySettings::default()
-            },
-        )?;
-        let (mut demanded, mut feedback) = (vec![0.0; n], vec![0.0; n]);
-        let (mut seeded_demanded, mut seeded_feedback) = (demanded.clone(), feedback.clone());
-        for frame in &f.frames {
-            process(&mut unseeded, frame, &mut demanded, &mut feedback)?;
-            process(
-                &mut seeded,
-                frame,
-                &mut seeded_demanded,
-                &mut seeded_feedback,
-            )?;
-            if demanded != seeded_demanded || feedback != seeded_feedback {
-                return Err(
-                    format!("{label} changed its command or feedback with a legacy seed").into(),
-                );
-            }
-        }
-        record(results, label, "legacy-seed-status".into(), vec![1.0]);
-    }
     Ok(())
 }

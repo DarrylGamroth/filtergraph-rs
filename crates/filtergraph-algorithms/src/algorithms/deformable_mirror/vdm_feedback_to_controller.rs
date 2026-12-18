@@ -178,11 +178,19 @@ where
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 active-VDM feedback to controller-coordinate declaration.
+    /// Float32 active-VDM feedback to controller-coordinate.
+    ///
+    /// See [`VdmFeedbackToControllerF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub VdmFeedbackToControllerF32 {
         label = "vdm-feedback-to-controller-f32";
+        /// Prepare [`VdmFeedbackToControllerF32`]. Map active virtual mirror feedback into
+        /// the controller basis. Match the output length and sign convention to the
+        /// controller feedback input.
         configuration VdmFeedbackToControllerF32Configuration {
+            /// Number of controller commands.
             controller_command_count: usize = GraphRebuild;
+            /// Active coordinates on the virtual mirror.
             active_vdm_count: usize = GraphRebuild;
         }
         plan = VdmFeedbackToControllerPlan<f32>;

@@ -480,14 +480,25 @@ impl BiquadCascadePlan<f32> {
 }
 crate::filtergraph_algorithm! {
     /// CPU Float32 DF2T cascade; valid coefficient replacement clears history.
+    ///
+    /// See [`BiquadCascadeF32Configuration`] for preparation and coordinate conventions.
     pub BiquadCascadeF32 {
         label = "biquad-cascade-f32";
+        /// Prepare [`BiquadCascadeF32`]. Select shared or per-mode coefficients for the
+        /// configured section count. Keep sections in cascade order when replacing
+        /// coefficients.
         configuration BiquadCascadeF32Configuration {
+            /// Number of elements in a complete sample.
             extent: usize = GraphRebuild;
+            /// Number of sections.
             section_count: usize = GraphRebuild;
+            /// Whether each mode has independent coefficients.
             per_mode: bool = GraphRebuild;
+            /// Coefficients used before the first parameter replacement.
             initial_coefficients: Option<Vec<f32>> = Construction;
+            /// Scientific schema identifier for input.
             input_schema: String = GraphRebuild;
+            /// Scientific schema identifier for output.
             output_schema: String = GraphRebuild;
         }
         plan = BiquadCascadePlan<f32>;

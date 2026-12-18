@@ -239,13 +239,23 @@ impl<T: Float + 'static> AlgorithmPlan for FrameDelayPlan<T> {
 
 crate::filtergraph_algorithm! {
     /// Delay a Float32 vector by successful local adoptions; propagate current input metadata.
+    ///
+    /// See [`FrameDelayF32Configuration`] for preparation and coordinate conventions.
     pub FrameDelayF32 {
         label = "frame-delay-f32";
+        /// Prepare [`FrameDelayF32`]. Count delay in successful local adoptions. Supply the
+        /// initial vector in output units for the interval before delayed history is
+        /// available.
         configuration FrameDelayF32Configuration {
+            /// Number of elements in a complete sample.
             extent: usize = GraphRebuild;
+            /// History length in successful local adoptions.
             delay_frames: usize = GraphRebuild;
+            /// Output used before the delay history fills.
             initial_value: f32 = Construction;
+            /// Scientific schema identifier for input.
             input_schema: String = GraphRebuild;
+            /// Scientific schema identifier for output.
             output_schema: String = GraphRebuild;
         }
         plan = FrameDelayPlan<f32>;

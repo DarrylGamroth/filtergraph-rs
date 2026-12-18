@@ -333,12 +333,20 @@ where
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 physical inter-actuator stroke-limit declaration.
+    /// Float32 physical inter-actuator stroke-limit.
+    ///
+    /// See [`InterActuatorStrokeLimitF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub InterActuatorStrokeLimitF32 {
         label = "inter-actuator-stroke-limit-f32";
+        /// Prepare [`InterActuatorStrokeLimitF32`]. Specify actuator pairs as edges and
+        /// assign each pair its maximum absolute command difference in stroke units.
         configuration InterActuatorStrokeLimitF32Configuration {
+            /// Number of actuators.
             actuator_count: usize = GraphRebuild;
+            /// Actuator pairs subject to differential stroke limits.
             edges: Vec<[usize; 2]> = GraphRebuild;
+            /// Maximum absolute stroke difference for each edge.
             max_differences: Vec<f32> = Construction;
         }
         plan = InterActuatorStrokeLimitPlan<f32>;

@@ -167,6 +167,23 @@ fn matrix_elements(rows: usize, columns: usize) -> Result<usize, PreparedGemvErr
         .ok_or(PreparedGemvError::ExtentOverflow)
 }
 
+impl PreparedGemv<f32> {
+    // Keep I4Q's public GEMV plan while sharing extent checks and zero initialization
+    // with the slope and selected-pixel adapters.
+    pub(crate) fn from_sensor_calibration(
+        rows: usize,
+        columns: usize,
+        initial: Option<Vec<f32>>,
+    ) -> Result<Self, PreparedGemvError> {
+        let count = matrix_elements(rows, columns)?;
+        Self::new(
+            rows,
+            columns,
+            initial.unwrap_or_else(|| vec![0.0; count]).into(),
+        )
+    }
+}
+
 impl DenseVectorReconstructorPlan {
     pub(crate) fn from_sensor_calibration(
         rows: usize,
@@ -174,13 +191,20 @@ impl DenseVectorReconstructorPlan {
         storage: &str,
         initial: Option<Vec<f32>>,
     ) -> Result<Self, PreparedGemvError> {
-        let count = matrix_elements(rows, columns)?;
-        let matrix = || initial.unwrap_or_else(|| vec![0.0; count]);
-        match storage {
-            "fp32" => Self::direct(rows, columns, matrix().into()),
-            "fp16" => Self::new(rows, columns, storage, matrix()),
-            _ => Err(PreparedGemvError::InvalidCoefficientStorage),
+        if storage == "fp32" {
+            let dense = PreparedGemv::from_sensor_calibration(rows, columns, initial)?;
+            return Ok(Self::direct(dense));
         }
+        let count = matrix_elements(rows, columns)?;
+        if storage != "fp16" {
+            return Err(PreparedGemvError::InvalidCoefficientStorage);
+        }
+        Self::new(
+            rows,
+            columns,
+            storage,
+            initial.unwrap_or_else(|| vec![0.0; count]),
+        )
     }
 
     pub(crate) fn from_pupil_calibration(
@@ -223,12 +247,12 @@ impl DenseVectorReconstructorPlan {
         })
     }
 
-    fn direct(rows: usize, columns: usize, values: Arc<[f32]>) -> Result<Self, PreparedGemvError> {
-        Ok(Self {
-            rows,
-            columns,
-            coefficients: Coefficients::DirectF32(PreparedGemv::new(rows, columns, values)?),
-        })
+    fn direct(dense: PreparedGemv<f32>) -> Self {
+        Self {
+            rows: dense.rows(),
+            columns: dense.columns(),
+            coefficients: Coefficients::DirectF32(dense),
+        }
     }
 
     fn tip_tilt(rows: usize, values: Arc<[f32]>) -> Result<Self, PreparedGemvError> {
@@ -300,7 +324,8 @@ impl DenseVectorReconstructorPlan {
                 return Self::controller(self.rows, self.columns, Arc::from(values));
             }
             Coefficients::DirectF32(_) => {
-                return Self::direct(self.rows, self.columns, Arc::from(values));
+                return PreparedGemv::new(self.rows, self.columns, Arc::from(values))
+                    .map(Self::direct);
             }
             Coefficients::F32 {
                 detect_structure: true,
@@ -494,15 +519,28 @@ impl DenseVectorReconstructorWorkspace {
 
 crate::filtergraph_algorithm! {
     /// Dense reconstruction without implicit ordering, sign, scale or unit conversion.
+    ///
+    /// See [`DenseVectorReconstructorF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub DenseVectorReconstructorF32 {
         label="dense-vector-reconstructor-f32";
+        /// Prepare [`DenseVectorReconstructorF32`]. Order matrix columns like the input
+        /// vector and rows like the output vector. Bind the coefficient schema to this
+        /// ordering even for compact storage.
         configuration DenseVectorReconstructorF32Configuration {
+            /// Number of inputs.
             input_count:usize=GraphRebuild;
+            /// Number of outputs.
             output_count:usize=GraphRebuild;
+            /// Starting linear map from measurement columns to output rows.
             initial_reconstructor:Option<Vec<f32>>=Construction;
+            /// Scientific schema identifier for input.
             input_schema:String=GraphRebuild;
+            /// Scientific schema identifier for output.
             output_schema:String=GraphRebuild;
+            /// Scientific schema identifier for reconstructor.
             reconstructor_schema:String=GraphRebuild;
+            /// Storage representation of the reconstruction coefficients.
             coefficient_storage:String=GraphRebuild, default=String::from("fp32");
         }
         plan=DenseVectorReconstructorPlan;operation=DenseF32;workspace=DenseVectorReconstructorWorkspace;properties=none;

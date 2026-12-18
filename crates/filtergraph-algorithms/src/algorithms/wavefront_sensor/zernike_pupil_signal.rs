@@ -234,12 +234,26 @@ impl AlgorithmPlan for ZernikePupilSignalPlan {
 }
 crate::filtergraph_algorithm! {
     /// Current-frame normalized reference-relative Zernike pupil signal.
+    ///
+    /// See [`ZernikePupilSignalF32Configuration`] for preparation and coordinate conventions.
     pub ZernikePupilSignalF32 {
         label="zernike-pupil-signal-f32";
+        /// Prepare [`ZernikePupilSignalF32`]. Normalize the supported pupil against the
+        /// reference pupil image. Use an incidence flux consistent with the calibration when
+        /// selecting that normalization.
         configuration ZernikePupilSignalF32Configuration {
-            image_size:(usize,usize)=GraphRebuild;zernike_pupil_support:Option<Vec<bool>>=Construction;
-            initial_reference_pupil_image:Option<Vec<f32>>=Construction;normalization_policy:String=GraphRebuild;
-            incidence_flux:f32=Construction;initial_calibration_signature:u64=Construction;
+            /// Dimensions of a complete input image in pixels.
+            image_size:(usize,usize)=GraphRebuild;
+            /// Pupil locations retained for the normalized Zernike signal.
+            zernike_pupil_support:Option<Vec<bool>>=Construction;
+            /// Starting pupil reference in the calibrated layout.
+            initial_reference_pupil_image:Option<Vec<f32>>=Construction;
+            /// Rule for scaling the signal by illumination.
+            normalization_policy:String=GraphRebuild;
+            /// Incident flux used by the selected normalization policy.
+            incidence_flux:f32=Construction;
+            /// Identifier tying the starting calibration components together.
+            initial_calibration_signature:u64=Construction;
         }
         plan=ZernikePupilSignalPlan;workspace=ZernikePupilSignalWorkspace;properties=none;
         dimensions|plan,_workspace|{rows=plan.image_size().0;columns=plan.image_size().1;selected=plan.selected_count();}

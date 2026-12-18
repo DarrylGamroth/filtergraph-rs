@@ -619,11 +619,19 @@ where
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 closed-loop correction declaration.
+    /// Float32 closed-loop correction.
+    ///
+    /// See [`ClosedLoopCorrectionF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub ClosedLoopCorrectionF32 {
         label = "closed-loop-correction-f32";
+        /// Prepare [`ClosedLoopCorrectionF32`]. Set the hidden basis dimension independently
+        /// of the controller state length. Keep constraint feedback in controller
+        /// coordinates.
         configuration ClosedLoopCorrectionF32Configuration {
+            /// Number of coordinates in the committed state.
             state_length: usize = GraphRebuild;
+            /// Number of hidden modes.
             hidden_mode_count: usize = GraphRebuild;
         }
         plan = ClosedLoopCorrectionPlan<f32>;
@@ -704,9 +712,16 @@ crate::filtergraph_algorithm! {
 
 crate::filtergraph_algorithm! {
     /// Feedback-aware leaky integration without hidden-mode projection ports.
+    ///
+    /// See [`ClosedLoopIntegratorF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub ClosedLoopIntegratorF32 {
         label = "closed-loop-integrator-f32";
+        /// Prepare [`ClosedLoopIntegratorF32`]. Size the state for the controlled
+        /// coordinates. Return constraint feedback in the same basis as the integrated
+        /// residual.
         configuration ClosedLoopIntegratorF32Configuration {
+            /// Number of coordinates in the committed state.
             state_length: usize = GraphRebuild;
         }
         plan = ClosedLoopCorrectionPlan<f32>;
@@ -761,11 +776,20 @@ crate::filtergraph_algorithm! {
 
 crate::filtergraph_algorithm! {
     /// Closed-loop integration held whenever any measurement validity element is false.
+    ///
+    /// See [`ValidityGatedClosedLoopIntegratorF32Configuration`] for preparation and
+    /// coordinate conventions.
     pub ValidityGatedClosedLoopIntegratorF32 {
         label = "validity-gated-closed-loop-integrator-f32";
+        /// Prepare [`ValidityGatedClosedLoopIntegratorF32`]. Size the validity vector
+        /// independently of the controller state. A false entry gates the whole measurement
+        /// update, even when the other entries are true.
         configuration ValidityGatedClosedLoopIntegratorF32Configuration {
+            /// Number of coordinates in the committed state.
             state_length: usize = GraphRebuild;
+            /// Number of flags gating a measurement.
             validity_length: usize = GraphRebuild;
+            /// Scientific schema identifier for validity.
             validity_schema: alloc::string::String = GraphRebuild;
         }
         plan = ClosedLoopCorrectionPlan<f32>;

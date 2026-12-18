@@ -191,9 +191,15 @@ where
 crate::filtergraph_algorithm! {
     /// Portable Float32 PDM engineering-offset addition in µm wavefront.
     /// Connect requested-with-offset to the existing PDM command limiter.
+    ///
+    /// See [`PdmEngineeringOffsetF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub PdmEngineeringOffsetF32 {
         label = "pdm-engineering-offset-f32";
+        /// Prepare [`PdmEngineeringOffsetF32`]. Use physical actuator coordinates for
+        /// engineering offsets and preserve their order when updating the offset.
         configuration PdmEngineeringOffsetF32Configuration {
+            /// Number of actuators.
             actuator_count: usize = Construction;
         }
         plan = PdmEngineeringOffsetPlan<f32>;

@@ -305,28 +305,16 @@ where
         )?;
 
         let status = if workspace.primed {
-            for ((staged, current), previous) in workspace
-                .staged_measurements
-                .iter_mut()
-                .zip(input.measurements)
-                .zip(&workspace.previous_measurements)
-            {
-                *staged = *current - *previous;
-                if !staged.is_finite() {
-                    return Err(MatchedCalibrationDifferencingError::NonFiniteCalculation);
-                }
-            }
-            for ((staged, current), previous) in workspace
-                .staged_corrector_sample
-                .iter_mut()
-                .zip(input.corrector_sample)
-                .zip(&workspace.previous_corrector_sample)
-            {
-                *staged = *current - *previous;
-                if !staged.is_finite() {
-                    return Err(MatchedCalibrationDifferencingError::NonFiniteCalculation);
-                }
-            }
+            stage_difference(
+                &mut workspace.staged_measurements,
+                input.measurements,
+                &workspace.previous_measurements,
+            )?;
+            stage_difference(
+                &mut workspace.staged_corrector_sample,
+                input.corrector_sample,
+                &workspace.previous_corrector_sample,
+            )?;
             MatchedCalibrationDifferencingStatus::Filtered
         } else {
             workspace.staged_measurements.fill(T::zero());
@@ -393,6 +381,20 @@ where
     }
 }
 
+fn stage_difference<T: MatrixElement>(
+    staged: &mut [T],
+    current: &[T],
+    previous: &[T],
+) -> Result<(), MatchedCalibrationDifferencingError> {
+    for ((next, &value), &last) in staged.iter_mut().zip(current).zip(previous) {
+        *next = value - last;
+        if !next.is_finite() {
+            return Err(MatchedCalibrationDifferencingError::NonFiniteCalculation);
+        }
+    }
+    Ok(())
+}
+
 fn validate_input_extent(
     input: MatchedCalibrationDifferencingInputKind,
     expected: usize,
@@ -437,15 +439,27 @@ where
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 matched calibration first-difference declaration.
+    /// Float32 matched calibration first-difference.
+    ///
+    /// See [`MatchedCalibrationDifferencingF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub MatchedCalibrationDifferencingF32 {
         label = "matched-calibration-differencing-f32";
+        /// Prepare [`MatchedCalibrationDifferencingF32`]. Difference both streams over the
+        /// same interval. The first pair establishes history for subsequent measurement and
+        /// corrector differences.
         configuration MatchedCalibrationDifferencingF32Configuration {
+            /// Number of measurements.
             measurement_count: usize = GraphRebuild;
+            /// Number of corrector coordinates.
             corrector_coordinate_count: usize = GraphRebuild;
+            /// Scientific schema identifier for measurements.
             measurements_schema: String = GraphRebuild;
+            /// Scientific schema identifier for corrector sample.
             corrector_sample_schema: String = GraphRebuild;
+            /// Scientific schema identifier for filtered measurements.
             filtered_measurements_schema: String = GraphRebuild;
+            /// Scientific schema identifier for filtered corrector sample.
             filtered_corrector_sample_schema: String = GraphRebuild;
         }
         plan = MatchedCalibrationDifferencingPlan<f32>;

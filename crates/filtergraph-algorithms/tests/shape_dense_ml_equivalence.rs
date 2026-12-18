@@ -112,13 +112,18 @@ fn invalid_shape_dimensions_are_rejected_before_neutral_allocation() {
     }
 }
 
+fn inference_model() -> MlLlowfsPlan {
+    let config: MlLlowfsF32Configuration = toml::from_str(include_str!(
+        "../examples/numerical_parity/ml_llowfs_model.toml"
+    ))
+    .unwrap();
+    assert_eq!(config.model.parameter_count(), 240_584);
+    MlLlowfsPlan::from_model(config.model)
+}
+
 #[test]
 fn ml_model_readiness_parameter_validation_and_reset_keep_output_atomic() {
-    assert!(matches!(
-        MlLlowfsPlan::new("unknown"),
-        Err(MlLlowfsError::Model)
-    ));
-    let p = MlLlowfsPlan::new(ML_LLOWFS_MODEL).unwrap();
+    let p = inference_model();
     let mut w = p.workspace();
     let mut out = [71.0; 14];
     assert_eq!(
@@ -127,11 +132,9 @@ fn ml_model_readiness_parameter_validation_and_reset_keep_output_atomic() {
     );
     assert_eq!(out, [71.0; 14]);
     assert!(p.with_parameters(&[0.0; 1]).is_err());
-    let mut parameters = vec![0.0; ML_LLOWFS_PARAMETER_COUNT];
-    for (i, v) in parameters[ML_LLOWFS_PARAMETER_COUNT - 14..]
-        .iter_mut()
-        .enumerate()
-    {
+    let count = p.model().parameter_count();
+    let mut parameters = vec![0.0; count];
+    for (i, v) in parameters[count - 14..].iter_mut().enumerate() {
         *v = i as f32 - 3.0;
     }
     let p = p.with_parameters(&parameters).unwrap();
@@ -182,15 +185,10 @@ fn ml_topology_requires_both_schemas_and_strict_layer_fields() {
     for field in ["modes_schema", "parameters_schema"] {
         let mut missing = config.clone();
         missing.as_object_mut().unwrap().remove(field);
-        assert!(matches!(
-            MlLlowfsF32::prepare(from_value(missing).unwrap()),
-            Err(DeclarationPreparationError::Algorithm(
-                MlLlowfsError::Schemas
-            ))
-        ));
+        assert!(from_value::<MlLlowfsF32Configuration>(missing).is_err());
         let mut null = config.clone();
         null[field] = serde_json::Value::Null;
-        assert!(MlLlowfsF32::prepare(from_value(null).unwrap()).is_err());
+        assert!(from_value::<MlLlowfsF32Configuration>(null).is_err());
         let mut malformed = config.clone();
         malformed[field] = json!("no-version");
         assert!(matches!(
@@ -234,14 +232,11 @@ fn ml_topology_requires_both_schemas_and_strict_layer_fields() {
     invalid["model"]["unexpected"] = json!(1);
     assert!(from_value::<MlLlowfsF32Configuration>(invalid).is_err());
 
-    let legacy =
-        MlLlowfsF32::prepare(from_value(json!({ "model": ML_LLOWFS_MODEL })).unwrap()).unwrap();
-    assert_eq!(legacy.formats()[0].shape(), &[1, 20, 20]);
-    assert_eq!(legacy.formats()[1].schema(), schemas::LLOWFS_MODES_V1);
-    assert_eq!(
-        legacy.formats()[2].schema(),
-        schemas::ML_LLOWFS_PARAMETERS_V1
-    );
+    let mut preset = json!({
+        "modes_schema": "test/modes/1", "parameters_schema": "test/weights/1"
+    });
+    preset["model"] = json!("legacy-simplechains-llowfs-v1");
+    assert!(from_value::<MlLlowfsF32Configuration>(preset).is_err());
 }
 
 #[test]
@@ -357,9 +352,9 @@ fn acquisition_metadata_preserves_identity_optical_role_and_positive_duration() 
 
 #[test]
 fn ml_cancellation_flux_uses_the_qualified_reference_reduction() {
-    let p = MlLlowfsPlan::new(ML_LLOWFS_MODEL)
-        .unwrap()
-        .with_parameters(&vec![0.0; ML_LLOWFS_PARAMETER_COUNT])
+    let p = inference_model();
+    let p = p
+        .with_parameters(&vec![0.0; p.model().parameter_count()])
         .unwrap();
     let mut w = p.workspace();
     let mut input = vec![1.0; 400];
@@ -663,7 +658,7 @@ fn ml_rectangular_topology_infers_with_column_major_weights() {
         }
         workspace.reset();
     }
-    let other = MlLlowfsPlan::new(ML_LLOWFS_MODEL).unwrap();
+    let other = inference_model();
     assert_eq!(
         plan.process(&mut modes, &mut other.workspace(), &pixels),
         Err(MlLlowfsError::Extent)

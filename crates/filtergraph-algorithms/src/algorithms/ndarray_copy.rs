@@ -66,10 +66,16 @@ impl AlgorithmPlan for NdarrayCopyPlan {
 }
 crate::filtergraph_algorithm! {
     /// Exact Float32 rank-one copy preserving the configured scientific schema and input metadata.
+    ///
+    /// See [`NdarrayCopyF32Configuration`] for preparation and coordinate conventions.
     pub NdarrayCopyF32 {
         label = "ndarray-copy-f32";
+        /// Prepare [`NdarrayCopyF32`]. Use the same extent and scientific schema on both
+        /// sides of the copy. No change of units or coordinate order is performed.
         configuration NdarrayCopyF32Configuration {
+            /// Number of elements in a complete sample.
             extent: usize = GraphRebuild;
+            /// Scientific identifier shared by input and output.
             schema: String = GraphRebuild;
         }
         plan = NdarrayCopyPlan;

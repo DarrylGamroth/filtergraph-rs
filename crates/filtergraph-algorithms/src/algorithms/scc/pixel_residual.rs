@@ -190,6 +190,9 @@ impl<T: Float + 'static> AlgorithmPlan for SccPixelResidualPlan<T> {
     type Output<'a> = (&'a mut [T], &'a mut [bool], &'a mut T);
     type Workspace = NoWorkspace;
     type Error = SccPixelResidualError;
+    /// On a complete pair compare the valid count to the prepared integer minimum.
+    /// The rounded fraction may equal the threshold even on failure. Check the result
+    /// before using any output.
     fn process<'input, 'output>(
         &self,
         (residuals, selected_validity, fraction): Self::Output<'output>,
@@ -255,11 +258,27 @@ fn validate_f32_pixel_count(pixel_count: usize) -> Result<(), SccPixelResidualPl
 
 crate::filtergraph_algorithm! {
     /// Ordered SCC reference subtraction, selected validity, and complete-pair acceptance.
+    ///
+    /// A complete pair requires at least ceil(Float64(minimum_valid_fraction) ×
+    /// selected_count) valid pixels, using the stored threshold. With Float32 0.8 and ten
+    /// selected pixels, nine are required. Eight can report 0.8 and still fail. Check
+    /// processing status before consuming outputs.
     pub SccPixelResidualF32 {
         label="scc-pixel-residual-f32";
+        /// Prepare [`SccPixelResidualF32`]. A complete pair requires at least
+        /// ceil(Float64(minimum_valid_fraction) × selected_count) valid pixels, using the
+        /// stored threshold. With Float32 0.8 and ten selected pixels, nine are required.
+        /// Eight can report 0.8 and still fail. Check processing status before consuming
+        /// outputs.
         configuration SccPixelResidualF32Configuration {
-            pixel_count:usize=GraphRebuild;mask:Vec<bool>=GraphRebuild;
-            initial_reference_image:Option<Vec<f32>>=Construction;minimum_valid_fraction:f32=Construction;
+            /// Number of pixels.
+            pixel_count:usize=GraphRebuild;
+            /// Pixels selected in input order.
+            mask:Vec<bool>=GraphRebuild;
+            /// Reference in full image order before pixel selection.
+            initial_reference_image:Option<Vec<f32>>=Construction;
+            /// Required share of valid selected samples.
+            minimum_valid_fraction:f32=Construction;
         }
         plan=SccPixelResidualPlan<f32>;workspace=NoWorkspace;properties=none;
         dimensions |plan,_workspace| {pixel_count=plan.pixel_count();selected_count=plan.selected_count();}

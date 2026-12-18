@@ -15,7 +15,7 @@ pub use progressive_matrix_vector::{
     PreparedProgressiveGemv, PreparedProgressiveGemvError, ProgressiveGemvError,
 };
 
-pub(crate) use gemv::{multiply_add, multiply_row_major};
+pub(crate) use gemv::{accumulate_columns, multiply_row_major, pack_columns};
 
 pub use incremental_dense_reconstruction::{
     IncrementalDenseReconstructionError, IncrementalDenseReconstructionExecutionError,

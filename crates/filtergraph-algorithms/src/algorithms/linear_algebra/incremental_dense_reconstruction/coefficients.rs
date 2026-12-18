@@ -1,6 +1,6 @@
 use super::super::scaled_half::ScaledHalf;
-use crate::{MatrixElement, PreparedGemv, PreparedGemvError, multiply_add};
-use alloc::{sync::Arc, vec::Vec};
+use crate::{MatrixElement, PreparedGemv, PreparedGemvError, accumulate_columns, pack_columns};
+use alloc::sync::Arc;
 
 /// Column products used by indexed reconstruction, after bounds and coverage validation.
 pub trait ColumnProduct {
@@ -22,15 +22,10 @@ pub struct DenseColumns<T> {
 }
 impl<T: MatrixElement> DenseColumns<T> {
     pub(super) fn new(reconstructor: PreparedGemv<T>) -> Self {
-        let mut by_column = Vec::with_capacity(reconstructor.matrix().len());
-        for column in 0..reconstructor.columns() {
-            for row in 0..reconstructor.rows() {
-                by_column.push(reconstructor.matrix()[row * reconstructor.columns() + column]);
-            }
-        }
+        let by_column = pack_columns(&reconstructor, 0..reconstructor.columns());
         Self {
             reconstructor,
-            by_column: Arc::from(by_column),
+            by_column,
         }
     }
 }
@@ -45,42 +40,15 @@ impl<T: MatrixElement> ColumnProduct for DenseColumns<T> {
     ) {
         let rows = self.reconstructor.rows();
         let last_output = first_output + output.len();
-        let mut first = 0;
-        // Keep the accumulator in registers across four columns. Apply their
-        // fused updates in the same order as the single-column path.
-        while columns.len() - first >= 4 {
-            let input = |index: usize| {
-                let start = columns[index] as usize * rows;
-                &self.by_column[start + first_output..start + last_output]
-            };
-            let (a, b, c, d) = (
-                input(first),
-                input(first + 1),
-                input(first + 2),
-                input(first + 3),
-            );
-            let (wa, wb, wc, wd) = (
-                measurements[first],
-                measurements[first + 1],
-                measurements[first + 2],
-                measurements[first + 3],
-            );
-            for ((((out, &a), &b), &c), &d) in output.iter_mut().zip(a).zip(b).zip(c).zip(d) {
-                let z = a.mul_add(wa, *out);
-                let z = b.mul_add(wb, z);
-                let z = c.mul_add(wc, z);
-                *out = d.mul_add(wd, z);
-            }
-            first += 4;
-        }
-        for index in first..columns.len() {
+        accumulate_columns(output, columns.len(), |index| {
             let start = columns[index] as usize * rows;
-            multiply_add(
+            (
                 measurements[index],
-                &self.by_column[start + first_output..start + last_output],
-                output,
-            );
-        }
+                self.by_column[start + first_output..start + last_output]
+                    .iter()
+                    .copied(),
+            )
+        });
     }
 }
 

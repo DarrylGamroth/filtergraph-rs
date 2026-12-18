@@ -665,8 +665,6 @@ pub enum PdmCommandF32PreparationError {
     Plan(PdmCommandPlanError),
     /// The initial physical command cannot prepare compatible state.
     Workspace(PdmCommandWorkspaceError),
-    /// Legacy graph configuration selected device quantization.
-    UnsupportedQuantization,
     /// The demanded schema is not a supported physical actuator command schema.
     UnsupportedDemandedSchema,
 }
@@ -677,9 +675,6 @@ impl fmt::Display for PdmCommandF32PreparationError {
             Self::ConfigurationExtent(error) => error.fmt(formatter),
             Self::Plan(error) => error.fmt(formatter),
             Self::Workspace(error) => error.fmt(formatter),
-            Self::UnsupportedQuantization => formatter.write_str(
-                "Configure DAC quantization and dither in the device driver. Omit quantization_origin and quantization_step or set both to null.",
-            ),
             Self::UnsupportedDemandedSchema => {
                 formatter.write_str("unsupported physical actuator command schema")
             }
@@ -719,21 +714,49 @@ impl PdmCommandF32Workspace {
     pub fn initial_current(&self) -> &[f32] {
         &self.initial_current
     }
+
+    fn process(
+        &mut self,
+        plan: &PdmCommandPlan<f32>,
+        requested: &[f32],
+        demanded: &mut [f32],
+        constraint_feedback: &mut [f32],
+    ) -> Result<(), PdmCommandError> {
+        plan.process(
+            PdmCommandOutput {
+                demanded,
+                constraint_feedback,
+            },
+            &mut self.algorithm,
+            PdmCommandInput { requested },
+        )
+    }
+
+    fn reset(&mut self) {
+        self.algorithm.restore_prepared(&self.initial_current);
+    }
 }
 
 crate::filtergraph_algorithm! {
     /// Condition a physical-DM command in the units selected by `demanded_schema`.
     /// Requested command, limits, initial current and feedback use those units.
+    ///
+    /// See [`PdmCommandF32Configuration`] for preparation and coordinate conventions.
     pub PdmCommandF32 {
         label = "pdm-command-f32";
+        /// Prepare [`PdmCommandF32`]. Use command units for stroke, slew and initial current.
+        /// Constraint feedback is requested minus demanded. It does not measure the command
+        /// applied by a device.
         configuration PdmCommandF32Configuration {
+            /// Number of actuators.
             actuator_count: usize = GraphRebuild;
+            /// Allowed command bounds in command units.
             command_limits: (ScalarOrVector<f32>, ScalarOrVector<f32>) = Construction;
+            /// Permitted change in command per update.
             slew_limit: Option<ScalarOrVector<f32>> = Construction;
+            /// Starting command used to evaluate the first slew constraint.
             initial_current: Option<Vec<f32>> = Construction;
-            quantization_origin: Option<f32> = Construction, default = None;
-            quantization_step: Option<f32> = Construction, default = None;
-            dither_seed: Option<u64> = Construction, default = None;
+            /// Scientific schema identifier for demanded.
             demanded_schema: String = GraphRebuild, default = String::from(DEMANDED_PDM_COMMAND_V1);
         }
         plan = PdmCommandPlan<f32>;
@@ -762,38 +785,18 @@ crate::filtergraph_algorithm! {
             if pdm_command_schemas(&configuration.demanded_schema).is_none() {
                 return Err(PdmCommandF32PreparationError::UnsupportedDemandedSchema);
             }
-            prepare_pdm_command(configuration)
+            prepare_command_limits(
+                configuration.actuator_count, configuration.command_limits,
+                configuration.slew_limit, configuration.initial_current,
+            )
         }
         prepare_error = PdmCommandF32PreparationError;
         process |plan, workspace| {
-            plan.process(
-                PdmCommandOutput {
-                    demanded,
-                    constraint_feedback,
-                },
-                &mut workspace.algorithm,
-                PdmCommandInput { requested },
-            )
+            workspace.process(plan, requested, demanded, constraint_feedback)
         }
         process_error = PdmCommandError;
-        reset |_plan, workspace| {
-            workspace.algorithm.restore_prepared(&workspace.initial_current);
-        }
+        reset |_plan, workspace| { workspace.reset(); }
     }
-}
-
-fn prepare_pdm_command(
-    configuration: PdmCommandF32Configuration,
-) -> Result<(PdmCommandPlan<f32>, PdmCommandF32Workspace), PdmCommandF32PreparationError> {
-    if configuration.quantization_origin.is_some() || configuration.quantization_step.is_some() {
-        return Err(PdmCommandF32PreparationError::UnsupportedQuantization);
-    }
-    prepare_command_limits(
-        configuration.actuator_count,
-        configuration.command_limits,
-        configuration.slew_limit,
-        configuration.initial_current,
-    )
 }
 
 fn prepare_command_limits(
@@ -825,11 +828,19 @@ fn prepare_command_limits(
 crate::filtergraph_algorithm! {
     /// Condition the normalized-pupil (X, Y) tip/tilt OPD coefficients in metres.
     /// Constraint feedback is requested minus demanded in the same basis.
+    ///
+    /// See [`TipTiltCommandF32Configuration`] for preparation and coordinate conventions.
     pub TipTiltCommandF32 {
         label = "tip-tilt-command-f32";
+        /// Prepare [`TipTiltCommandF32`]. Set initial position and slew in the same two-axis
+        /// convention as the stroke bounds. Each accepted command supplies the next slew
+        /// reference.
         configuration TipTiltCommandF32Configuration {
+            /// Allowed command bounds in command units.
             command_limits: (ScalarOrVector<f32>, ScalarOrVector<f32>) = Construction;
+            /// Permitted change in command per update.
             slew_limit: Option<ScalarOrVector<f32>> = Construction;
+            /// Starting command used to evaluate the first slew constraint.
             initial_current: Option<Vec<f32>> = Construction;
         }
         plan = PdmCommandPlan<f32>;
@@ -857,16 +868,10 @@ crate::filtergraph_algorithm! {
         }
         prepare_error = PdmCommandF32PreparationError;
         process |plan, workspace| {
-            plan.process(
-                PdmCommandOutput { demanded, constraint_feedback },
-                &mut workspace.algorithm,
-                PdmCommandInput { requested },
-            )
+            workspace.process(plan, requested, demanded, constraint_feedback)
         }
         process_error = PdmCommandError;
-        reset |_plan, workspace| {
-            workspace.algorithm.restore_prepared(&workspace.initial_current);
-        }
+        reset |_plan, workspace| { workspace.reset(); }
     }
 }
 
@@ -902,19 +907,28 @@ impl From<PdmCommandF32PreparationError> for VectorConditioningPreparationError 
 }
 crate::filtergraph_algorithm! {
     /// Condition an ordered same-unit vector without inferring device semantics.
+    ///
+    /// See [`VectorConditioningF32Configuration`] for preparation and coordinate conventions.
     pub VectorConditioningF32 {
         label = "vector-conditioning-f32";
+        /// Prepare [`VectorConditioningF32`]. Set stroke and slew limits in the
+        /// same units as the requested vector. The initial current supplies the starting
+        /// point for slew limiting.
         configuration VectorConditioningF32Configuration {
+            /// Length of each conditioned command vector.
             count: usize = GraphRebuild;
+            /// Scientific schema identifier for requested.
             requested_schema: alloc::string::String = GraphRebuild;
+            /// Scientific schema identifier for demanded.
             demanded_schema: alloc::string::String = GraphRebuild;
+            /// Scientific schema identifier for feedback.
             feedback_schema: alloc::string::String = GraphRebuild;
+            /// Allowed command bounds in command units.
             command_limits: (ScalarOrVector<f32>, ScalarOrVector<f32>) = Construction;
+            /// Permitted change in command per update.
             slew_limit: Option<ScalarOrVector<f32>> = Construction;
+            /// Starting command used to evaluate the first slew constraint.
             initial_current: Option<Vec<f32>> = Construction;
-            quantization_origin: Option<f32> = Construction, default = None;
-            quantization_step: Option<f32> = Construction, default = None;
-            dither_seed: Option<u64> = Construction, default = None;
         }
         plan = PdmCommandPlan<f32>;
         workspace = PdmCommandF32Workspace;
@@ -939,22 +953,16 @@ crate::filtergraph_algorithm! {
             {
                 return Err(VectorConditioningPreparationError::MirrorCommandUnits);
             }
-            Ok(prepare_pdm_command(PdmCommandF32Configuration {
-            actuator_count: configuration.count,
-            demanded_schema: configuration.demanded_schema,
-            slew_limit: configuration.slew_limit,
-            initial_current: configuration.initial_current,
-            quantization_origin: configuration.quantization_origin,
-            quantization_step: configuration.quantization_step,
-            dither_seed: configuration.dither_seed,
-            command_limits: (configuration.command_limits.0, configuration.command_limits.1),
-        })?)
+            Ok(prepare_command_limits(
+                configuration.count, configuration.command_limits,
+                configuration.slew_limit, configuration.initial_current,
+            )?)
         }
         prepare_error = VectorConditioningPreparationError;
         process |plan, workspace| {
-            plan.process(PdmCommandOutput{demanded,constraint_feedback},&mut workspace.algorithm,PdmCommandInput{requested})
+            workspace.process(plan, requested, demanded, constraint_feedback)
         }
         process_error = PdmCommandError;
-        reset |_plan, workspace| { workspace.algorithm.restore_prepared(&workspace.initial_current); }
+        reset |_plan, workspace| { workspace.reset(); }
     }
 }

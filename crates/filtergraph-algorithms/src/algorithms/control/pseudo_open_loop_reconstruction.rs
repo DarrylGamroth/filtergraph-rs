@@ -632,19 +632,35 @@ where
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 pseudo-open-loop reconstruction declaration.
+    /// Float32 pseudo-open-loop reconstruction.
+    ///
+    /// See [`PseudoOpenLoopReconstructionF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub PseudoOpenLoopReconstructionF32 {
         label = "pseudo-open-loop-reconstruction-f32";
+        /// Prepare [`PseudoOpenLoopReconstructionF32`]. Map the exposure-associated corrector
+        /// shape into measurement space before reconstruction. Match the separate
+        /// corrector-to-error map to residual coordinates.
         configuration PseudoOpenLoopReconstructionF32Configuration {
+            /// Number of measurements.
             measurement_count: usize = GraphRebuild;
+            /// Number of corrector shapes.
             corrector_shape_count: usize = GraphRebuild;
+            /// Number of residual errors.
             residual_error_count: usize = GraphRebuild;
+            /// Initial map from corrector coordinates to measurements.
             initial_interaction_matrix: Option<Vec<f32>> = Construction;
+            /// Starting linear map from measurement columns to output rows.
             initial_reconstructor: Option<Vec<f32>> = Construction;
+            /// Starting map from corrector shape to error coordinates.
             initial_corrector_to_error: Option<Vec<f32>> = Construction;
+            /// Scientific schema identifier for residual measurements.
             residual_measurements_schema: String = GraphRebuild;
+            /// Scientific schema identifier for corrector shape.
             corrector_shape_schema: String = GraphRebuild;
+            /// Scientific schema identifier for pseudo open loop measurements.
             pseudo_open_loop_measurements_schema: String = GraphRebuild;
+            /// Scientific schema identifier for residual error.
             residual_error_schema: String = GraphRebuild;
         }
         plan = PseudoOpenLoopReconstructionPlan<f32>;

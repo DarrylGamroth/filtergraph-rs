@@ -1,12 +1,7 @@
 use super::MlLlowfsError;
-use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::ops::Range;
 use serde::{Deserialize, Deserializer, de::Error as _};
-
-/// Number of parameters in `legacy-simplechains-llowfs-v1`.
-pub const ML_LLOWFS_PARAMETER_COUNT: usize = 240_584;
-/// Name of the compatibility preset for existing Rust graphs.
-pub const ML_LLOWFS_MODEL: &str = "legacy-simplechains-llowfs-v1";
 
 /// Supported activations for SimpleChains convolution and dense layers.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
@@ -88,7 +83,6 @@ pub struct MlLlowfsModel {
     image_size: [usize; 2],
     mode_count: usize,
     parameter_count: usize,
-    pub(super) legacy: bool,
     pub(super) input_elements: usize,
     pub(super) tensor_elements: [usize; 2],
     pub(super) layers: Arc<[Layer]>,
@@ -256,7 +250,6 @@ impl MlLlowfsModel {
             image_size,
             mode_count,
             parameter_count,
-            legacy: false,
             input_elements,
             tensor_elements,
             layers: prepared.into(),
@@ -282,86 +275,17 @@ impl MlLlowfsModel {
     pub fn prepared_layers(&self) -> &[Layer] {
         &self.layers
     }
-
-    #[doc(hidden)]
-    pub const fn is_legacy(&self) -> bool {
-        self.legacy
-    }
-
-    pub(super) fn preset(name: &str) -> Result<Self, MlLlowfsError> {
-        if name != ML_LLOWFS_MODEL {
-            return Err(MlLlowfsError::Model);
-        }
-        use MlLlowfsActivation::{Identity, Relu, Tanh};
-        use MlLlowfsLayer::{Convolution, Dense, Flatten, MaxPool};
-        let mut model = Self::new(
-            [20, 20],
-            &[
-                Convolution {
-                    window: [4, 4],
-                    channels: 10,
-                    activation: Tanh,
-                },
-                Convolution {
-                    window: [4, 4],
-                    channels: 10,
-                    activation: Tanh,
-                },
-                MaxPool { window: [2, 2] },
-                Convolution {
-                    window: [2, 2],
-                    channels: 20,
-                    activation: Tanh,
-                },
-                Convolution {
-                    window: [2, 2],
-                    channels: 20,
-                    activation: Tanh,
-                },
-                Flatten,
-                Dense {
-                    outputs: 300,
-                    activation: Relu,
-                },
-                Dense {
-                    outputs: 200,
-                    activation: Relu,
-                },
-                Dense {
-                    outputs: 100,
-                    activation: Relu,
-                },
-                Dense {
-                    outputs: 50,
-                    activation: Relu,
-                },
-                Dense {
-                    outputs: 14,
-                    activation: Identity,
-                },
-            ],
-        )?;
-        debug_assert_eq!(model.parameter_count, ML_LLOWFS_PARAMETER_COUNT);
-        model.legacy = true;
-        Ok(model)
-    }
 }
 
 impl<'de> Deserialize<'de> for MlLlowfsModel {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(untagged, deny_unknown_fields)]
-        enum Model {
-            Preset(String),
-            Topology {
-                image_size: [usize; 2],
-                layers: Vec<MlLlowfsLayer>,
-            },
+        #[serde(deny_unknown_fields)]
+        struct Topology {
+            image_size: [usize; 2],
+            layers: Vec<MlLlowfsLayer>,
         }
-        match Model::deserialize(deserializer)? {
-            Model::Preset(name) => Self::preset(&name),
-            Model::Topology { image_size, layers } => Self::new(image_size, &layers),
-        }
-        .map_err(D::Error::custom)
+        let topology = Topology::deserialize(deserializer)?;
+        Self::new(topology.image_size, &topology.layers).map_err(D::Error::custom)
     }
 }

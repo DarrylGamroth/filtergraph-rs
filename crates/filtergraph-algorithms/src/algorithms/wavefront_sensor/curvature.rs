@@ -451,13 +451,33 @@ impl AlgorithmPlan for CurvaturePairedChannelPlan {
 }
 crate::filtergraph_algorithm! {
     /// Paired defocus image reduced to full-grid curvature signal.
+    ///
+    /// See [`CurvaturePairedImageF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub CurvaturePairedImageF32 {
         label="curvature-paired-image-f32";
+        /// Prepare [`CurvaturePairedImageF32`]. Place both branch rectangles in detector
+        /// coordinates. Swapping the positive and negative origins reverses the differential
+        /// convention.
         configuration CurvaturePairedImageF32Configuration {
-            image_size:(usize,usize)=GraphRebuild;signal_size:(usize,usize)=GraphRebuild;branch_size:(usize,usize)=GraphRebuild;
-            positive_branch_origin:[usize;2]=GraphRebuild;negative_branch_origin:[usize;2]=GraphRebuild;
-            curvature_support:Option<Vec<bool>>=Construction;initial_reference_signal:Option<Vec<f32>>=Construction;
-            initial_branch_scales:Option<Vec<f32>>=Construction;initial_calibration_signature:u64=Construction;
+            /// Dimensions of a complete input image in pixels.
+            image_size:(usize,usize)=GraphRebuild;
+            /// Dimensions of the calibrated differential output.
+            signal_size:(usize,usize)=GraphRebuild;
+            /// Pixel dimensions of each curvature branch.
+            branch_size:(usize,usize)=GraphRebuild;
+            /// Detector location of the positive branch rectangle.
+            positive_branch_origin:[usize;2]=GraphRebuild;
+            /// Detector location of the negative branch rectangle.
+            negative_branch_origin:[usize;2]=GraphRebuild;
+            /// Locations contributing to the calibrated curvature signal.
+            curvature_support:Option<Vec<bool>>=Construction;
+            /// Signal zero point in calibrated coordinate order.
+            initial_reference_signal:Option<Vec<f32>>=Construction;
+            /// Starting scale factors in branch order.
+            initial_branch_scales:Option<Vec<f32>>=Construction;
+            /// Identifier tying the starting calibration components together.
+            initial_calibration_signature:u64=Construction;
         }
         plan=CurvaturePairedImagePlan;workspace=CurvaturePairedSignalWorkspace;properties=none;
         dimensions|plan,_workspace|{input_rows=plan.image_size().0;input_columns=plan.image_size().1;rows=plan.signal_size().0;columns=plan.signal_size().1;count=rows*columns;}
@@ -480,13 +500,35 @@ crate::filtergraph_algorithm! {
 }
 crate::filtergraph_algorithm! {
     /// Paired branch-by-channel input mapped to full-grid curvature signal.
+    ///
+    /// See [`CurvaturePairedChannelF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub CurvaturePairedChannelF32 {
         label="curvature-paired-channel-f32";
+        /// Prepare [`CurvaturePairedChannelF32`]. Select positive and negative rows in the
+        /// channel layout before applying branch scales. Keep channel offsets aligned with
+        /// the support.
         configuration CurvaturePairedChannelF32Configuration {
-            input_branch_rows:usize=GraphRebuild;input_channels:usize=GraphRebuild;signal_size:(usize,usize)=GraphRebuild;
-            positive_branch_row:usize=GraphRebuild;negative_branch_row:usize=GraphRebuild;channel_offsets:Vec<usize>=GraphRebuild;
-            curvature_support:Option<Vec<bool>>=Construction;initial_reference_signal:Option<Vec<f32>>=Construction;
-            initial_branch_scales:Option<Vec<f32>>=Construction;initial_calibration_signature:u64=Construction;
+            /// Row extent of the paired channel input.
+            input_branch_rows:usize=GraphRebuild;
+            /// Channel extent of the paired input.
+            input_channels:usize=GraphRebuild;
+            /// Dimensions of the calibrated differential output.
+            signal_size:(usize,usize)=GraphRebuild;
+            /// Row supplying the positive curvature contribution.
+            positive_branch_row:usize=GraphRebuild;
+            /// Row supplying the negative curvature contribution.
+            negative_branch_row:usize=GraphRebuild;
+            /// Channel locations relative to the branch layout.
+            channel_offsets:Vec<usize>=GraphRebuild;
+            /// Locations contributing to the calibrated curvature signal.
+            curvature_support:Option<Vec<bool>>=Construction;
+            /// Signal zero point in calibrated coordinate order.
+            initial_reference_signal:Option<Vec<f32>>=Construction;
+            /// Starting scale factors in branch order.
+            initial_branch_scales:Option<Vec<f32>>=Construction;
+            /// Identifier tying the starting calibration components together.
+            initial_calibration_signature:u64=Construction;
         }
         plan=CurvaturePairedChannelPlan;workspace=CurvaturePairedSignalWorkspace;properties=none;
         dimensions|plan,_workspace|{input_rows=plan.input_size().0;input_columns=plan.input_size().1;rows=plan.signal_size().0;columns=plan.signal_size().1;count=rows*columns;}

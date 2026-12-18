@@ -676,13 +676,23 @@ fn validate_extent(
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 rolling SCC chopped-image difference declaration.
+    /// Float32 rolling SCC chopped-image difference.
+    ///
+    /// See [`ChoppedImageDifferenceF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub ChoppedImageDifferenceF32 {
         label = "chopped-image-difference-f32";
+        /// Prepare [`ChoppedImageDifferenceF32`]. Map trigger polarity to the fringed role
+        /// consistently. For adjacent opposite roles the difference is fringed minus
+        /// unfringed regardless of arrival order.
         configuration ChoppedImageDifferenceF32Configuration {
+            /// Number of pixels.
             pixel_count: usize = GraphRebuild;
+            /// Whether a high trigger identifies a fringed exposure.
             trigger_high_is_fringed: bool = Construction;
+            /// Scientific schema identifier for input.
             input_schema: alloc::string::String = GraphRebuild, default = alloc::string::String::from("pipewireao/calibrated-pixels-f32/1");
+            /// Require an acquisition identifier for exposure matching.
             require_acquisition_identity: bool = Construction, default = false;
         }
         plan = ChoppedImageDifferencePlan<f32>;

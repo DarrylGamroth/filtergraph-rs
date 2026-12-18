@@ -1,8 +1,8 @@
 //! Live fixed-model inference and declared parameter lifecycle.
 use super::{Record, record};
 use filtergraph_algorithms::{
-    AlgorithmInput, DeclarationProcessError, ML_LLOWFS_MODEL, ML_LLOWFS_PARAMETER_COUNT,
-    MlLlowfsError as E, MlLlowfsF32 as D,
+    AlgorithmInput, DeclarationProcessError, MlLlowfsError as E, MlLlowfsF32 as D,
+    MlLlowfsF32Configuration,
 };
 use serde::Deserialize;
 use std::error::Error;
@@ -27,8 +27,10 @@ fn reason(outcome: Result<(), DeclarationProcessError<E>>) -> Result<u8, Box<dyn
 }
 pub(super) fn run(source: &str, results: &mut Vec<Record>) -> Result<(), Box<dyn Error>> {
     let f: Fixture = toml::from_str(source)?;
-    let mut prepared = D::prepare(toml::from_str(&format!("model = '{ML_LLOWFS_MODEL}'"))?)?;
-    let parameters: Vec<_> = (0..ML_LLOWFS_PARAMETER_COUNT)
+    let config: MlLlowfsF32Configuration = toml::from_str(include_str!("ml_llowfs_model.toml"))?;
+    let parameter_count = config.model.parameter_count();
+    let mut prepared = D::prepare(config)?;
+    let parameters: Vec<_> = (0..parameter_count)
         .map(|i| ((i % f.parameter_period) as i32 - f.parameter_shift) as f32 * f.parameter_scale)
         .collect();
     let image = |seed| {
@@ -114,7 +116,7 @@ pub(super) fn run(source: &str, results: &mut Vec<Record>) -> Result<(), Box<dyn
         "after-reset".into(),
         output.iter().map(|v| *v as f64).collect(),
     );
-    let zeros = vec![0.0f32; ML_LLOWFS_PARAMETER_COUNT];
+    let zeros = vec![0.0f32; parameter_count];
     prepared
         .replace_parameter(2, AlgorithmInput::from(zeros.as_slice()))
         .ok_or("parameter missing")??;
@@ -135,7 +137,7 @@ pub(super) fn run(source: &str, results: &mut Vec<Record>) -> Result<(), Box<dyn
         "cancellation-output".into(),
         output.iter().map(|v| *v as f64).collect(),
     );
-    let bad = vec![f32::MAX; ML_LLOWFS_PARAMETER_COUNT];
+    let bad = vec![f32::MAX; parameter_count];
     prepared
         .replace_parameter(2, AlgorithmInput::from(bad.as_slice()))
         .ok_or("parameter missing")??;

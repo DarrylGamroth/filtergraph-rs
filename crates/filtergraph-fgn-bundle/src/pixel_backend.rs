@@ -1,5 +1,5 @@
 //! CPU storage for the two private detector operations.
-use super::pixels::Outcome;
+use super::pixels::{Outcome, PrivateI4q};
 use filtergraph_algorithms::*;
 use filtergraph_fgn::{Bool8, OutputBuffers, abi};
 
@@ -119,5 +119,26 @@ impl Residual {
     pub(super) fn reset(&mut self) -> Result<(), i32> {
         self.0.reset();
         Ok(())
+    }
+}
+
+/// Keep standalone callbacks for admission, metadata and reset.
+pub(super) fn select_layout(pair: PrivateI4q<'_>) -> bool {
+    use filtergraph_fgn::{AlgorithmInstance, MemberWorkspace::Standalone};
+    let (source, reader): (&abi::GroupNode, &abi::GroupNode) = pair.into();
+    // SAFETY: PrivateI4q is constructed only during the host's exclusive
+    // quiescent borrow after verifying both exact CPU descriptor types and
+    // distinct instances. No workspace borrow escapes this call.
+    let (producer, consumer) = unsafe {
+        (
+            AlgorithmInstance::<PyramidImageF32>::quiescent_member(source.instance),
+            AlgorithmInstance::<PyramidReconstructorF32>::quiescent_member(reader.instance),
+        )
+    };
+    match (producer, consumer) {
+        (Ok((_, Standalone(image))), Ok((_, Standalone(reconstructor)))) => {
+            reconstructor.connect_private_signal(image)
+        }
+        _ => false,
     }
 }

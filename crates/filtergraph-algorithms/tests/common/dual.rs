@@ -48,9 +48,6 @@ pub fn fixture(check: impl FnOnce(DualControlPlan<'_>)) {
         command_limits: (ScalarOrVector::Scalar(-0.5), ScalarOrVector::Scalar(0.5)),
         slew_limit: None,
         initial_current: None,
-        quantization_origin: None,
-        quantization_step: None,
-        dither_seed: None,
         demanded_schema: schemas::DEMANDED_PDM_COMMAND_V1.into(),
     };
     check(DualControlPlan {

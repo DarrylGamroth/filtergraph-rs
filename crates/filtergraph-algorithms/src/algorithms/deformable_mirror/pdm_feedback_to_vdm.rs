@@ -649,14 +649,24 @@ pub struct PdmFeedbackToVdmWorkspace<T> {
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 physical-DM feedback to active-VDM declaration.
+    /// Float32 physical-DM feedback to active-VDM.
+    ///
+    /// See [`PdmFeedbackToVdmF32Configuration`] for preparation and coordinate conventions.
     pub PdmFeedbackToVdmF32 {
         label = "pdm-feedback-to-vdm-f32";
+        /// Prepare [`PdmFeedbackToVdmF32`]. Project physical constraint feedback through the
+        /// calibrated mirror maps. Sparse feedback must preserve the same physical actuator
+        /// indexing.
         configuration PdmFeedbackToVdmF32Configuration {
+            /// Active coordinates on the virtual mirror.
             active_vdm_count: usize = GraphRebuild;
+            /// Virtual mirror coordinates including inactive entries.
             full_vdm_count: usize = GraphRebuild;
+            /// Number of physical actuators.
             physical_actuator_count: usize = GraphRebuild;
+            /// Select the sparse representation of constraint feedback.
             sparse_feedback: bool = GraphRebuild, default = false;
+            /// Scientific schema identifier for feedback.
             feedback_schema: Option<String> = GraphRebuild, default = None;
         }
         plan = PdmFeedbackToVdmPlan<f32>;

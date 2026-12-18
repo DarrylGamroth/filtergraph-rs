@@ -49,16 +49,7 @@ mod private {
     }
 
     pub trait Gemv: Float {
-        fn axpy(alpha: Self, input: &[Self], output: &mut [Self]);
         fn gemv(matrix: &[Self], rows: usize, columns: usize, input: &[Self], output: &mut [Self]);
-    }
-
-    fn scalar_axpy<T: Float>(alpha: T, input: &[T], output: &mut [T]) {
-        // Match JFG's fused update, preserving column order within each output.
-        // Outputs are independent lanes over contiguous prepared coefficients.
-        for (&input, output) in input.iter().zip(output) {
-            *output = input.mul_add(alpha, *output);
-        }
     }
 
     fn scalar_gemv<T: Float>(matrix: &[T], columns: usize, input: &[T], output: &mut [T]) {
@@ -81,9 +72,6 @@ mod private {
     }
 
     impl Gemv for f32 {
-        fn axpy(alpha: Self, input: &[Self], output: &mut [Self]) {
-            scalar_axpy(alpha, input, output);
-        }
         fn gemv(matrix: &[Self], rows: usize, columns: usize, input: &[Self], output: &mut [Self]) {
             #[cfg(feature = "blas")]
             if filtergraph_blas::supports_sgemv_dimensions(rows, columns) {
@@ -97,9 +85,6 @@ mod private {
     }
 
     impl Gemv for f64 {
-        fn axpy(alpha: Self, input: &[Self], output: &mut [Self]) {
-            scalar_axpy(alpha, input, output);
-        }
         fn gemv(matrix: &[Self], rows: usize, columns: usize, input: &[Self], output: &mut [Self]) {
             #[cfg(feature = "blas")]
             if filtergraph_blas::supports_dimensions(rows, columns) {
@@ -163,10 +148,52 @@ pub(crate) fn multiply_row_major<T>(
     <T as private::Gemv>::gemv(matrix, rows, columns, input, output);
 }
 
-pub(crate) fn multiply_add<T>(alpha: T, input: &[T], output: &mut [T])
-where
-    T: MatrixElement,
-{
-    assert_eq!(input.len(), output.len());
-    <T as private::Gemv>::axpy(alpha, input, output);
+// A complete column permutation is established by the plan before packing.
+pub(crate) fn pack_columns<T: MatrixElement>(
+    plan: &crate::PreparedGemv<T>,
+    columns: impl Iterator<Item = usize>,
+) -> alloc::sync::Arc<[T]> {
+    let mut packed = alloc::vec::Vec::with_capacity(plan.matrix().len());
+    for column in columns {
+        packed.extend(
+            plan.matrix()
+                .chunks_exact(plan.columns())
+                .map(|row| row[column]),
+        );
+    }
+    debug_assert_eq!(packed.len(), plan.matrix().len());
+    packed.into()
+}
+
+// Each logical column supplies a measurement and one coefficient per output.
+// Grouping four columns keeps the accumulator local without reordering FMAs.
+// Callers own block validation, rejection boundaries and state transitions.
+#[inline]
+pub(crate) fn accumulate_columns<T: MatrixElement, I: ExactSizeIterator<Item = T>>(
+    output: &mut [T],
+    count: usize,
+    column: impl Fn(usize) -> (T, I),
+) {
+    let mut first = 0;
+    while count - first >= 4 {
+        let (wa, a) = column(first);
+        let (wb, b) = column(first + 1);
+        let (wc, c) = column(first + 2);
+        let (wd, d) = column(first + 3);
+        debug_assert_eq!([a.len(), b.len(), c.len(), d.len()], [output.len(); 4]);
+        for ((((out, a), b), c), d) in output.iter_mut().zip(a).zip(b).zip(c).zip(d) {
+            let z = a.mul_add(wa, *out);
+            let z = b.mul_add(wb, z);
+            let z = c.mul_add(wc, z);
+            *out = d.mul_add(wd, z);
+        }
+        first += 4;
+    }
+    for i in first..count {
+        let (value, coefficients) = column(i);
+        debug_assert_eq!(coefficients.len(), output.len());
+        for (out, coefficient) in output.iter_mut().zip(coefficients) {
+            *out = coefficient.mul_add(value, *out);
+        }
+    }
 }

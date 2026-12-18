@@ -10,14 +10,11 @@ fn configuration() -> C {
         feedback_schema: "org.example.vector/1".into(),
         slew_limit: Some(ScalarOrVector::Scalar(0.25)),
         initial_current: Some(vec![0.5, -0.5]),
-        quantization_origin: None,
-        quantization_step: None,
-        dither_seed: None,
         command_limits: (ScalarOrVector::Scalar(-1.0), ScalarOrVector::Scalar(1.0)),
     }
 }
 #[test]
-fn validates_extent_schema_and_legacy_quantization_before_allocating() {
+fn validates_extent_and_schema_before_allocating() {
     for count in [0, u32::MAX as usize / 4 + 1, usize::MAX] {
         let mut c = configuration();
         c.count = count;
@@ -32,12 +29,6 @@ fn validates_extent_schema_and_legacy_quantization_before_allocating() {
         };
         assert!(D::prepare(c).is_err());
     }
-    let mut c = configuration();
-    c.quantization_origin = Some(0.0);
-    assert!(D::prepare(c).is_err());
-    let mut c = configuration();
-    c.quantization_step = Some(0.25);
-    assert!(D::prepare(c).is_err());
 }
 #[test]
 fn malformed_initial_state_and_component_bounds_are_rejected() {

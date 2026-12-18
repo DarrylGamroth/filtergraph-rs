@@ -1,7 +1,5 @@
 use cuda_device::atomic::{AtomicOrdering, DeviceAtomicU32};
-use cuda_device::float::{
-    div_rn_f32, fma_rn_f32, fma_rn_f64, sqrt_rn_f32, sqrt_rn_f64, tanh_approx_f32,
-};
+use cuda_device::float::{div_rn_f32, fma_rn_f32, fma_rn_f64, sqrt_rn_f64, tanh_approx_f32};
 use cuda_device::{DisjointSlice, kernel, launch_contract, thread, warp};
 
 const NONFINITE_INPUT: u32 = 1;
@@ -18,7 +16,6 @@ pub fn ml_llowfs_statistics_f32(
     status: &[DeviceAtomicU32],
     rows: u32,
     columns: u32,
-    legacy: u32,
 ) {
     let index = thread::index_1d();
     let lane = index.get();
@@ -28,11 +25,7 @@ pub fn ml_llowfs_statistics_f32(
     let rows = rows as usize;
     let columns = columns as usize;
     let pixel = |i| image[(i % rows) * columns + i / rows];
-    let result = if legacy != 0 {
-        legacy_statistics(lane, pixel)
-    } else {
-        statistics_f64(lane, image, pixel)
-    };
+    let result = statistics_f64(lane, image, pixel);
     if let Some(output) = statistics.get_mut(index) {
         match result {
             Ok(values) => *output = values,
@@ -133,55 +126,6 @@ fn statistics_result(flux: f32, mean: f64, deviation: f32) -> Result<[f64; 3], u
 }
 
 #[inline(always)]
-fn legacy_statistics(lane: usize, pixel: impl Fn(usize) -> f32) -> Result<[f64; 3], u32> {
-    let invalid = (lane..400).step_by(32).any(|i| !pixel(i).is_finite());
-    if warp::any(invalid) {
-        return Err(NONFINITE_INPUT);
-    }
-    let flux = legacy_sum(lane, &pixel);
-    if !(flux.is_finite() && flux > 0.0) {
-        return Err(INVALID_FLUX);
-    }
-    let normalized = |i| div_rn_f32(pixel(i), flux);
-    let mean = div_rn_f32(legacy_sum(lane, &normalized), 400.0);
-    let centered = |i| normalized(i) - mean;
-    let centered_mean = div_rn_f32(legacy_sum(lane, &centered), 400.0);
-    let variance = div_rn_f32(
-        legacy_sum(lane, |i| {
-            let d = centered(i) - centered_mean;
-            d * d
-        }),
-        399.0,
-    );
-    statistics_result(flux, f64::from(mean), sqrt_rn_f32(variance))
-}
-
-// One warp reproduces the four eight-lane accumulators in the SimpleChains
-// 400-pixel reduction. All lanes participate in every shuffle. Lane zero
-// broadcasts each result before the next dependent reduction starts.
-#[inline(always)]
-fn legacy_sum(lane: usize, value: impl Fn(usize) -> f32) -> f32 {
-    let mut sum = if lane == 0 { value(0) + value(1) } else { -0.0 };
-    for start in (2..386).step_by(32) {
-        sum += value(start + lane);
-    }
-    let mut combined = ((warp::shuffle_down_f32(sum, 8) + sum) + warp::shuffle_down_f32(sum, 16))
-        + warp::shuffle_down_f32(sum, 24);
-    combined += warp::shuffle_down_f32(combined, 4);
-    combined += warp::shuffle_down_f32(combined, 2);
-    combined += warp::shuffle_down_f32(combined, 1);
-    let mut tail = if lane == 0 { combined } else { -0.0 };
-    if lane < 4 {
-        for start in (386..398).step_by(4) {
-            tail += value(start + lane);
-        }
-    }
-    tail += warp::shuffle_down_f32(tail, 2);
-    tail += warp::shuffle_down_f32(tail, 1);
-    warp::shuffle_f32((tail + value(398)) + value(399), 0)
-}
-
-#[inline(always)]
 fn compensated_sum(len: usize, value: impl Fn(usize) -> f64) -> f64 {
     let mut total = 0.0_f64;
     let mut correction = 0.0_f64;
@@ -207,7 +151,6 @@ pub fn ml_llowfs_normalize_f32(
     status: &[DeviceAtomicU32],
     rows: u32,
     columns: u32,
-    legacy: u32,
 ) {
     if status[0].load(AtomicOrdering::Relaxed) != READY {
         return;
@@ -220,11 +163,7 @@ pub fn ml_llowfs_normalize_f32(
     let rows = rows as usize;
     let [flux, mean, deviation] = statistics[0];
     let x = div_rn_f32(image[(i % rows) * columns as usize + i / rows], flux as f32);
-    let centered = if legacy != 0 {
-        x - mean as f32
-    } else {
-        (f64::from(x) - mean) as f32
-    };
+    let centered = (f64::from(x) - mean) as f32;
     *output = div_rn_f32(centered, deviation as f32);
 }
 
@@ -241,7 +180,6 @@ pub fn ml_llowfs_convolution_f32(
     output_columns: u32,
     output_channels: u32,
     activation: u32,
-    legacy: u32,
     final_layer: u32,
 ) {
     if status[0].load(AtomicOrdering::Relaxed) != READY {
@@ -267,7 +205,7 @@ pub fn ml_llowfs_convolution_f32(
     }
     let bias = parameters[output_channels as usize * tap_count + channel];
     store(
-        activate(sum + bias, activation, legacy),
+        activate(sum + bias, activation),
         output,
         final_layer,
         status,
@@ -286,7 +224,6 @@ pub fn ml_llowfs_max_pool_f32(
     output_columns: u32,
     window_rows: u32,
     window_columns: u32,
-    legacy: u32,
     final_layer: u32,
 ) {
     if status[0].load(AtomicOrdering::Relaxed) != READY {
@@ -306,13 +243,7 @@ pub fn ml_llowfs_max_pool_f32(
     for column in 0..window_columns {
         for row in 0..window_rows {
             let pixel = input[(start + row + input_rows * column) as usize];
-            value = if legacy != 0 {
-                value.max(pixel)
-            } else if value > pixel {
-                value
-            } else {
-                pixel
-            };
+            value = if value > pixel { value } else { pixel };
         }
     }
     store(value, output, final_layer, status);
@@ -326,7 +257,6 @@ pub fn ml_llowfs_dense_f32(
     mut output: DisjointSlice<f32>,
     status: &[DeviceAtomicU32],
     activation: u32,
-    legacy: u32,
     final_layer: u32,
 ) {
     if status[0].load(AtomicOrdering::Relaxed) != READY {
@@ -373,7 +303,7 @@ pub fn ml_llowfs_dense_f32(
     }
     let bias = parameters[input.len() * extent + neuron];
     store(
-        activate(sum + bias, activation, legacy),
+        activate(sum + bias, activation),
         output,
         final_layer,
         status,
@@ -381,12 +311,11 @@ pub fn ml_llowfs_dense_f32(
 }
 
 #[inline(always)]
-fn activate(value: f32, activation: u32, legacy: u32) -> f32 {
+fn activate(value: f32, activation: u32) -> f32 {
     match activation {
         // These magnitudes round back to the same Float32 under tanh, including
         // subnormals that the CUDA tanh instruction would flush to zero.
         1 if value.abs() >= f32::EPSILON => tanh_approx_f32(value),
-        2 if legacy != 0 => value.max(0.0),
         2 if value < 0.0 => 0.0,
         _ => value,
     }

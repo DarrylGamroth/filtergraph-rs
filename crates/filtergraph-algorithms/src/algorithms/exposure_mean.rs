@@ -377,14 +377,25 @@ impl ExposureMeanWorkspace {
 
 crate::filtergraph_algorithm! {
     /// Conditionally publish one Float32 vector mean per complete exposure.
+    ///
+    /// See [`ExposureMeanF32Configuration`] for preparation and coordinate conventions.
     pub ExposureMeanF32 {
         label = "exposure-mean-f32";
+        /// Prepare [`ExposureMeanF32`]. Express both periods, exposure duration and offset in
+        /// nanoseconds on one time base. A mean requires coverage of the entire exposure by
+        /// held input values.
         configuration ExposureMeanF32Configuration {
+            /// Number of elements in a complete sample.
             extent: usize = GraphRebuild;
+            /// Duration of one held input in nanoseconds.
             fast_period_ns: u64 = GraphRebuild;
+            /// Interval between exposure windows in nanoseconds.
             slow_period_ns: u64 = GraphRebuild;
+            /// Integration window length in nanoseconds.
             exposure_ns: u64 = Construction;
+            /// Window offset in nanoseconds.
             exposure_offset_ns: u64 = Construction, default = 0;
+            /// Scientific identifier shared by input and output.
             schema: String = GraphRebuild;
         }
         plan = ExposureMeanPlan;

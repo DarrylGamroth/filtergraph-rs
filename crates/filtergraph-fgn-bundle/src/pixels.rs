@@ -230,6 +230,37 @@ impl Route<'_> {
     }
 }
 
+// Keep the instance pointers behind a checked route pair. The host supplies
+// the complete list in execution order, including feedback and external flags.
+pub(super) struct PrivateI4q<'a>(&'a abi::GroupNode, &'a abi::GroupNode);
+
+impl<'a> From<PrivateI4q<'a>> for (&'a abi::GroupNode, &'a abi::GroupNode) {
+    fn from(pair: PrivateI4q<'a>) -> Self {
+        (pair.0, pair.1)
+    }
+}
+
+fn private_i4q<'a>(routes: &[Route<'a>], source: usize) -> Option<PrivateI4q<'a>> {
+    let producer = &routes[source];
+    if producer.name != PyramidImageF32::NAME || producer.outputs.first() != Some(&0) {
+        return None;
+    }
+    let image = producer.inputs.first()?;
+    if !producer.matches::<PyramidImageF32>(&[(image.node, image.port)]) {
+        return None;
+    }
+    let edge = (source as u32, 0);
+    let mut readers = routes
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.inputs.iter().any(|i| (i.node, i.port) == edge));
+    let (index, reader) = readers.next()?;
+    (index > source
+        && readers.next().is_none()
+        && reader.matches::<PyramidReconstructorF32>(&[edge]))
+    .then_some(PrivateI4q(producer.node, reader.node))
+}
+
 /// Validated cold admission. Only constructed below while the host lends
 /// distinct quiescent instances. The prefix owns every edge up to its last
 /// private FP32 port, which is the only route into the remaining graph.
@@ -288,25 +319,33 @@ pub(super) unsafe fn prepare(nodes: *const abi::GroupNode, count: u32) -> bool {
         });
     }
 
+    // These pairs are disjoint from both detector prefixes. Keep the group
+    // admitted even if its optional prefix cannot also be prepared.
+    let mut selected = false;
+    for source in 0..routes.len() {
+        if let Some(pair) = private_i4q(&routes, source) {
+            selected |= backend::select_layout(pair);
+        }
+    }
     // Bind the registry-checked descriptor to its concrete CPU or CUDA wrapper.
     macro_rules! bind {
         ($i:literal, $decl:ty, $edges:expr) => {{
             let route = &routes[$i];
             if !route.matches::<$decl>($edges) {
-                return false;
+                return selected;
             }
             // SAFETY: exact registry identity, unique instances and the host's
             // exclusive quiescent borrow were established above.
             let Ok((plan, slot)) = (unsafe {
                 AlgorithmInstance::<Node<$decl>>::quiescent_member(route.node.instance)
             }) else {
-                return false;
+                return selected;
             };
             let MemberWorkspace::Standalone(workspace) = &*slot else {
-                return false;
+                return selected;
             };
             let Some(plan) = backend::plan::<$decl>(plan, workspace) else {
-                return false;
+                return selected;
             };
             (plan, slot)
         }};
@@ -337,10 +376,10 @@ pub(super) unsafe fn prepare(nodes: *const abi::GroupNode, count: u32) -> bool {
         let (cal, first) = bind!(0, PixelCalibrationU16F32, external);
         let (spots, second) = bind!(1, ShackHartmannImageF32, &[(0, 0)]);
         if cal.len() != spots.regions().image_extent() {
-            return false;
+            return selected;
         }
         let Some(capture) = Windows::new(cal, spots, chain(1)) else {
-            return false;
+            return selected;
         };
         let [a, b] = members(CalibratedWindows {
             capture,
@@ -361,14 +400,14 @@ pub(super) unsafe fn prepare(nodes: *const abi::GroupNode, count: u32) -> bool {
         let (chop, third) = bind!(2, ChoppedImageDifferenceF32, &[(0, 0), (1, 0)]);
         let (residual, fourth) = bind!(3, SccPixelResidualF32, &[(2, 0), (2, 1), (2, 2)]);
         if *valid != select.len() {
-            return false;
+            return selected;
         }
         let Some(plan) = SccChoppedResidualPlan::new(select.clone(), *chop, residual.clone())
         else {
-            return false;
+            return selected;
         };
         let Some(capture) = Residual::new(plan, chain(3)) else {
-            return false;
+            return selected;
         };
         let [a, b, c, d] = members(Scc {
             capture,
@@ -381,7 +420,7 @@ pub(super) unsafe fn prepare(nodes: *const abi::GroupNode, count: u32) -> bool {
         *third = MemberWorkspace::Grouped(c);
         *fourth = MemberWorkspace::Grouped(d);
     } else {
-        return false;
+        return selected;
     }
     true
 }

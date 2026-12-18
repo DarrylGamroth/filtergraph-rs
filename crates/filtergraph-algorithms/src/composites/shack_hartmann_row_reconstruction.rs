@@ -349,14 +349,14 @@ impl<T: MatrixElement> ShackHartmannRowReconstructionPlan<T> {
                 return Err(ShackHartmannRowReconstructionError::ShackHartmann(error));
             }
         }
-        for column in start * 2..end * 2 {
-            let slope = workspace.slopes[column];
-            for row in 0..self.reconstructor.rows() {
-                let coefficient = self.reconstructor.matrix()[row * self.capacity + column];
-                workspace.candidate_reconstructed[row] =
-                    coefficient.mul_add(slope, workspace.candidate_reconstructed[row]);
-            }
-        }
+        // Borrow canonical rows directly. The slope interval is already in
+        // scientific X/Y order, so this needs no second coefficient matrix.
+        let slopes = &workspace.slopes[start * 2..end * 2];
+        crate::accumulate_columns(&mut workspace.candidate_reconstructed, slopes.len(), |i| {
+            let column = start * 2 + i;
+            let rows = self.reconstructor.matrix().chunks_exact(self.capacity);
+            (slopes[i], rows.map(move |row| row[column]))
+        });
         if workspace
             .candidate_reconstructed
             .iter()
@@ -455,22 +455,42 @@ impl From<ShackHartmannRowReconstructionError> for ShackHartmannRowReconstructio
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 progressive Shack–Hartmann measurement-block declaration.
+    /// Reconstruct one output vector from successive Shack–Hartmann centroid row blocks.
+    ///
+    /// Accumulate Shack–Hartmann centroid contributions across row blocks. Only the completed
+    /// reconstruction is published. Its metadata comes from the row block that completes the
+    /// sample.
     pub ShackHartmannRowReconstructorF32 {
         label = "shwfs-row-reconstructor-f32";
+        /// Prepare [`ShackHartmannRowReconstructorF32`]. Accumulate Shack–Hartmann centroid
+        /// contributions across row blocks. Only the completed reconstruction is published.
+        /// Its metadata comes from the row block that completes the sample.
         configuration ShackHartmannRowReconstructorF32Configuration {
+            /// Dimensions of a complete input image in pixels.
             image_size: (usize, usize) = GraphRebuild;
+            /// Number of image rows in an input block.
             row_block_rows: usize = GraphRebuild;
+            /// Pixel dimensions of each subaperture.
             subaperture_size: (usize, usize) = GraphRebuild;
+            /// Number of subapertures.
             subaperture_count: usize = GraphRebuild;
+            /// Length of the reconstructed output vector.
             reconstructed_count: usize = GraphRebuild;
+            /// Top-left pixel locations in subaperture order.
             initial_subaperture_origins: Option<Vec<[usize; 2]>> = Construction;
+            /// Conversion from detector pixels to slope coordinates.
             coordinate_scale: f32 = Construction;
+            /// Cutoff applied to individual detector pixels.
             pixel_threshold: f32 = Construction;
+            /// Flux cutoff for a whole subaperture.
             flux_threshold: f32 = Construction;
+            /// Calibrated slope zero points in subaperture order.
             reference_slopes: Option<Vec<f32>> = Construction;
+            /// Flags enabling individual subapertures.
             active: Option<Vec<bool>> = Construction;
+            /// Starting linear map from measurement columns to output rows.
             initial_reconstructor: Option<Vec<f32>> = Construction;
+            /// Scientific schema identifier for reconstructed.
             reconstructed_schema: String = GraphRebuild;
         }
         plan = ShackHartmannRowReconstructionPlan<f32>;

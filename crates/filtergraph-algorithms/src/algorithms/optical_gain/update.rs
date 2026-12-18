@@ -702,11 +702,19 @@ pub struct OpticalGainUpdateF32Workspace {
 
 crate::filtergraph_algorithm! {
     /// Portable Float32 acceptance and filtering of optical-gain estimates.
+    ///
+    /// See [`OpticalGainUpdateF32Configuration`] for preparation and coordinate conventions.
     pub OpticalGainUpdateF32 {
         label = "optical-gain-update-f32";
+        /// Prepare [`OpticalGainUpdateF32`]. Map accepted estimates to gain coordinates with
+        /// the configured assignments. Initialize the gain vector before the first completed
+        /// estimate.
         configuration OpticalGainUpdateF32Configuration {
+            /// Acceptance and filtering rules for gain estimates.
             criteria: Vec<OpticalGainUpdateCriteria<f32>> = GraphRebuild;
+            /// Mapping from gain estimates to updated coordinates.
             assignments: Vec<OpticalGainAssignment<f32>> = GraphRebuild;
+            /// Starting gain values in modal order.
             initial_optical_gains: Vec<f32> = Construction;
         }
         plan = OpticalGainUpdatePlan<f32>;

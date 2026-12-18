@@ -14,6 +14,9 @@ The CUDA examples below can run with ordinary host input and output.
 Only applications that coordinate GPUDirect pools need the Linux
 `filtergraph-fgn/rdma` feature.
 
+Choose an algorithm by family or label in the [configuration and port reference](docs/algorithm-reference.md).
+It lists defaults, update rules, metadata sources and conditional outputs.
+
 ## Build and test
 
 The default build requires Rust, Make, a C compiler, and a Fortran compiler.
@@ -372,7 +375,7 @@ can replay compatible connected nodes in a single CUDA Graph.
 | `CudaPyramidImage` and `CudaBiOEdgeImage` | `pyramid-image-f32`, `bi-o-edge-image-f32` | Differential signals and normalization divisor with resident pupil geometry and live calibration |
 | `CudaZernikePupilSignal` | `zernike-pupil-signal-f32` | Signature-admitted reference-relative signal and normalization divisor |
 | `CudaDenseVectorReconstructor` | `dense-vector-reconstructor-f32`, `shwfs-reconstructor-f32`, `scc-reconstructor-f32` | Resident ordered input and output with FP32 or row-scaled FP16 coefficients. The generic declaration also supports structured FP32. |
-| `CudaMlLlowfs` | `ml-llowfs-f32` | Normalization and inference for the legacy preset or a prepared SimpleChains topology with resident model parameters |
+| `CudaMlLlowfs` | `ml-llowfs-f32` | Normalization and inference for a prepared SimpleChains topology with resident model parameters |
 | `CudaSccCorrection` | `scc-correction-f32` | Rolling correction with explicit exposure metadata, resident exposure history, phase response, integration and command limits |
 | `CudaStructuredInteractionMatrix` | `zonal-interaction-matrix-f32`, `hadamard-interaction-matrix-f32` | Complete response cycles in acquisition order with replaceable probe amplitudes |
 | `CudaMatchedCalibrationDifferencing` | `matched-calibration-differencing-f32` | Exposure-associated measurement and corrector pairs with resident input history and a priming flag |
@@ -562,9 +565,8 @@ stores one scalar, a diagonal, or selection indices when the matrix admits
 that structure. Other matrices use the full FP32 product. Calibration rebinds
 that change the representation prepare a new graph on the same stream and
 retain the input address and the last published output. Storage for a previous
-graph is reclaimed on the parameter path or at destruction. ML LLOWFS retains the Rust legacy preset's
-ordered Float32 normalization and uses the compensated normalization for
-structured topologies. Its convolution and dense layers use device FP32 FMA
+graph is reclaimed on the parameter path or at destruction. ML LLOWFS uses
+compensated normalization for the configured topology. Its convolution and dense layers use device FP32 FMA
 and the CUDA hyperbolic tangent instruction. ML LLOWFS runs two kernels for
 statistics and normalization, then one per computational layer. The final
 layer checks the inferred modes for finiteness as it writes them. Flatten

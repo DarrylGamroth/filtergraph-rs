@@ -218,3 +218,8 @@ impl Residual {
         }
     }
 }
+
+// CUDA captures select their own device layouts.
+pub(super) fn select_layout(_: super::pixels::PrivateI4q<'_>) -> bool {
+    false
+}

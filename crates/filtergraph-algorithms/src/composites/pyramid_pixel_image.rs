@@ -482,16 +482,28 @@ impl PyramidPixelImagePlan<f32> {
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 image-backed pyramid-pixel declaration.
+    /// Float32 image-backed pyramid-pixel.
+    ///
+    /// See [`PyramidPupilImageF32Configuration`] for preparation and coordinate conventions.
     pub PyramidPupilImageF32 {
         label = "pyramid-pupil-image-f32";
+        /// Prepare [`PyramidPupilImageF32`]. Select at most one of ordered and parallel
+        /// summation. When configured, a mean pupil intensity at or below the minimum rejects
+        /// the frame and preserves the previous normalization.
         configuration PyramidPupilImageF32Configuration {
+            /// Dimensions of a complete input image in pixels.
             image_size: (usize, usize) = GraphRebuild;
+            /// Pixel dimensions shared by the pupils.
             pupil_size: (usize, usize) = GraphRebuild;
+            /// Pupil locations in calibration order.
             pupil_origins: Vec<[usize; 2]> = GraphRebuild;
+            /// Selected locations in the calibrated pupil layout.
             pupil_mask: Option<Vec<bool>> = Construction;
+            /// Select the ordered Float32 pupil reduction.
             ordered_sum: bool = Construction, default = false;
+            /// Select the fixed parallel reduction tree.
             parallel_sum: bool = Construction, default = false;
+            /// Inclusive rejection floor on the full pupil mean when supplied.
             minimum_mean_pupil_intensity: Option<f32> = Construction, default = None;
         }
         plan = PyramidPixelImagePlan<f32>;

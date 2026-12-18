@@ -482,13 +482,22 @@ impl_leaky_integrator_properties!(f32, Float);
 impl_leaky_integrator_properties!(f64, Double);
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 leaky-integrator graph declaration.
+    /// Float32 leaky-integrator graph.
+    ///
+    /// See [`LeakyIntegratorF32Configuration`] for preparation and coordinate conventions.
     pub LeakyIntegratorF32 {
         label = "leaky-integrator-f32";
+        /// Prepare [`LeakyIntegratorF32`]. Initialize one state value per coordinate. The
+        /// pole multiplies the previous committed output and the gain multiplies the new
+        /// input.
         configuration LeakyIntegratorF32Configuration {
+            /// Number of elements in a complete sample.
             extent: usize = GraphRebuild;
+            /// Committed state before the first update.
             initial_state: f32 = Construction;
+            /// Scientific schema identifier for input.
             input_schema: String = GraphRebuild;
+            /// Scientific schema identifier for output.
             output_schema: String = GraphRebuild;
         }
         plan = LeakyIntegratorPlan<f32>;

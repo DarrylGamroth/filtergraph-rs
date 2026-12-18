@@ -199,11 +199,17 @@ pub struct ControllerToVdmWorkspace<T> {
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 controller-command to active-VDM declaration.
+    /// Float32 controller-command to active-VDM.
+    ///
+    /// See [`ControllerToVdmF32Configuration`] for preparation and coordinate conventions.
     pub ControllerToVdmF32 {
         label = "controller-to-vdm-f32";
+        /// Prepare [`ControllerToVdmF32`]. Map controller coordinates to active virtual
+        /// actuators. Reserve expansion to the full mirror for the downstream completion map.
         configuration ControllerToVdmF32Configuration {
+            /// Number of controller commands.
             controller_command_count: usize = GraphRebuild;
+            /// Active coordinates on the virtual mirror.
             active_vdm_count: usize = GraphRebuild;
         }
         plan = ControllerToVdmPlan<f32>;

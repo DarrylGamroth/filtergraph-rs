@@ -671,12 +671,19 @@ where
 impl<T> OutputProgress for RegionExtractionPlan<T> where T: Float + 'static {}
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 packed-image rectangular-region extraction declaration.
+    /// Float32 packed-image rectangular-region extraction.
+    ///
+    /// See [`RegionExtractionF32Configuration`] for preparation and coordinate conventions.
     pub RegionExtractionF32 {
         label = "region-extraction-f32";
+        /// Prepare [`RegionExtractionF32`]. Use a common rectangle size for all origins.
+        /// Origin order determines region order in the extracted data.
         configuration RegionExtractionF32Configuration {
+            /// Dimensions of a complete input image in pixels.
             image_size: (usize, usize) = GraphRebuild;
+            /// Pixel dimensions shared by the extracted rectangles.
             region_size: (usize, usize) = GraphRebuild;
+            /// Source locations in output region order.
             origins: Vec<[usize; 2]> = GraphRebuild;
         }
         plan = RegionExtractionPlan<f32>;

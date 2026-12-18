@@ -201,16 +201,30 @@ impl AlgorithmPlan for PhysicalOffsetReferencePlan {
 }
 crate::filtergraph_algorithm! {
     /// Compensate a residual while publishing the exact matched physical offset.
+    ///
+    /// See [`PhysicalOffsetReferenceF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub PhysicalOffsetReferenceF32 {
         label="physical-offset-reference-f32";
+        /// Prepare [`PhysicalOffsetReferenceF32`]. Match the physical-to-mode and
+        /// mode-to-reference maps at their shared mode axis. Choose the reference sign for
+        /// the residual convention used by the controller.
         configuration PhysicalOffsetReferenceF32Configuration {
+            /// Number of residuals.
             residual_count:usize=GraphRebuild;
+            /// Length of the physical offset vector.
             physical_count:usize=GraphRebuild;
+            /// Number of modes.
             mode_count:usize=GraphRebuild;
+            /// Sign of the mapped physical reference contribution.
             reference_sign:f32=Construction;
+            /// Scientific schema identifier for residual.
             residual_schema:String=GraphRebuild;
+            /// Scientific schema identifier for physical.
             physical_schema:String=GraphRebuild;
+            /// Scientific schema identifier for physical to modes.
             physical_to_modes_schema:String=GraphRebuild;
+            /// Scientific schema identifier for modes to reference.
             modes_to_reference_schema:String=GraphRebuild;
         }
         plan=PhysicalOffsetReferencePlan;

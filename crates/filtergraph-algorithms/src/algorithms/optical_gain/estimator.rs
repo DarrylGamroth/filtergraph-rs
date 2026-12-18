@@ -876,10 +876,18 @@ impl From<OpticalGainEstimatorPlanError> for OpticalGainEstimatorF32PreparationE
 
 crate::filtergraph_algorithm! {
     /// Portable Float32 synchronous modal optical-gain estimator.
+    ///
+    /// See [`OpticalGainEstimatorF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub OpticalGainEstimatorF32 {
         label = "optical-gain-estimator-f32";
+        /// Prepare [`OpticalGainEstimatorF32`]. Match calibration responses to the dither
+        /// mode order. Interpret the demodulated estimate at the corresponding window
+        /// boundary.
         configuration OpticalGainEstimatorF32Configuration {
+            /// Modal definitions shared by excitation and demodulation.
             modes: Vec<OpticalGainDitherMode<f32>> = GraphRebuild;
+            /// Reference responses in dither mode order.
             initial_calibration_responses: Vec<f32> = Construction;
         }
         plan = OpticalGainEstimatorPlan<f32>;

@@ -431,11 +431,38 @@ impl AlgorithmPlan for SccSpatialCarrierDemodulationPlan {
 }
 crate::filtergraph_algorithm! {
     /// Mask-aware spatial-carrier measurement in selected real/imaginary block order.
+    ///
+    /// See [`SccSpatialCarrierDemodulationF32Configuration`] for preparation and coordinate
+    /// conventions.
+    ///
+    /// Multiply the reference-subtracted signal by exp(−iφ), with phase φ in radians. Apply
+    /// the separable FIR to the masked signal and mask. Divide by filtered support where it
+    /// reaches the minimum. Pack all selected real components followed by all imaginary
+    /// components. An unusable location has zero weight in both halves.
     pub SccSpatialCarrierDemodulationF32 {
         label="scc-spatial-carrier-demodulation-f32";
+        /// Prepare [`SccSpatialCarrierDemodulationF32`]. Demodulate the selected region with
+        /// the calibrated carrier phase and FIR taps. Check local filter support separately
+        /// from the aggregate valid fraction.
         configuration SccSpatialCarrierDemodulationF32Configuration {
-            image_size:(usize,usize)=GraphRebuild;roi:Vec<bool>=GraphRebuild;fir_tap_count:usize=GraphRebuild;
-            initial_reference_difference:Option<Vec<f32>>=Construction;initial_static_validity:Option<Vec<bool>>=Construction;initial_carrier_phase:Option<Vec<f32>>=Construction;initial_fir:Option<Vec<f32>>=Construction;minimum_support:f32=Construction;minimum_valid_fraction:f32=Construction;
+            /// Dimensions of a complete input image in pixels.
+            image_size:(usize,usize)=GraphRebuild;
+            /// Region of interest in the detector image.
+            roi:Vec<bool>=GraphRebuild;
+            /// Number of FIR taps.
+            fir_tap_count:usize=GraphRebuild;
+            /// Starting fringed-minus-unfringed reference.
+            initial_reference_difference:Option<Vec<f32>>=Construction;
+            /// Static mask applied alongside sample validity.
+            initial_static_validity:Option<Vec<bool>>=Construction;
+            /// Carrier phase in radians at each detector location.
+            initial_carrier_phase:Option<Vec<f32>>=Construction;
+            /// Coefficients of the separable FIR filter.
+            initial_fir:Option<Vec<f32>>=Construction;
+            /// Minimum filtered mask support for a usable location.
+            minimum_support:f32=Construction;
+            /// Required share of valid selected samples.
+            minimum_valid_fraction:f32=Construction;
         }
         plan=SccSpatialCarrierDemodulationPlan;workspace=SccSpatialCarrierDemodulationWorkspace;properties=none;
         dimensions |plan,_workspace|{pixel_count=plan.pixel_count();measurement_count=plan.measurement_count();tap_count=plan.fir.len();}

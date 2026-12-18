@@ -123,9 +123,18 @@ impl AlgorithmPlan for ShackHartmannSummaryPlan {
 }
 crate::filtergraph_algorithm! {
     /// Float64-accumulated diagnostics; metadata follows the current slopes sample.
+    ///
+    /// See [`ShackHartmannSummaryF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub ShackHartmannSummaryF32 {
         label = "shack-hartmann-summary-f32";
-        configuration ShackHartmannSummaryF32Configuration { subaperture_count: usize = GraphRebuild; }
+        /// Prepare [`ShackHartmannSummaryF32`]. Use the same subaperture count and ordering
+        /// for all frame diagnostics. A count of valid subapertures describes the frame as a
+        /// whole.
+        configuration ShackHartmannSummaryF32Configuration {
+            /// Number of subapertures.
+            subaperture_count: usize = GraphRebuild;
+        }
         plan = ShackHartmannSummaryPlan;
         workspace = NoWorkspace;
         properties = none;

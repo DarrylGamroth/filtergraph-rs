@@ -700,3 +700,22 @@ fn row_calibration_reports_invalid_geometry_and_metadata() {
         assert_eq!(output, [19.0; 6]);
     }
 }
+
+#[test]
+fn full_frame_checks_calibrated_byte_extent_before_preparing_planes() {
+    // The element count fits usize but the Float32 output would require 2^32 bytes.
+    // Supply both planes so a missed guard cannot cause a large allocation here.
+    let error = PixelCalibrationU16F32::prepare(PixelCalibrationU16F32Configuration {
+        image_size: (32768, 32768),
+        initial_flat: Some(vec![]),
+        initial_background: Some(vec![]),
+    })
+    .err()
+    .unwrap();
+    assert_eq!(
+        error,
+        DeclarationPreparationError::Algorithm(
+            PixelCalibrationU16F32PreparationError::ImageExtentOverflow
+        )
+    );
+}

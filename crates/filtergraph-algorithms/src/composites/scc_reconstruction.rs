@@ -5,11 +5,20 @@ use crate::{
 use alloc::{string::String, vec::Vec};
 crate::filtergraph_algorithm! {
     /// Reconstruct controller residual error, with selected dark-hole pixels in matrix columns.
+    ///
+    /// See [`SccReconstructorF32Configuration`] for preparation and coordinate conventions.
     pub SccReconstructorF32 {
         label="scc-reconstructor-f32";
+        /// Prepare [`SccReconstructorF32`]. Order reconstructor columns by the selected
+        /// dark-hole pixels and rows by the controller residual coordinates.
         configuration SccReconstructorF32Configuration {
-            controller_coordinate_count:usize=GraphRebuild;selected_pixel_count:usize=GraphRebuild;
+            /// Number of controller coordinates.
+            controller_coordinate_count:usize=GraphRebuild;
+            /// Number of selected pixels.
+            selected_pixel_count:usize=GraphRebuild;
+            /// Starting linear map from measurement columns to output rows.
             initial_reconstructor:Option<Vec<f32>>=Construction;
+            /// Storage representation of the reconstruction coefficients.
             coefficient_storage:String=GraphRebuild, default=String::from("fp32");
         }
         plan=DenseVectorReconstructorPlan;operation=DenseF32;workspace=DenseVectorReconstructorWorkspace;properties=none;

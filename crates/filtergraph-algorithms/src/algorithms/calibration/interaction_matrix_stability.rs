@@ -641,13 +641,23 @@ where
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 independent-window interaction-matrix stability declaration.
+    /// Float32 independent-window interaction-matrix stability.
+    ///
+    /// See [`InteractionMatrixStabilityF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub InteractionMatrixStabilityF32 {
         label = "interaction-matrix-stability-f32";
+        /// Prepare [`InteractionMatrixStabilityF32`]. Compare independently estimated
+        /// matrices with identical column ordering. Use the minimum column norm to guard
+        /// relative diagnostics on weak responses.
         configuration InteractionMatrixStabilityF32Configuration {
+            /// Number of measurements.
             measurement_count: usize = GraphRebuild;
+            /// Number of corrector coordinates.
             corrector_coordinate_count: usize = GraphRebuild;
+            /// Column norm floor for the stability comparison.
             minimum_column_norm: f32 = Construction;
+            /// Scientific schema identifier for interaction matrix.
             interaction_matrix_schema: String = GraphRebuild;
         }
         plan = InteractionMatrixStabilityPlan<f32>;

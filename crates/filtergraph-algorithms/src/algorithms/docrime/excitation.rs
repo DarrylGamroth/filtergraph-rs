@@ -306,11 +306,18 @@ where
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 deterministic DO-CRIME excitation declaration.
+    /// Float32 deterministic DO-CRIME excitation.
+    ///
+    /// See [`DocrimeExcitationF32Configuration`] for preparation and coordinate conventions.
     pub DocrimeExcitationF32 {
         label = "docrime-excitation-f32";
+        /// Prepare [`DocrimeExcitationF32`]. Set one excitation amplitude per corrector
+        /// coordinate. Preserve the seed and sample order to reproduce the continuous probe
+        /// sequence.
         configuration DocrimeExcitationF32Configuration {
+            /// Probe magnitude per corrector coordinate in command units.
             amplitudes: Vec<f32> = GraphRebuild;
+            /// Initial state for reproducible excitation.
             seed: u64 = Construction;
         }
         plan = DocrimeExcitationPlan<f32>;
@@ -351,11 +358,19 @@ crate::filtergraph_algorithm! {
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 deterministic binary DO-CRIME excitation declaration.
+    /// Float32 deterministic binary DO-CRIME excitation.
+    ///
+    /// See [`DocrimeBinaryExcitationF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub DocrimeBinaryExcitationF32 {
         label = "docrime-binary-excitation-f32";
+        /// Prepare [`DocrimeBinaryExcitationF32`]. Set each coordinate's two probe levels by
+        /// its signed pair of opposite amplitudes. Use a fixed seed to reproduce the binary
+        /// sequence.
         configuration DocrimeBinaryExcitationF32Configuration {
+            /// Probe magnitude per corrector coordinate in command units.
             amplitudes: Vec<f32> = GraphRebuild;
+            /// Initial state for reproducible excitation.
             seed: u64 = Construction;
         }
         plan = DocrimeBinaryExcitationPlan<f32>;

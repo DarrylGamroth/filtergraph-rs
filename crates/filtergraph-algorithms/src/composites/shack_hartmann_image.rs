@@ -441,7 +441,11 @@ impl ShackHartmannImagePlan<f32> {
                 if calibration.is_neutral() {
                     value
                 } else {
-                    calibration.flat()[i] * (value - calibration.background()[i])
+                    crate::calibrated_pixel(
+                        value,
+                        calibration.flat()[i],
+                        calibration.background()[i],
+                    )
                 }
             })
     }
@@ -554,19 +558,33 @@ pub(crate) fn initial_subaperture_origins(
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 image-backed Shack-Hartmann declaration.
+    /// Float32 image-backed Shack-Hartmann.
+    ///
+    /// See [`ShackHartmannImageF32Configuration`] for preparation and coordinate conventions.
     pub ShackHartmannImageF32 {
         label = "shack-hartmann-image-f32";
+        /// Prepare [`ShackHartmannImageF32`]. Use full-image subaperture origins. Distinguish
+        /// the threshold applied to individual pixels from the flux test on the subaperture.
         configuration ShackHartmannImageF32Configuration {
+            /// Dimensions of a complete input image in pixels.
             image_size: (usize, usize) = GraphRebuild;
+            /// Scientific schema identifier for image.
             image_schema: String = GraphRebuild;
+            /// Pixel dimensions of each subaperture.
             subaperture_size: (usize, usize) = GraphRebuild;
+            /// Number of subapertures.
             subaperture_count: usize = GraphRebuild;
+            /// Top-left pixel locations in subaperture order.
             initial_subaperture_origins: Option<Vec<[usize; 2]>> = Construction;
+            /// Conversion from detector pixels to slope coordinates.
             coordinate_scale: f32 = Construction;
+            /// Cutoff applied to individual detector pixels.
             pixel_threshold: f32 = Construction;
+            /// Flux cutoff for a whole subaperture.
             flux_threshold: f32 = Construction;
+            /// Calibrated slope zero points in subaperture order.
             reference_slopes: Option<Vec<f32>> = Construction;
+            /// Flags enabling individual subapertures.
             active: Option<Vec<bool>> = Construction;
         }
         plan = ShackHartmannImagePlan<f32>;

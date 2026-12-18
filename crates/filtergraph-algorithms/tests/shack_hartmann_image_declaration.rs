@@ -294,9 +294,6 @@ fn large_frame_controller_declarations_match_direct_reconstruction_and_command_p
         actuator_count: ACTUATOR_COUNT,
         slew_limit: None,
         initial_current: None,
-        quantization_origin: None,
-        quantization_step: None,
-        dither_seed: None,
         command_limits: (ScalarOrVector::Scalar(-1.0), ScalarOrVector::Scalar(1.0)),
     })
     .unwrap();
@@ -351,9 +348,6 @@ fn pdm_declaration_reset_restores_prepared_state_without_heap_activity() {
         actuator_count: ACTUATOR_COUNT,
         slew_limit: Some(ScalarOrVector::Scalar(0.05)),
         initial_current: None,
-        quantization_origin: None,
-        quantization_step: None,
-        dither_seed: None,
         command_limits: (ScalarOrVector::Scalar(-1.0), ScalarOrVector::Scalar(1.0)),
     })
     .unwrap();

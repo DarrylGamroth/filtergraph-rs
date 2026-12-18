@@ -398,22 +398,41 @@ impl From<ShackHartmannMeasurementBlockError> for ShackHartmannMeasurementBlockP
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 progressive Shack–Hartmann measurement-block declaration.
+    /// Convert Shack-Hartmann row blocks to sparse centroid measurements, zero-based dense-reconstructor columns, and valid count.
+    ///
+    /// See [`ShackHartmannMeasurementBlockF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub ShackHartmannMeasurementBlockF32 {
         label = "shack-hartmann-measurement-block-f32";
+        /// Prepare [`ShackHartmannMeasurementBlockF32`]. Accumulate unweighted centroids
+        /// across image rows. On publication, use the reported count of measurements and
+        /// corresponding zero-based matrix columns.
         configuration ShackHartmannMeasurementBlockF32Configuration {
+            /// Dimensions of a complete input image in pixels.
             image_size: (usize, usize) = GraphRebuild;
+            /// Number of image rows in an input block.
             row_block_rows: usize = GraphRebuild;
+            /// Pixel dimensions of each subaperture.
             subaperture_size: (usize, usize) = GraphRebuild;
+            /// Number of subapertures.
             subaperture_count: usize = GraphRebuild;
+            /// Top-left pixel locations in subaperture order.
             initial_subaperture_origins: Option<Vec<[usize; 2]>> = Construction;
+            /// Conversion from detector pixels to slope coordinates.
             coordinate_scale: f32 = Construction;
+            /// Cutoff applied to individual detector pixels.
             pixel_threshold: f32 = Construction;
+            /// Flux cutoff for a whole subaperture.
             flux_threshold: f32 = Construction;
+            /// Calibrated slope zero points in subaperture order.
             reference_slopes: Option<Vec<f32>> = Construction;
+            /// Flags enabling individual subapertures.
             active: Option<Vec<bool>> = Construction;
+            /// Scientific schema identifier for measurements.
             measurements_schema: String = GraphRebuild;
+            /// Scientific schema identifier for column indices.
             column_indices_schema: String = GraphRebuild;
+            /// Scientific schema identifier for measurement count.
             measurement_count_schema: String = GraphRebuild;
         }
         plan = ShackHartmannMeasurementBlockPlan<f32>;

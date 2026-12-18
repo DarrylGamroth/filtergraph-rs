@@ -82,7 +82,7 @@ fn process_pixel_calibration_f32(
         for (((&value, &gain), &offset), result) in
             raw.iter().zip(flat).zip(background).zip(candidate)
         {
-            *result = gain * (value - offset);
+            *result = crate::calibrated_pixel(value, gain, offset);
             tile_finite &= value.is_finite() & result.is_finite();
         }
         finite &= tile_finite;
@@ -109,12 +109,21 @@ fn process_pixel_calibration_f32(
 
 crate::filtergraph_algorithm! {
     /// Calibrate signed Float32 samples as flat × (raw − background), without clipping.
+    ///
+    /// See [`PixelCalibrationF32Configuration`] for preparation and coordinate conventions.
     pub PixelCalibrationF32 {
         label = "pixel-calibration-f32";
+        /// Prepare [`PixelCalibrationF32`]. Match background and flat arrays to the input
+        /// image. Subtract the background in raw sample units before applying the flat
+        /// factor.
         configuration PixelCalibrationF32Configuration {
+            /// Dimensions of a complete input image in pixels.
             image_size: (usize, usize) = GraphRebuild;
+            /// Scientific schema identifier for input.
             input_schema: String = GraphRebuild;
+            /// Multiplicative calibration after background subtraction.
             initial_flat: Option<Vec<f32>> = Construction;
+            /// Background subtracted in detector sample units.
             initial_background: Option<Vec<f32>> = Construction;
         }
         plan = PixelCalibrationPlan<f32, f32>;
@@ -135,10 +144,13 @@ crate::filtergraph_algorithm! {
         parameter_error = PixelCalibrationError;
         prepare |configuration| {
             let (rows, columns) = configuration.image_size;
-            let count = rows.checked_mul(columns).filter(|&count| rows != 0 && columns != 0 && count <= u32::MAX as usize / core::mem::size_of::<f32>()).ok_or(PixelCalibrationF32Error::ImageExtent)?;
+            let count = super::f32_detector_elements(configuration.image_size)
+                .filter(|&elements| elements != 0)
+                .ok_or(PixelCalibrationF32Error::ImageExtent)?;
             if configuration.input_schema.trim().is_empty() { return Err(PixelCalibrationF32Error::InputSchema); }
-            let flat = configuration.initial_flat.unwrap_or_else(|| vec![1.0;count]);
-            let background = configuration.initial_background.unwrap_or_else(||vec![0.0;count]);
+            let (flat, background) = super::pixel_calibration::calibration_planes(
+                count, configuration.initial_flat, configuration.initial_background,
+            );
             if flat.len() != count || background.len() != count { return Err(PixelCalibrationF32Error::DimensionMismatch); }
             let plan = PixelCalibrationPlan::new(flat,background)?;
             let workspace = PixelCalibrationWorkspace {image_size:(rows,columns), calibrated:vec![0.0;count]};

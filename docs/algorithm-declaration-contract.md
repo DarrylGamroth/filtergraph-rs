@@ -38,7 +38,6 @@ for the particular algorithm and configuration.
 | Rust FGN | `ndarray-copy-f32` | An explicit schema- and metadata-preserving buffer copy. Julia routes buffers within a prepared graph. |
 | Rust FGN | `exposure-match-f32` | A native adapter for matching asynchronously arriving frames. Julia exposes matching through its synchronized-inputs API. This adapter is outside the scientific declaration count. |
 | Rust | `vector-conditioning-f32` | Existing graphs may condition an arbitrary number of vector components with caller-selected schemas. The shared `tip-tilt-command-f32` uses the same limiter with two X/Y optical-path-difference coefficients in metres. |
-| Rust compatibility | `ml-llowfs-f32` | The original string preset `legacy-simplechains-llowfs-v1` can omit its schema bindings. Both graph runtimes accept the topology and explicit bindings described below. |
 | Julia | `welch-psd-f32` | Only Julia implements the streaming Welch spectrum. Its `pipewireao/welch-psd-f64/1` output carries Float64 values and cannot bind to a Rust Float32 port. |
 | Julia | `frame-delay-f32:metadata_mode` | Julia offers an opt-in `source-exposure` mode. Omit `metadata_mode` in shared graph configurations to use tick-aligned metadata on both backends. |
 
@@ -82,7 +81,7 @@ command schema for their physical command or shape-offset ports. Use
 constraint-feedback input schema. Each field accepts only schemas for its own
 port role, in micrometres of wavefront OPD, metres of wavefront OPD, or native
 actuator units. Omit the field or set it to null in graph configuration to use
-the legacy micrometre OPD schema. Use `None` for that default in Rust
+the default micrometre OPD schema. Use `None` for that default in Rust
 configuration struct literals. A schema selection binds the port format at
 preparation and performs no numerical rescaling.
 
@@ -161,6 +160,9 @@ ordered `layers` array. Include both `modes_schema` (the calibrated modal
 basis and order) and `parameters_schema` (the calibration's flat weight
 layout). A changed topology or schema requires graph preparation. Replacing
 weights of the same format uses the `model-parameters` parameter port.
+See the [explicit 20 × 20 model](../crates/filtergraph-algorithms/examples/numerical_parity/ml_llowfs_model.toml)
+for a complete example. Validate the preprocessing, modal basis and parameter
+order against the training procedure before reusing any weights.
 
 | Layer `type` | Other fields | Operation |
 | --- | --- | --- |
@@ -177,13 +179,11 @@ runtimes. The `region-pixels` port has logical shape
 row-major. Converting between Julia arrays and that packed buffer preserves
 the same logical pixel coordinates.
 
-Existing Rust graph files may continue to use
-`model = "legacy-simplechains-llowfs-v1"`. That form supplies the historical
-schemas and preserves the preset's Float32 reduction order. The shared table
-form uses compensated sums in normalization, including for signed detector
-crops. Native Rust callers may continue to use `MlLlowfsPlan::new(ML_LLOWFS_MODEL)`.
-Code that constructs `MlLlowfsF32Configuration` as a struct literal must now
-supply the parsed model and its two schema fields.
+Both runtimes require an explicit model topology, `modes_schema` and
+`parameters_schema`. Native Rust callers construct `MlLlowfsModel::new`
+and pass the validated model to `MlLlowfsPlan::from_model`. Check the
+training normalization, activation functions and parameter order before
+reusing existing weights. A matching parameter count alone is insufficient.
 
 ## Authority and scope
 

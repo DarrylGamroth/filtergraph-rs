@@ -429,19 +429,38 @@ impl AlgorithmPlan for ArrayStatisticsPlan {
     }
 }
 crate::filtergraph_algorithm! {
-    /// Online per-element statistics preserving the configured array shape and units.
+    /// Compute per-element mean, variance and standard deviation from complete arrays.
+    ///
+    /// Match the array shape to each complete sample. Mean and standard deviation retain the
+    /// input units. Variance has squared units. Sample count (UInt64), completion and
+    /// variance validity (Bool) each occupy one element. Check variance validity before using
+    /// the spread.
     pub ArrayStatisticsF32 {
         label="array-statistics-f32";
+        /// Prepare [`ArrayStatisticsF32`]. Match the array shape to each complete sample.
+        /// Mean and standard deviation retain the input units. Variance has squared units.
+        /// Sample count (UInt64), completion and variance validity (Bool) each occupy one
+        /// element. Check variance validity before using the spread.
         configuration ArrayStatisticsF32Configuration {
+            /// Dimensions of one complete array.
             size: Vec<usize> = GraphRebuild;
+            /// Accumulation policy for accepted samples.
             mode: String = GraphRebuild;
+            /// Window length in accepted samples.
             window_samples: usize = GraphRebuild, default=1;
+            /// Exponential averaging time constant in seconds.
             time_constant_s: f64 = GraphRebuild, default=1.0;
+            /// Time between samples in seconds.
             sample_period_s: f64 = GraphRebuild, default=1.0;
+            /// Memory budget for statistical state in bytes.
             max_state_bytes: usize = GraphRebuild, default=268435456;
+            /// Scientific schema identifier for input.
             input_schema: String = GraphRebuild;
+            /// Scientific schema identifier for mean.
             mean_schema: String = GraphRebuild;
+            /// Scientific schema identifier for variance.
             variance_schema: String = GraphRebuild;
+            /// Scientific schema identifier for stddev.
             stddev_schema: String = GraphRebuild;
         }
         plan=ArrayStatisticsPlan;properties=none;

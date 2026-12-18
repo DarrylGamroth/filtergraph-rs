@@ -571,14 +571,23 @@ where
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 row-block pyramid pupil-pixel declaration.
+    /// Float32 row-block pyramid pupil-pixel.
+    ///
+    /// See [`PyramidPixelRowF32Configuration`] for preparation and coordinate conventions.
     pub PyramidPixelRowF32 {
         label = "pyramid-pixel-row-f32";
+        /// Prepare [`PyramidPixelRowF32`]. Partition the image by the input row height.
+        /// Normalize progressive pixels using the previous complete sample's normalization.
         configuration PyramidPixelRowF32Configuration {
+            /// Dimensions of a complete input image in pixels.
             image_size: (usize, usize) = GraphRebuild;
+            /// Number of image rows in an input block.
             row_block_rows: usize = GraphRebuild;
+            /// Pixel dimensions shared by the pupils.
             pupil_size: (usize, usize) = GraphRebuild;
+            /// Pupil locations in calibration order.
             pupil_origins: Vec<[usize; 2]> = GraphRebuild;
+            /// Selected locations in the calibrated pupil layout.
             pupil_mask: Option<Vec<bool>> = Construction;
         }
         plan = PyramidPixelRowPlan<f32>;

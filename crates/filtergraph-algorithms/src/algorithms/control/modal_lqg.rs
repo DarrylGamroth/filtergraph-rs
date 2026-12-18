@@ -278,10 +278,17 @@ impl AlgorithmPlan for ModalLqgPlan {
 
 crate::filtergraph_algorithm! {
     /// Prepared Float32 modal LQG controller with exposure-associated feedback.
+    ///
+    /// See [`ModalLqgF32Configuration`] for preparation and coordinate conventions.
     pub ModalLqgF32 {
         label = "modal-lqg-f32";
+        /// Prepare [`ModalLqgF32`]. Align coefficient sets with the residual modes and supply
+        /// the applied command associated with the exposure. The validity flag covers the
+        /// entire frame.
         configuration ModalLqgF32Configuration {
+            /// Number of modes.
             mode_count: usize = GraphRebuild;
+            /// Coefficients used before the first parameter replacement.
             initial_coefficients: Option<Vec<f32>> = Construction, default = None;
         }
         plan = ModalLqgPlan;

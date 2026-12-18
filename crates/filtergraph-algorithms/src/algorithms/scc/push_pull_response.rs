@@ -320,10 +320,17 @@ where
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable Float32 Thompson four-image SCC response declaration.
+    /// Float32 Thompson four-image SCC response.
+    ///
+    /// See [`SccPushPullResponseF32Configuration`] for preparation and coordinate
+    /// conventions.
     pub SccPushPullResponseF32 {
         label = "scc-push-pull-response-f32";
+        /// Prepare [`SccPushPullResponseF32`]. Use the same pixel count and detector ordering
+        /// in all four exposures. Preserve both the fringe labels and the push versus pull
+        /// polarity.
         configuration SccPushPullResponseF32Configuration {
+            /// Number of pixels.
             pixel_count: usize = GraphRebuild;
         }
         plan = SccPushPullResponsePlan<f32>;

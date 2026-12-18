@@ -211,6 +211,48 @@ pub struct PixelCalibrationPlan<T, R> {
     neutral: bool,
 }
 
+// Keep the subtraction rounded before scaling, including in lazy windows.
+#[inline]
+pub(crate) fn calibrated_pixel<T: Float>(raw: T, flat: T, background: T) -> T {
+    flat * (raw - background)
+}
+
+// Detector-order coefficients. Readout profiles do their own extent checks
+// before mapping the two planes to acquisition order.
+pub(super) fn calibration_planes(
+    count: usize,
+    flat: Option<Vec<f32>>,
+    background: Option<Vec<f32>>,
+) -> (Vec<f32>, Vec<f32>) {
+    (
+        flat.unwrap_or_else(|| vec![1.0; count]),
+        background.unwrap_or_else(|| vec![0.0; count]),
+    )
+}
+
+impl PixelCalibrationPlan<f32, u16> {
+    fn from_detector_planes(
+        count: usize,
+        flat: Option<Vec<f32>>,
+        background: Option<Vec<f32>>,
+    ) -> Result<Self, PixelCalibrationError> {
+        let (flat, background) = calibration_planes(count, flat, background);
+        if flat.len() != count {
+            return Err(PixelCalibrationError::ExtentMismatch {
+                flat: flat.len(),
+                background: count,
+            });
+        }
+        if background.len() != count {
+            return Err(PixelCalibrationError::ExtentMismatch {
+                flat: count,
+                background: background.len(),
+            });
+        }
+        Self::new(flat, background)
+    }
+}
+
 impl<T, R> PixelCalibrationPlan<T, R>
 where
     T: Float,
@@ -324,13 +366,19 @@ where
         Ok(())
     }
 
-    fn calibrate(&self, output: &mut [T], raw: &[R], workrange: Range<usize>)
+    // All callers check the detector interval and both local extents first.
+    fn calibrate(&self, output: &mut [T], raw: &[R], range: Range<usize>)
     where
         T: 'static,
         R: Copy + AsPrimitive<T> + 'static,
     {
-        for index in workrange {
-            output[index] = self.flat[index] * (raw[index].as_() - self.background[index]);
+        for (((out, &value), &gain), &offset) in output
+            .iter_mut()
+            .zip(raw)
+            .zip(&self.flat[range.clone()])
+            .zip(&self.background[range])
+        {
+            *out = calibrated_pixel(value.as_(), gain, offset);
         }
     }
 
@@ -371,9 +419,7 @@ where
                 actual: output.len(),
             });
         }
-        for (local, detector) in workrange.enumerate() {
-            output[local] = self.flat[detector] * (raw[local].as_() - self.background[detector]);
-        }
+        self.calibrate(output, raw, workrange);
         Ok(())
     }
 
@@ -410,9 +456,7 @@ where
         }
 
         let immutable_count = workrange.end;
-        for (destination, index) in output.iter_mut().zip(workrange) {
-            *destination = self.flat[index] * (input[index].as_() - self.background[index]);
-        }
+        self.calibrate(output, &input[workrange.clone()], workrange);
         workspace.advance(immutable_count);
         Ok(ProgressResult::new(immutable_count))
     }
@@ -460,7 +504,10 @@ where
         workspace.validate_range(&workrange, self.len())?;
         self.validate(output.len(), input.len())?;
         let window = &mut output[workrange.clone()];
-        self.process_range_window(window, workspace, input, workrange)
+        let end = workrange.end;
+        self.calibrate(window, &input[workrange.clone()], workrange);
+        workspace.advance(end);
+        Ok(ProgressResult::new(end))
     }
 
     fn finish<'output>(
@@ -484,12 +531,21 @@ where
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable detector U16 ADU to Float32 PDE calibration declaration.
+    /// detector U16 ADU to Float32 PDE calibration.
+    ///
+    /// See [`PixelCalibrationU16F32Configuration`] for preparation and coordinate
+    /// conventions.
     pub PixelCalibrationU16F32 {
         label = "pixel-calibration-u16-f32";
+        /// Prepare [`PixelCalibrationU16F32`]. Align flat and background images with the
+        /// unsigned detector samples. Subtract in floating point to retain negative
+        /// calibrated pixels.
         configuration PixelCalibrationU16F32Configuration {
+            /// Dimensions of a complete input image in pixels.
             image_size: (usize, usize) = GraphRebuild;
+            /// Multiplicative calibration after background subtraction.
             initial_flat: Option<Vec<f32>> = Construction;
+            /// Background subtracted in detector sample units.
             initial_background: Option<Vec<f32>> = Construction;
         }
         plan = PixelCalibrationPlan<f32, u16>;
@@ -522,34 +578,10 @@ crate::filtergraph_algorithm! {
         }
         parameter_error = PixelCalibrationError;
         prepare |configuration| {
-            let pixel_count = configuration.image_size.0
-                .checked_mul(configuration.image_size.1)
+            let pixel_count = super::f32_detector_elements(configuration.image_size)
                 .ok_or(PixelCalibrationU16F32PreparationError::ImageExtentOverflow)?;
-            let initial_flat = configuration
-                .initial_flat
-                .unwrap_or_else(|| vec![1.0; pixel_count]);
-            let initial_background = configuration
-                .initial_background
-                .unwrap_or_else(|| vec![0.0; pixel_count]);
-            if initial_flat.len() != pixel_count {
-                return Err(PixelCalibrationU16F32PreparationError::Calibration(
-                    PixelCalibrationError::ExtentMismatch {
-                        flat: initial_flat.len(),
-                        background: pixel_count,
-                    },
-                ));
-            }
-            if initial_background.len() != pixel_count {
-                return Err(PixelCalibrationU16F32PreparationError::Calibration(
-                    PixelCalibrationError::ExtentMismatch {
-                        flat: pixel_count,
-                        background: initial_background.len(),
-                    },
-                ));
-            }
-            let plan = PixelCalibrationPlan::new(
-                initial_flat,
-                initial_background,
+            let plan = PixelCalibrationPlan::from_detector_planes(
+                pixel_count, configuration.initial_flat, configuration.initial_background,
             )?;
             let workspace = plan.workspace();
             Ok((plan, workspace))
@@ -626,13 +658,22 @@ impl PixelCalibrationRowWorkspace {
 }
 
 crate::filtergraph_algorithm! {
-    /// Portable detector-row U16 ADU to Float32 PDE calibration declaration.
+    /// detector-row U16 ADU to Float32 PDE calibration.
+    ///
+    /// See [`PixelCalibrationRowU16F32Configuration`] for preparation and coordinate
+    /// conventions.
     pub PixelCalibrationRowU16F32 {
         label = "pixel-calibration-row-u16-f32";
+        /// Prepare [`PixelCalibrationRowU16F32`]. Match the row block height to the stream.
+        /// Index the calibration by the block's position in the full image.
         configuration PixelCalibrationRowU16F32Configuration {
+            /// Dimensions of a complete input image in pixels.
             image_size: (usize, usize) = GraphRebuild;
+            /// Number of image rows in an input block.
             row_block_rows: usize = GraphRebuild;
+            /// Multiplicative calibration after background subtraction.
             initial_flat: Option<Vec<f32>> = Construction;
+            /// Background subtracted in detector sample units.
             initial_background: Option<Vec<f32>> = Construction;
         }
         plan = PixelCalibrationPlan<f32, u16>;
@@ -679,30 +720,11 @@ crate::filtergraph_algorithm! {
             }
             let pixel_count = super::f32_detector_elements(configuration.image_size)
                 .ok_or(PixelCalibrationRowU16F32PreparationError::ImageExtentOverflow)?;
-            let initial_flat = configuration
-                .initial_flat
-                .unwrap_or_else(|| vec![1.0; pixel_count]);
-            let initial_background = configuration
-                .initial_background
-                .unwrap_or_else(|| vec![0.0; pixel_count]);
-            if initial_flat.len() != pixel_count {
-                return Err(PixelCalibrationRowU16F32PreparationError::Calibration(
-                    PixelCalibrationError::ExtentMismatch {
-                        flat: initial_flat.len(),
-                        background: pixel_count,
-                    },
-                ));
-            }
-            if initial_background.len() != pixel_count {
-                return Err(PixelCalibrationRowU16F32PreparationError::Calibration(
-                    PixelCalibrationError::ExtentMismatch {
-                        flat: pixel_count,
-                        background: initial_background.len(),
-                    },
-                ));
-            }
+            let plan = PixelCalibrationPlan::from_detector_planes(
+                pixel_count, configuration.initial_flat, configuration.initial_background,
+            )?;
             Ok((
-                PixelCalibrationPlan::new(initial_flat, initial_background)?,
+                plan,
                 PixelCalibrationRowWorkspace::new(
                     configuration.image_size.0,
                     configuration.image_size.1,

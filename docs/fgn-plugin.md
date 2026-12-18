@@ -199,6 +199,16 @@ diagnostics. Each downstream CUDA node uploads its input again.
 The stock CPU and CUDA libraries export `spa_fgn_prepare_group`. Set
 `execution-groups = true` inside `filter.graph` to enable preparation at
 activation. No new descriptor or instrument-specific plugin is needed.
+
+On CPU, a private `pyramid-image-f32` signal feeding only
+`pwfs-reconstructor-f32` can occur anywhere in the group. The producer
+writes all X values followed by all Y values in reconstruction column order.
+This removes the per-frame reorder while retaining transactional publication.
+A tap or another reader keeps ordinary interleaved X/Y pairs. Reference
+signals and optical gains always use the public ordering. PipeWireAO locks
+parameter updates for an admitted group. Set `execution-groups = false`
+when live parameter replacement is required.
+
 The following declarations must start the offered group in callback order.
 
 - `pixel-calibration-u16-f32` → `shack-hartmann-image-f32` calibrates each
