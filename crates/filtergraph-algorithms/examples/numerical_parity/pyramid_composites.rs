@@ -788,12 +788,16 @@ fn legacy(f: &Fixture, results: &mut Vec<Record>) -> Result<()> {
             results,
         )?;
     }
-    let mut differential = filtergraph_algorithms::PyramidReconstructorF32::prepare(
-        filtergraph_algorithms::PyramidReconstructorF32Configuration {
-            reconstructed_count: l.reconstructed_count,
-            selected_coordinate_count: l.differential_input.len() / 2,
+    let mut differential = filtergraph_algorithms::DenseVectorReconstructorF32::prepare(
+        filtergraph_algorithms::DenseVectorReconstructorF32Configuration {
+            input_schema: filtergraph_algorithms::schemas::PYRAMID_I4Q_SIGNAL_V1.into(),
+            reconstructor_schema: filtergraph_algorithms::schemas::PYRAMID_I4Q_RECONSTRUCTOR_V1
+                .into(),
+            coefficient_storage: "fp32".into(),
+            output_count: l.reconstructed_count,
+            input_count: l.differential_input.len(),
             initial_reconstructor: Some(l.differential_matrix.clone()),
-            reconstructed_schema: "test.pyramid/reconstructed/1".into(),
+            output_schema: "test.pyramid/reconstructed/1".into(),
         },
     )?;
     fn differential_reason(e: &DE<GemvError>) -> Option<u8> {
@@ -829,8 +833,8 @@ fn legacy(f: &Fixture, results: &mut Vec<Record>) -> Result<()> {
                 .is_err();
             record(
                 results,
-                "pwfs-reconstructor-f32",
-                "invalid-replacement-status".into(),
+                "dense-vector-reconstructor-f32",
+                "i4q-invalid-replacement-status".into(),
                 vec![f64::from(rejected)],
             );
         }
@@ -846,8 +850,8 @@ fn legacy(f: &Fixture, results: &mut Vec<Record>) -> Result<()> {
         }
         observe(
             &mut differential,
-            "pwfs-reconstructor-f32",
-            name,
+            "dense-vector-reconstructor-f32",
+            &format!("i4q-{name}"),
             &input,
             None,
             differential_reason,

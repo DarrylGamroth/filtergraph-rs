@@ -334,3 +334,108 @@ fn controller_projections_select_wide_arithmetic_by_both_ports() {
             .is_some()
     );
 }
+
+#[test]
+fn calibrated_columns_choose_logical_shape_and_order_across_replacement() {
+    use filtergraph_algorithms::schemas::*;
+    let config = |input: &str, matrix: &str, count| DenseVectorReconstructorF32Configuration {
+        input_count: count,
+        output_count: 1,
+        input_schema: input.into(),
+        output_schema: CONTROLLER_RESIDUAL_ERROR_V1.into(),
+        reconstructor_schema: matrix.into(),
+        coefficient_storage: "fp32".into(),
+        initial_reconstructor: Some(vec![1., 10., 100., 1000.]),
+    };
+    // Public matrices are row-major in Rust. Use unequal X/Y values so a
+    // mistaken column convention cannot be hidden by an identity calibration.
+    for (input, matrix, shape, expected) in [
+        (
+            PYRAMID_I4Q_SIGNAL_V1,
+            PYRAMID_I4Q_RECONSTRUCTOR_V1,
+            &[2, 2][..],
+            4231.,
+        ),
+        (
+            SHACK_HARTMANN_SLOPES_V1,
+            SHWFS_RECONSTRUCTOR_V1,
+            &[2, 2],
+            4321.,
+        ),
+        (
+            PYRAMID_RECONSTRUCTION_PIXELS_V1,
+            PWFS_RECONSTRUCTOR_V1,
+            &[4, 1],
+            4321.,
+        ),
+        (
+            SCC_SELECTED_PIXEL_RESIDUALS_V1,
+            SCC_RECONSTRUCTOR_V1,
+            &[4],
+            4321.,
+        ),
+    ] {
+        let mut prepared = Reconstructor::prepare(config(input, matrix, 4)).unwrap();
+        assert_eq!(prepared.formats()[0].shape(), shape);
+        let mut output = [0.];
+        let signal = [1., 2., 3., 4.];
+        Reconstructor::process(&mut prepared, &signal, &mut output).unwrap();
+        assert_eq!(output, [expected]);
+        assert!(
+            Reconstructor::process(&mut prepared, &[1., 2., f32::NAN, 4.], &mut output).is_err()
+        );
+        assert_eq!(output, [expected]);
+        assert!(matches!(
+            Reconstructor::process(&mut prepared, &[1., 2., 3., f32::MAX], &mut output),
+            Err(DeclarationProcessError::Algorithm(
+                GemvError::NonFiniteOutput
+            ))
+        ));
+        Reconstructor::process(&mut prepared, &signal, &mut output).unwrap();
+        assert_eq!(output, [expected]);
+        prepared
+            .replace_parameter(2, AlgorithmInput::from(&[-1f32, -10., -100., -1000.][..]))
+            .unwrap()
+            .unwrap();
+        Reconstructor::process(&mut prepared, &signal, &mut output).unwrap();
+        assert_eq!(output, [-expected]);
+    }
+    assert!(
+        Reconstructor::prepare(config(PYRAMID_I4Q_SIGNAL_V1, SHWFS_RECONSTRUCTOR_V1, 4)).is_err()
+    );
+    assert!(
+        Reconstructor::prepare(config(
+            CONTROLLER_RESIDUAL_ERROR_V1,
+            SCC_RECONSTRUCTOR_V1,
+            4
+        ))
+        .is_err()
+    );
+    let mut odd = config(SHACK_HARTMANN_SLOPES_V1, SHWFS_RECONSTRUCTOR_V1, 3);
+    odd.initial_reconstructor = None;
+    assert!(Reconstructor::prepare(odd).is_err());
+}
+
+#[test]
+fn selected_scc_residuals_keep_structured_vector_storage() {
+    use filtergraph_algorithms::schemas::*;
+    let mut prepared = Reconstructor::prepare(DenseVectorReconstructorF32Configuration {
+        input_count: 2,
+        output_count: 2,
+        input_schema: SCC_SELECTED_PIXEL_RESIDUALS_V1.into(),
+        output_schema: CONTROLLER_RESIDUAL_ERROR_V1.into(),
+        reconstructor_schema: SCC_RECONSTRUCTOR_V1.into(),
+        coefficient_storage: "structured-fp32".into(),
+        initial_reconstructor: Some(vec![1., 0., 0., 1.]),
+    })
+    .unwrap();
+    let mut output = [0.; 2];
+    Reconstructor::process(&mut prepared, &[3., -7.], &mut output).unwrap();
+    assert_eq!(output, [3., -7.]);
+    prepared
+        .replace_parameter(2, AlgorithmInput::from(&[1f32, 2., 3., 4.][..]))
+        .unwrap()
+        .unwrap();
+    Reconstructor::process(&mut prepared, &[3., -7.], &mut output).unwrap();
+    assert_eq!(output, [-11., -19.]);
+}

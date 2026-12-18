@@ -201,7 +201,10 @@ The stock CPU and CUDA libraries export `spa_fgn_prepare_group`. Set
 activation. No new descriptor or instrument-specific plugin is needed.
 
 On CPU, a private `pyramid-image-f32` signal feeding only
-`pwfs-reconstructor-f32` can occur anywhere in the group. The producer
+the I4Q form of `dense-vector-reconstructor-f32` can occur anywhere in the
+group. The reconstructor uses `ordered-input` with
+`pipewireao/pyramid-i4q-signal-f32/1` and the calibration schema
+`pipewireao/pyramid-i4q-reconstructor-f32/1`. The producer
 writes all X values followed by all Y values in reconstruction column order.
 This removes the per-frame reorder while retaining transactional publication.
 A tap or another reader keeps ordinary interleaved X/Y pairs. Reference

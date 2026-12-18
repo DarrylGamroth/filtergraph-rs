@@ -117,8 +117,10 @@ static void test_dense_fp16_declaration(const char *plugin)
 		" input_schema = org.example.vector/1 output_schema = org.example.result/1 reconstructor_schema = org.example.matrix/1",
 		"ordered-input", "output", "org.example.matrix/1");
 	check_fp16_reconstructor(plugin,
-		"label = scc-reconstructor-f32 config = { selected_pixel_count = 4 controller_coordinate_count = 2",
-		"selected-residuals", "controller-residual-error", "pipewireao/scc-reconstructor-f32/1");
+		"label = dense-vector-reconstructor-f32 config = {"
+		" input_schema = pipewireao/scc-selected-pixel-residuals-f32/1 output_schema = pipewireao/controller-residual-error-f32/1"
+		" reconstructor_schema = pipewireao/scc-reconstructor-f32/1 input_count = 4 output_count = 2",
+		"ordered-input", "output", "pipewireao/scc-reconstructor-f32/1");
 	check_fp16_reconstructor(plugin,
 		"label = shwfs-reconstructor-f32 config = { subaperture_count = 2 reconstructed_count = 2"
 		" reconstructed_schema = org.example.result/1",

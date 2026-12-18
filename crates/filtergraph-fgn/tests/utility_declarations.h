@@ -646,9 +646,11 @@ static void test_scc_residual_and_reconstruction(const char *plugin)
 
 	res = snprintf(config, sizeof(config),
 		"{ nodes = [ { type = ndarray name = reconstruct plugin = \"%s\""
-		" label = scc-reconstructor-f32 config = { controller_coordinate_count = 2 selected_pixel_count = 3"
+		" label = dense-vector-reconstructor-f32 config = {"
+		" input_schema = pipewireao/scc-selected-pixel-residuals-f32/1 output_schema = pipewireao/controller-residual-error-f32/1"
+		" reconstructor_schema = pipewireao/scc-reconstructor-f32/1 output_count = 2 input_count = 3"
 		" initial_reconstructor = [ 1 2 3 -1 0.5 0.25 ] } } ]"
-		" inputs = [ \"reconstruct:selected-residuals\" ] outputs = [ \"reconstruct:controller-residual-error\" ] }", plugin);
+		" inputs = [ \"reconstruct:ordered-input\" ] outputs = [ \"reconstruct:output\" ] }", plugin);
 	assert(res > 0 && (size_t)res < sizeof(config)); assert(spa_fgn_graph_new(config, &graph) == 0);
 	float selected[3] = { 1, 2, 4 }, error[2] = { 71, 71 };
 	init_raw_buffer(&input, selected, sizeof(selected)); init_raw_buffer(&output, error, sizeof(error));

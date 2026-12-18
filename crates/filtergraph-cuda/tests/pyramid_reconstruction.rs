@@ -2,26 +2,29 @@
 #![cfg(feature = "cuda")]
 
 use filtergraph_algorithms::{
-    AlgorithmInput, GemvError, PreparedGemvError, PyramidPupilReconstructorF32,
-    PyramidPupilReconstructorF32Configuration, PyramidReconstructorF32,
-    PyramidReconstructorF32Configuration, schemas::CONTROLLER_RESIDUAL_ERROR_V1,
+    AlgorithmInput, DenseVectorReconstructorF32, DenseVectorReconstructorF32Configuration,
+    GemvError, PreparedGemvError, PyramidPupilReconstructorF32,
+    PyramidPupilReconstructorF32Configuration, schemas::CONTROLLER_RESIDUAL_ERROR_V1,
 };
 use filtergraph_cuda::{CudaPyramidReconstructor, Error};
 
 #[test]
 #[ignore = "requires a CUDA device"]
 fn reconstruct_differential_pairs_in_canonical_column_order() {
-    let mut cpu = PyramidReconstructorF32::prepare(PyramidReconstructorF32Configuration {
-        reconstructed_count: 2,
-        selected_coordinate_count: 3,
+    let mut cpu = DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
+        input_schema: filtergraph_algorithms::schemas::PYRAMID_I4Q_SIGNAL_V1.into(),
+        reconstructor_schema: filtergraph_algorithms::schemas::PYRAMID_I4Q_RECONSTRUCTOR_V1.into(),
+        coefficient_storage: "fp32".into(),
+        output_count: 2,
+        input_count: 6,
         initial_reconstructor: Some(vec![1., 2., 4., 8., 16., 32., -1., 0., 0.5, 0., -0.25, 0.]),
-        reconstructed_schema: CONTROLLER_RESIDUAL_ERROR_V1.into(),
+        output_schema: CONTROLLER_RESIDUAL_ERROR_V1.into(),
     })
     .unwrap();
     let mut gpu = CudaPyramidReconstructor::differential(0, cpu.plan()).unwrap();
     let input = [1., 10., 2., 20., 3., 30.];
     let (mut expected, mut actual) = ([0.; 2], [0.; 2]);
-    PyramidReconstructorF32::process(&mut cpu, &input, &mut expected).unwrap();
+    DenseVectorReconstructorF32::process(&mut cpu, &input, &mut expected).unwrap();
     gpu.upload_input(&input).unwrap();
     gpu.process().unwrap();
     gpu.download_output(&mut actual).unwrap();
@@ -65,7 +68,7 @@ fn reconstruct_differential_pairs_in_canonical_column_order() {
     matrix.fill(f32::NAN);
     gpu.reset();
     assert_eq!(gpu.output_device_address().unwrap(), published);
-    PyramidReconstructorF32::process(&mut cpu, &overflow, &mut expected).unwrap();
+    DenseVectorReconstructorF32::process(&mut cpu, &overflow, &mut expected).unwrap();
     gpu.process().unwrap();
     gpu.download_output(&mut actual).unwrap();
     assert_eq!(actual, [-0.75 * f32::MAX, 0.]);

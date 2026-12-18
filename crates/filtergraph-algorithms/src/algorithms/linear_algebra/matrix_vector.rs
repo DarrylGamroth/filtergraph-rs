@@ -16,6 +16,8 @@ pub enum PreparedGemvError {
     ExtentOverflow,
     /// The matrix does not contain `rows * columns` coefficients.
     MatrixExtent,
+    /// The measurement and calibration schemas do not share a coordinate basis.
+    CoordinateMismatch,
     /// The requested coefficient storage is unsupported.
     InvalidCoefficientStorage,
     /// A matrix coefficient is not finite.
@@ -28,6 +30,9 @@ impl fmt::Display for PreparedGemvError {
             Self::EmptyDimension => formatter.write_str("matrix dimensions must be nonzero"),
             Self::ExtentOverflow => formatter.write_str("matrix extent overflow"),
             Self::MatrixExtent => formatter.write_str("matrix extent is invalid"),
+            Self::CoordinateMismatch => {
+                formatter.write_str("measurement and reconstructor schemas disagree")
+            }
             Self::InvalidCoefficientStorage => {
                 formatter.write_str("unsupported coefficient storage for this reconstructor")
             }

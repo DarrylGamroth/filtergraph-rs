@@ -150,10 +150,11 @@ static void test_pyramid_composite_declarations(const char *plugin)
 
 	/* Current I4Q boundary is interleaved XY; matrix columns are all X then all Y. */
 	res = snprintf(config, sizeof(config),
-		"{ nodes = [ { type = ndarray name = differential plugin = \"%s\" label = pwfs-reconstructor-f32"
-		" config = { reconstructed_count = 2 selected_coordinate_count = 3"
-		" initial_reconstructor = [ 1 2 4 8 16 32 -1 0 0.5 0 -0.25 0 ] reconstructed_schema = test.pyramid/reconstructed/1 } } ]"
-		" inputs = [ \"differential:signal\" ] outputs = [ \"differential:reconstructed\" ] }", plugin);
+		"{ nodes = [ { type = ndarray name = differential plugin = \"%s\" label = dense-vector-reconstructor-f32"
+		" config = { output_count = 2 input_count = 6"
+		" input_schema = pipewireao/pyramid-i4q-signal-f32/1 reconstructor_schema = pipewireao/pyramid-i4q-reconstructor-f32/1"
+		" initial_reconstructor = [ 1 2 4 8 16 32 -1 0 0.5 0 -0.25 0 ] output_schema = test.pyramid/reconstructed/1 } } ]"
+		" inputs = [ \"differential:ordered-input\" ] outputs = [ \"differential:output\" ] }", plugin);
 	assert(res > 0 && (size_t)res < sizeof(config)); assert(spa_fgn_graph_new(config, &graph) == 0);
 	float signal[6] = { 1, 10, 2, 20, 3, 30 };
 	init_raw_buffer(&input, signal, sizeof(signal)); init_raw_buffer(&output, reconstructed, sizeof(reconstructed));
@@ -161,9 +162,11 @@ static void test_pyramid_composite_declarations(const char *plugin)
 	assert(spa_fgn_graph_activate(graph) == 0); assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 1) == 0);
 	assert(reconstructed[0] == 1377 && reconstructed[1] == -4.5f && output.header.seq == 253 && output.header.offset == 19);
 	signal[5] = NAN; input.header.seq = 254;
-	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 1) < 0);
+	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 1) == SPA_FGN_PROCESS_RESULT_SAMPLE_REJECTED);
 	assert(reconstructed[0] == 1377 && reconstructed[1] == -4.5f && output.header.seq == 0 && output.chunk.size == 0);
-	signal[5] = 30; assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 1) == 0); assert(output.header.seq == 254);
+	signal[5] = 30; input.header.seq = 255;
+	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 1) == 0);
+	assert(reconstructed[0] == 1377 && reconstructed[1] == -4.5f && output.header.seq == 255);
 	assert(spa_fgn_graph_deactivate(graph) == 0); spa_fgn_graph_free(graph);
 
 	for (unsigned readout = 0; readout < 2; readout++) {

@@ -115,7 +115,7 @@ def compare_reconstructor_outputs(language, label, mode, outputs, fixture):
 def compare_reconstructor_storage(rust, julia):
     fixture = tomllib.loads((HERE / "catalog/reconstructor_storage.toml").read_text())
     pupil = tomllib.loads((HERE / "catalog/pupil_reconstructor_storage.toml").read_text())
-    labels = {"scc-reconstructor-f32", "shwfs-reconstructor-f32"}
+    labels = {"dense-vector-reconstructor-f32", "shwfs-reconstructor-f32"}
     for language, results in (("Rust", rust), ("Julia", julia)):
         for mode in ("default", "fp32", "fp16"):
             if results[mode].keys() != labels:
@@ -127,8 +127,8 @@ def compare_reconstructor_storage(rust, julia):
                 language, "pwfs-pupil-reconstructor-f32", mode, results["pupil"][mode], pupil
             )
         for storage in ("structured-fp32", "bf16"):
-            if results[f"reject-{storage}"] is not True:
-                raise SystemExit(f"{language} accepted unsupported reconstructor storage {storage!r}")
+            if results[f"check-{storage}"] is not True:
+                raise SystemExit(f"{language} unexpected support for reconstructor storage {storage!r}")
             if results["pupil"][f"reject-{storage}"] is not True:
                 raise SystemExit(f"{language} accepted unsupported pupil reconstructor storage {storage!r}")
     print("SCC, Shack-Hartmann and pyramid pupil reconstruction match their coefficient storage oracles")

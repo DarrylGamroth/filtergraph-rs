@@ -1,8 +1,9 @@
 //! Source-derived SCC selected-pixel dispositions and dense controller reconstruction.
 use filtergraph_algorithms::{
-    AlgorithmInput, AlgorithmPlan, DeclarationProcessError, NoWorkspace, PortError,
+    AlgorithmInput, AlgorithmPlan, DeclarationProcessError, DenseVectorReconstructorF32 as R,
+    DenseVectorReconstructorF32Configuration as RC, NoWorkspace, PortError,
     SccPixelResidualError as E, SccPixelResidualF32 as D, SccPixelResidualF32Configuration as C,
-    SccPixelResidualPlan as P, SccReconstructorF32 as R, SccReconstructorF32Configuration as RC,
+    SccPixelResidualPlan as P,
 };
 fn plan() -> P<f32> {
     P::new(
@@ -334,9 +335,12 @@ fn declared_parameter_replacement_and_reset_keep_selected_order_and_owned_refere
 #[test]
 fn reconstruction_preserves_named_controller_rows_and_rejects_before_writes_for_nonfinite_input() {
     let mut p = R::prepare(RC {
+        input_schema: filtergraph_algorithms::schemas::SCC_SELECTED_PIXEL_RESIDUALS_V1.into(),
+        output_schema: filtergraph_algorithms::schemas::CONTROLLER_RESIDUAL_ERROR_V1.into(),
+        reconstructor_schema: filtergraph_algorithms::schemas::SCC_RECONSTRUCTOR_V1.into(),
         coefficient_storage: "fp32".into(),
-        controller_coordinate_count: 2,
-        selected_pixel_count: 3,
+        output_count: 2,
+        input_count: 3,
         initial_reconstructor: Some(vec![0.5, -1.25, 2.0, -0.75, 1.5, 0.25]),
     })
     .unwrap();
@@ -360,18 +364,24 @@ fn reconstruction_preserves_named_controller_rows_and_rejects_before_writes_for_
     assert_eq!(output, [3.625, -1.875]);
     assert!(
         R::prepare(RC {
+            input_schema: filtergraph_algorithms::schemas::SCC_SELECTED_PIXEL_RESIDUALS_V1.into(),
+            output_schema: filtergraph_algorithms::schemas::CONTROLLER_RESIDUAL_ERROR_V1.into(),
+            reconstructor_schema: filtergraph_algorithms::schemas::SCC_RECONSTRUCTOR_V1.into(),
             coefficient_storage: "fp32".into(),
-            controller_coordinate_count: 0,
-            selected_pixel_count: 3,
+            output_count: 0,
+            input_count: 3,
             initial_reconstructor: None
         })
         .is_err()
     );
     assert!(
         R::prepare(RC {
+            input_schema: filtergraph_algorithms::schemas::SCC_SELECTED_PIXEL_RESIDUALS_V1.into(),
+            output_schema: filtergraph_algorithms::schemas::CONTROLLER_RESIDUAL_ERROR_V1.into(),
+            reconstructor_schema: filtergraph_algorithms::schemas::SCC_RECONSTRUCTOR_V1.into(),
             coefficient_storage: "fp32".into(),
-            controller_coordinate_count: u32::MAX as usize / 4 + 1,
-            selected_pixel_count: 1,
+            output_count: u32::MAX as usize / 4 + 1,
+            input_count: 1,
             initial_reconstructor: None
         })
         .is_err()

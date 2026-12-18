@@ -6,7 +6,7 @@
 Rust numerical algorithms and Filter-Graph Native (FGN) plugins for adaptive optics.
 The workspace contains the numerical library, the OpenBLAS backend, the FGN
 adapter, the shared-library bundle, and an opt-in CUDA Oxide backend for
-[all 88 scientific declarations](#cpu-and-cuda-algorithm-coverage).
+[all 86 scientific declarations](#cpu-and-cuda-algorithm-coverage).
 
 For PipeWire deployments, see [FGN buffer selection](docs/fgn-plugin.md#mapped-dma-buf-inputs-and-outputs)
 and [direct device processing](docs/fgn-plugin.md#direct-device-processing).
@@ -339,9 +339,9 @@ the column-major signal from `output_device_address()` after completion.
 
 ### CPU and CUDA algorithm coverage
 
-The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 88 scientific
-declarations. All 88 have CUDA Oxide execution paths through the Rust API.
-The default FGN library runs all 88 on CPU. The optional
+The [CPU bundle](crates/filtergraph-fgn-bundle/src/lib.rs) has 86 scientific
+declarations. All 86 have CUDA Oxide execution paths through the Rust API.
+The default FGN library runs all 86 on CPU. The optional
 [CUDA FGN plugin](docs/fgn-plugin.md#cuda-nodes-in-a-pipewire-filter-chain)
 exposes 31 scientific declarations plus the native `dual-controller-f32`
 adapter to PipeWireAO. Select the library per node.
@@ -353,7 +353,7 @@ can replay compatible connected nodes in a single CUDA Graph.
 | `CudaGraphBuilder` | `pixel-calibration-u16-f32`, `pixel-validity-f32`, `pixel-selection-f32`, `region-extraction-f32`, `ndarray-copy-f32`, `pyramid-pupil-flux-u16-f64` | Composable complete-frame operations with graph-owned device storage |
 | `PyramidPupilReconstruction`, `CudaPyramidPupils`, `CudaPyramidReconstructor` | `pyramid-pupil-image-f32`, `pwfs-pupil-reconstructor-f32` | Paired or standalone complete-image normalization and pupil reconstruction, including row-scaled FP16 reconstruction coefficients |
 | `CudaPyramidPupils` | `pyramid-pixel-row-f32`, `pyramid-measurement-block-f32`, `pyramid-readout-measurement-block-f32`, `pwfs-row-reconstructor-f32`, `pwfs-readout-reconstructor-f32` | Resident ordered acquisition, conditional publication and previous-frame normalization |
-| `CudaPyramidReconstructor` | `pwfs-reconstructor-f32` | Resident dense reconstruction consumes interleaved differential X/Y signal pairs |
+| `CudaPyramidReconstructor` | `dense-vector-reconstructor-f32` (I4Q) | Use `CudaPyramidReconstructor::differential` with the prepared FP32 I4Q plan for interleaved X/Y pairs |
 | `CudaBlockCalibration` | `pixel-calibration-row-u16-f32`, `pixel-calibration-readout-u16-f32` | One calibrated block and its metadata per successful replay |
 | `CudaPixelCalibrationF32` | `pixel-calibration-f32` | Complete signed FP32 images with failure-atomic host publication |
 | `CudaDetectorFrameAssembler` and `CudaCalibratedFrameAssembler` | `detector-frame-assembler-f32` | Ordered readout blocks assembled into a complete detector frame |
@@ -374,7 +374,7 @@ can replay compatible connected nodes in a single CUDA Graph.
 | `CudaShackHartmannSummary` | `shack-hartmann-summary-f32` | Eight diagnostic fields from resident slopes, flux and validity. `CudaShackHartmannWeightedCentroid::with_summary` captures both stages in one graph |
 | `CudaPyramidImage` and `CudaBiOEdgeImage` | `pyramid-image-f32`, `bi-o-edge-image-f32` | Differential signals and normalization divisor with resident pupil geometry and live calibration |
 | `CudaZernikePupilSignal` | `zernike-pupil-signal-f32` | Signature-admitted reference-relative signal and normalization divisor |
-| `CudaDenseVectorReconstructor` | `dense-vector-reconstructor-f32`, `shwfs-reconstructor-f32`, `scc-reconstructor-f32` | Resident ordered input and output with FP32 or row-scaled FP16 coefficients. The generic declaration also supports structured FP32. |
+| `CudaDenseVectorReconstructor` | `dense-vector-reconstructor-f32`, `shwfs-reconstructor-f32` | Resident ordered input and output with FP32 or row-scaled FP16 coefficients. The generic declaration also supports structured FP32. |
 | `CudaMlLlowfs` | `ml-llowfs-f32` | Normalization and inference for a prepared SimpleChains topology with resident model parameters |
 | `CudaSccCorrection` | `scc-correction-f32` | Rolling correction with explicit exposure metadata, resident exposure history, phase response, integration and command limits |
 | `CudaStructuredInteractionMatrix` | `zonal-interaction-matrix-f32`, `hadamard-interaction-matrix-f32` | Complete response cycles in acquisition order with replaceable probe amplitudes |

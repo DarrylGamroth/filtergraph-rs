@@ -1,9 +1,9 @@
 //! Live SCC selected-residual and controller reconstruction public declarations.
 use super::{Record, record};
 use filtergraph_algorithms::{
-    AlgorithmInput, DeclarationProcessError, GemvError, SccPixelResidualError as E,
-    SccPixelResidualF32 as D, SccPixelResidualF32Configuration as C, SccReconstructorF32 as R,
-    SccReconstructorF32Configuration as RC,
+    AlgorithmInput, DeclarationProcessError, DenseVectorReconstructorF32 as R,
+    DenseVectorReconstructorF32Configuration as RC, GemvError, SccPixelResidualError as E,
+    SccPixelResidualF32 as D, SccPixelResidualF32Configuration as C,
 };
 use serde::Deserialize;
 use std::error::Error;
@@ -223,13 +223,16 @@ pub(super) fn run(source: &str, results: &mut Vec<Record>) -> Result<(), Box<dyn
         1
     );
     let c = &f.reconstruction;
-    let label = "scc-reconstructor-f32";
+    let label = "dense-vector-reconstructor-f32";
     let m = c.controller_count;
     let n = c.selected_count;
     let configuration = |matrix| RC {
+        input_schema: filtergraph_algorithms::schemas::SCC_SELECTED_PIXEL_RESIDUALS_V1.into(),
+        output_schema: filtergraph_algorithms::schemas::CONTROLLER_RESIDUAL_ERROR_V1.into(),
+        reconstructor_schema: filtergraph_algorithms::schemas::SCC_RECONSTRUCTOR_V1.into(),
         coefficient_storage: "fp32".into(),
-        controller_coordinate_count: m,
-        selected_pixel_count: n,
+        output_count: m,
+        input_count: n,
         initial_reconstructor: matrix,
     };
     let mut p = R::prepare(configuration(Some(c.matrix.clone())))?;
@@ -255,11 +258,11 @@ pub(super) fn run(source: &str, results: &mut Vec<Record>) -> Result<(), Box<dyn
                 }
             }));
             status.push(output.iter().all(|&x| x == c.sentinel) as u8 as f64);
-            record(results, label, format!("{}-status", $name), status);
+            record(results, label, format!("scc-{}-status", $name), status);
             record(
                 results,
                 label,
-                format!("{}-output", $name),
+                format!("scc-{}-output", $name),
                 output
                     .iter()
                     .map(|&x| if x.is_finite() { x as f64 } else { 0.0 })
@@ -295,7 +298,7 @@ pub(super) fn run(source: &str, results: &mut Vec<Record>) -> Result<(), Box<dyn
         record(
             results,
             label,
-            format!("invalid-matrix-{name}-status"),
+            format!("scc-invalid-matrix-{name}-status"),
             vec![rejected as u8 as f64],
         );
         reconstruct!(&mut p, format!("after-invalid-matrix-{name}"), &c.input);

@@ -10,7 +10,6 @@ mod dual_controller;
 mod pyramid_pixel_image;
 mod pyramid_pixel_row;
 mod pyramid_readout_reconstruction;
-mod pyramid_reconstruction;
 mod pyramid_row_reconstruction;
 pub(crate) mod row_block;
 mod shack_hartmann_image;
@@ -48,9 +47,7 @@ pub use pyramid_readout_reconstruction::{
     PyramidReadoutReconstructionPlan, PyramidReadoutReconstructionPlanError,
     PyramidReadoutReconstructionPreparationError, PyramidReadoutReconstructionWorkspace,
     PyramidReadoutReconstructorF32, PyramidReadoutReconstructorF32Configuration,
-};
-pub use pyramid_reconstruction::{
-    PyramidReconstructionWorkspace, PyramidReconstructorF32, PyramidReconstructorF32Configuration,
+    PyramidReadoutSensingPlan,
 };
 pub use pyramid_row_reconstruction::{
     PyramidRowReconstructionError, PyramidRowReconstructionExecutionError,
@@ -84,9 +81,6 @@ pub use shack_hartmann_measurement_block::{
     ShackHartmannMeasurementBlockPreparationError, ShackHartmannMeasurementBlockProcessError,
     ShackHartmannMeasurementBlockResult, ShackHartmannMeasurementBlockWorkspace,
 };
-
-mod scc_reconstruction;
-pub use scc_reconstruction::*;
 
 mod shack_hartmann_weighted_measurement_block;
 pub use shack_hartmann_weighted_measurement_block::*;

@@ -8,7 +8,7 @@ fn matrix(values: [f32; 4]) -> DenseVectorReconstructorPlan {
         initial_reconstructor: Some(values.into()),
         input_schema: schemas::CONTROLLER_RESIDUAL_ERROR_V1.into(),
         output_schema: schemas::CONTROLLER_COMMAND_V1.into(),
-        reconstructor_schema: schemas::SCC_RECONSTRUCTOR_V1.into(),
+        reconstructor_schema: "org.example.matrix/1".into(),
         coefficient_storage: "fp32".into(),
     })
     .unwrap()

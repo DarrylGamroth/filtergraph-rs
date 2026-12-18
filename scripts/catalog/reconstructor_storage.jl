@@ -50,9 +50,12 @@ function reconstructor_storage_results(path)
     # Column one holds X and column two holds Y. The declaration must
     # interleave those columns by subaperture before the multiplication.
     slopes = permutedims(reshape(residuals, 2, 2))
-    scc_prepare(values; storage...) = prepare_algorithm(SccReconstructorF32,
-        SccReconstructorF32Configuration(;
-            controller_coordinate_count=3, selected_pixel_count=4,
+    scc_prepare(values; storage...) = prepare_algorithm(DenseVectorReconstructorF32,
+        DenseVectorReconstructorF32Configuration(;
+            output_count=3, input_count=4,
+            input_schema=SCC_SELECTED_PIXEL_RESIDUALS_V1,
+            output_schema=CONTROLLER_RESIDUAL_ERROR_V1,
+            reconstructor_schema=SCC_RECONSTRUCTOR_V1,
             initial_reconstructor=values, storage...))
     shwfs_prepare(values; storage...) = prepare_algorithm(ShackHartmannReconstructorF32,
         ShackHartmannReconstructorF32Configuration(;
@@ -66,7 +69,7 @@ function reconstructor_storage_results(path)
         @test_throws DimensionMismatch scc_prepare(Float32[]; storage...)
         @test_throws DimensionMismatch shwfs_prepare(Float32[]; storage...)
         outputs[name] = Dict(
-            algorithm_label(SccReconstructorF32) =>
+            algorithm_label(DenseVectorReconstructorF32) =>
                 exercise_reconstructor(scc_prepare(initial; storage...),
                     scc_prepare(nothing; storage...), residuals, calibration),
             algorithm_label(ShackHartmannReconstructorF32) =>
@@ -74,10 +77,11 @@ function reconstructor_storage_results(path)
                     shwfs_prepare(nothing; storage...), slopes, calibration),
         )
     end
+    scc_prepare(initial; coefficient_storage="structured-fp32")
+    @test_throws ArgumentError scc_prepare(initial; coefficient_storage="bf16")
     for storage in ("structured-fp32", "bf16")
-        @test_throws ArgumentError scc_prepare(initial; coefficient_storage=storage)
         @test_throws ArgumentError shwfs_prepare(initial; coefficient_storage=storage)
-        outputs["reject-" * storage] = true
+        outputs["check-" * storage] = true
     end
     return outputs
 end

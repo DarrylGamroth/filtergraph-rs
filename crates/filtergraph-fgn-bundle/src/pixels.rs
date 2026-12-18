@@ -257,7 +257,7 @@ fn private_i4q<'a>(routes: &[Route<'a>], source: usize) -> Option<PrivateI4q<'a>
     let (index, reader) = readers.next()?;
     (index > source
         && readers.next().is_none()
-        && reader.matches::<PyramidReconstructorF32>(&[edge]))
+        && reader.matches::<DenseVectorReconstructorF32>(&[edge]))
     .then_some(PrivateI4q(producer.node, reader.node))
 }
 
