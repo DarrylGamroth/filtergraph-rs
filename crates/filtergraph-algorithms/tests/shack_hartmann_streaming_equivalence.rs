@@ -165,6 +165,10 @@ fn readout_publishes_ready_nonprefix_scientific_columns_and_reset_marks_loss() {
         subaperture_size: (2, 2),
     })
     .unwrap();
+    assert_eq!(p.plan().subaperture_completion_ordinals(), &[2, 1, 2]);
+    let groups = p.plan().completion_groups();
+    assert_eq!(&*groups[1], &[1]);
+    assert_eq!(&*groups[2], &[0, 2]);
     let mut values = [-99.0; 6];
     let mut columns = [999; 6];
     let mut count = [999];
@@ -180,6 +184,11 @@ fn readout_publishes_ready_nonprefix_scientific_columns_and_reset_marks_loss() {
         )
         .unwrap();
         assert_eq!(outcome.metadata(), Some(sample));
+        assert_eq!(p.workspace().sequence(), (ordinal != 2).then_some(19));
+        assert_eq!(
+            p.workspace().measured_subapertures(),
+            usize::from(ordinal == 1)
+        );
         match ordinal {
             0 => assert_eq!(count, [0]),
             1 => {
@@ -227,6 +236,7 @@ fn row_reconstruction_defers_preserves_output_on_overflow_and_recovers() {
         subaperture_size: (2, 2),
     })
     .unwrap();
+    assert_eq!(p.plan().completion_schedule(), &[0, 2, 1]);
     let mut output = [-99.0; 2];
     assert!(
         Row::process_with_metadata(
@@ -237,6 +247,8 @@ fn row_reconstruction_defers_preserves_output_on_overflow_and_recovers() {
         )
         .is_err()
     );
+    assert_eq!(p.workspace().sequence(), None);
+    assert_eq!(p.workspace().processed_subapertures(), 0);
     assert_eq!(output, [-99.0; 2]);
     assert!(
         !Row::process_with_metadata(
@@ -260,6 +272,12 @@ fn row_reconstruction_defers_preserves_output_on_overflow_and_recovers() {
         )
         .unwrap();
         assert_eq!(outcome.is_complete(), row == 4);
+        assert_eq!(p.workspace().sequence(), (row != 4).then_some(11));
+        // Subaperture 2 is ready before 1, but only the contiguous prefix may accumulate.
+        assert_eq!(
+            p.workspace().processed_subapertures(),
+            usize::from(row != 4)
+        );
         if row != 4 {
             assert_eq!(output, [-99.0; 2]);
         } else {

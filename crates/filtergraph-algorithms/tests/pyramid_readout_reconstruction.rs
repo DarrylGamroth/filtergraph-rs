@@ -521,3 +521,78 @@ fn padded_detector_storage_and_wrong_reconstructor_columns_fail_preparation() {
         assert!(error.to_string().contains(detail), "{error}");
     }
 }
+
+#[test]
+fn rejected_scientific_samples_do_not_advance_delayed_pyramid_gain() {
+    use filtergraph_algorithms::{
+        PyramidPixelError as Pixel, PyramidReadoutReconstructionError as Error,
+    };
+
+    let readout = opposed_readout();
+    let plan =
+        PyramidReadoutReconstructionPlan::new(opposed_image(), matrix(4), readout.clone()).unwrap();
+    let mut ws = plan.workspace();
+    let (mut pixels, mut mean, mut modes) = ([0.; 4], 0., [0.; 3]);
+    let mut frame = |sequence, image: [f32; 32]| {
+        let packed = readout.pack_detector(&image).unwrap();
+        let mut status = Ok(DetectorReadoutResult::Pending);
+        for (ordinal, block) in packed.chunks_exact(readout.block_elements()).enumerate() {
+            status = plan.process_block(
+                PyramidReadoutReconstructionOutput::new(&mut pixels, &mut mean, &mut modes),
+                &mut ws,
+                block,
+                info(sequence, ordinal, readout.blocks()),
+            );
+            if status.is_err() {
+                break;
+            }
+        }
+        assert_eq!(ws.sequence(), None);
+        if status.is_ok() {
+            assert_eq!(ws.accumulated(), modes);
+        }
+        (
+            status,
+            pixels,
+            mean,
+            modes,
+            ws.reciprocal_previous_frame_mean(),
+        )
+    };
+    let (result, p, m, r, gain) = frame(1, [0.5; 32]);
+    assert!(matches!(result, Ok(DetectorReadoutResult::Complete { .. })));
+    assert_eq!(gain, 2.);
+    // Pupil 3 becomes ready only after the first two groups have accumulated.
+    let bad = |sample| {
+        let mut image = [1.; 32];
+        image[2 * 4 + 2] = sample;
+        image
+    };
+    for (sequence, image, error) in [
+        (
+            2,
+            bad(f32::NAN),
+            Pixel::NonFiniteInput { pupil: 3, pixel: 0 },
+        ),
+        (3, bad(f32::MAX), Pixel::NonFiniteOutput { index: 3 }),
+        (
+            4,
+            [f32::from_bits(1); 32],
+            Pixel::NonFiniteNormalizationGain,
+        ),
+    ] {
+        assert_eq!(
+            frame(sequence, image),
+            (Err(Error::Pixels(error)), p, m, r, gain)
+        );
+    }
+    let (result, pixels, mean, _, gain) = frame(5, [4.; 32]);
+    assert_eq!(
+        result,
+        Ok(DetectorReadoutResult::Complete {
+            sequence: 5,
+            discontinuity: true
+        })
+    );
+    assert_eq!((pixels, mean, gain), ([8.; 4], 4., 0.25));
+}
