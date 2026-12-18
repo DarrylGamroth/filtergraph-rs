@@ -54,8 +54,8 @@ Set `input_count` to the number of matrix columns and `output_count` to the row 
 
 SCC requires `CONTROLLER_RESIDUAL_ERROR_V1` on the output. I4Q keeps the
 calibrated output schema. Both reject a mismatched calibration at preparation.
-The Rust CUDA I4Q path uses `CudaPyramidReconstructor::differential` with
-FP32 coefficients. The scaled FP16 CUDA kernel expects contiguous column order.
+I4Q requires FP32 coefficients on all backends. The Rust CUDA path uses
+`CudaPyramidReconstructor::differential` to read interleaved X/Y pairs.
 
 ### Chopped detector images
 

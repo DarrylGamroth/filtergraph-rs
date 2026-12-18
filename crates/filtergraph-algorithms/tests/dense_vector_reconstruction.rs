@@ -411,6 +411,9 @@ fn calibrated_columns_choose_logical_shape_and_order_across_replacement() {
         ))
         .is_err()
     );
+    let mut i4q = config(PYRAMID_I4Q_SIGNAL_V1, PYRAMID_I4Q_RECONSTRUCTOR_V1, 4);
+    i4q.coefficient_storage = "fp16".into();
+    assert!(Reconstructor::prepare(i4q).is_err());
     let mut odd = config(SHACK_HARTMANN_SLOPES_V1, SHWFS_RECONSTRUCTOR_V1, 3);
     odd.initial_reconstructor = None;
     assert!(Reconstructor::prepare(odd).is_err());

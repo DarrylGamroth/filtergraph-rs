@@ -64,6 +64,9 @@ impl Coordinates {
                 if !config.input_count.is_multiple_of(width) {
                     return Err(PreparedGemvError::MatrixExtent);
                 }
+                if order == Self::AxisMajor && config.coefficient_storage != "fp32" {
+                    return Err(PreparedGemvError::InvalidCoefficientStorage);
+                }
                 return Ok(order);
             }
         }
@@ -640,7 +643,7 @@ crate::filtergraph_algorithm! {
             output_schema:String=GraphRebuild;
             /// Scientific schema identifier for reconstructor.
             reconstructor_schema:String=GraphRebuild;
-            /// Storage representation of the reconstruction coefficients.
+            /// Storage representation of the reconstruction coefficients. I4Q requires fp32.
             coefficient_storage:String=GraphRebuild, default=String::from("fp32");
         }
         plan=DenseVectorReconstructorPlan;operation=DenseF32;workspace=DenseVectorReconstructorWorkspace;properties=none;
