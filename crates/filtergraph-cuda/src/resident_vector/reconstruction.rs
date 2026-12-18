@@ -259,6 +259,11 @@ impl CudaDenseVectorReconstructor {
         previous: Option<&ResidentVector<Buffers>>,
         selected: FeedbackKernel,
     ) -> Result<ResidentVector<Buffers>, Error> {
+        if plan.requires_axis_order() {
+            return Err(Error::Invalid(
+                "interleaved I4Q input requires CudaPyramidReconstructor::differential",
+            ));
+        }
         let coefficients = Coefficients::from(plan);
         let (rows, columns) = (plan.rows(), plan.columns());
         let mut lanes = columns;

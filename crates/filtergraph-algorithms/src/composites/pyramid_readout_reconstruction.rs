@@ -221,22 +221,112 @@ impl<'a, T> PyramidReadoutReconstructionOutput<'a, T> {
 /// packed canonical reconstructor column is accumulated.
 #[derive(Clone, Debug)]
 pub struct PyramidReadoutReconstructionPlan<T> {
+    sensing: PyramidReadoutSensingPlan<T>,
+    reconstructor: PreparedProgressiveGemv<T>,
+}
+
+impl<T: MatrixElement + NumCast> PyramidReadoutReconstructionPlan<T> {
+    /// Prepares selected-pixel readiness and reconstructor panels.
+    pub fn new(
+        image: PyramidPixelImagePlan<T>,
+        canonical: PreparedGemv<T>,
+        readout: DetectorReadoutPlan,
+    ) -> Result<Self, PyramidReadoutReconstructionPlanError> {
+        let sensing = PyramidReadoutSensingPlan::new(image, Some(canonical.columns()), readout)?;
+        let reconstructor = PreparedProgressiveGemv::new(
+            canonical,
+            sensing.pixel_completion_ordinals(),
+            sensing.readout.blocks(),
+        )?;
+        Ok(Self {
+            sensing,
+            reconstructor,
+        })
+    }
+
+    /// Returns the canonical pyramid pupil geometry and normalization.
+    pub const fn image(&self) -> &PyramidPixelImagePlan<T> {
+        self.sensing.image()
+    }
+
+    /// Returns the prepared detector readout mapping.
+    pub const fn readout(&self) -> &DetectorReadoutPlan {
+        self.sensing.readout()
+    }
+
+    /// Returns the canonical matrix and its prepared acquisition groups.
+    pub const fn reconstructor(&self) -> &PreparedProgressiveGemv<T> {
+        &self.reconstructor
+    }
+
+    /// Returns each canonical selected pixel's acquisition ordinal.
+    pub fn pixel_completion_ordinals(&self) -> &[usize] {
+        self.sensing.pixel_completion_ordinals()
+    }
+
+    /// Allocates bounded mutable storage for one execution owner.
+    pub fn workspace(&self) -> PyramidReadoutReconstructionWorkspace<T> {
+        self.sensing
+            .workspace(self.reconstructor.canonical().rows())
+    }
+
+    /// Consumes one immutable detector readout block and conditionally publishes.
+    pub fn process_block(
+        &self,
+        output: PyramidReadoutReconstructionOutput<'_, T>,
+        workspace: &mut PyramidReadoutReconstructionWorkspace<T>,
+        block: &[T],
+        info: DetectorReadoutBlockInfo,
+    ) -> Result<DetectorReadoutResult, PyramidReadoutReconstructionError> {
+        let pixel_count = self.image().normalization().output_pixel_count();
+        if output.reconstruction_pixels.len() != pixel_count {
+            return Err(PyramidReadoutReconstructionError::PixelOutputExtent {
+                expected: pixel_count,
+                actual: output.reconstruction_pixels.len(),
+            });
+        }
+        if output.reconstructed.len() != self.reconstructor.canonical().rows() {
+            return Err(
+                PyramidReadoutReconstructionError::ReconstructedOutputExtent {
+                    expected: self.reconstructor.canonical().rows(),
+                    actual: output.reconstructed.len(),
+                },
+            );
+        }
+        self.sensing.stage_block(
+            workspace,
+            block,
+            info,
+            ReadoutAction::Project(&self.reconstructor, output),
+        )
+    }
+}
+
+pub(super) enum ReadoutAction<'a, T> {
+    Measure(&'a [Vec<usize>]),
+    Project(
+        &'a PreparedProgressiveGemv<T>,
+        PyramidReadoutReconstructionOutput<'a, T>,
+    ),
+}
+
+/// Detector mapping and normalization shared by sparse and fused readout.
+#[derive(Clone, Debug)]
+pub struct PyramidReadoutSensingPlan<T> {
     image: PyramidPixelImagePlan<T>,
     readout: DetectorReadoutPlan,
-    reconstructor: PreparedProgressiveGemv<T>,
     selected_detector_indices: Box<[usize]>,
     selected_pupil_pixels: Box<[(usize, usize)]>,
     pixel_completion_ordinals: Box<[usize]>,
 }
 
-impl<T> PyramidReadoutReconstructionPlan<T>
+impl<T> PyramidReadoutSensingPlan<T>
 where
     T: MatrixElement + NumCast,
 {
-    /// Prepares selected-pixel readiness and reconstructor panels.
-    pub fn new(
+    pub(super) fn new(
         image: PyramidPixelImagePlan<T>,
-        canonical_reconstructor: PreparedGemv<T>,
+        columns: Option<usize>,
         readout: DetectorReadoutPlan,
     ) -> Result<Self, PyramidReadoutReconstructionPlanError> {
         if image.parallel_sum() || image.minimum_mean_pupil_intensity().is_some() {
@@ -253,11 +343,11 @@ where
             return Err(PyramidReadoutReconstructionPlanError::ImageLayout);
         }
         let pixel_count = image.normalization().output_pixel_count();
-        if canonical_reconstructor.columns() != pixel_count {
+        if let Some(actual) = columns.filter(|&n| n != pixel_count) {
             return Err(
                 PyramidReadoutReconstructionPlanError::ReconstructorColumns {
                     expected: pixel_count,
-                    actual: canonical_reconstructor.columns(),
+                    actual,
                 },
             );
         }
@@ -288,15 +378,9 @@ where
             }
         }
         debug_assert_eq!(selected_detector_indices.len(), pixel_count);
-        let reconstructor = PreparedProgressiveGemv::new(
-            canonical_reconstructor,
-            &completion_ordinals,
-            readout.blocks(),
-        )?;
         Ok(Self {
             image,
             readout,
-            reconstructor,
             selected_detector_indices: selected_detector_indices.into_boxed_slice(),
             selected_pupil_pixels: selected_pupil_pixels.into_boxed_slice(),
             pixel_completion_ordinals: completion_ordinals.into_boxed_slice(),
@@ -313,52 +397,30 @@ where
         &self.readout
     }
 
-    /// Returns the canonical matrix and its prepared acquisition groups.
-    pub const fn reconstructor(&self) -> &PreparedProgressiveGemv<T> {
-        &self.reconstructor
-    }
-
     /// Returns each canonical selected pixel's acquisition ordinal.
     pub fn pixel_completion_ordinals(&self) -> &[usize] {
         &self.pixel_completion_ordinals
     }
 
     /// Allocates bounded mutable storage for one execution owner.
-    pub fn workspace(&self) -> PyramidReadoutReconstructionWorkspace<T> {
+    pub(super) fn workspace(&self, rows: usize) -> PyramidReadoutReconstructionWorkspace<T> {
         PyramidReadoutReconstructionWorkspace {
             detector: vec![T::zero(); self.readout.detector_elements()].into_boxed_slice(),
             reconstruction_pixels: vec![T::zero(); self.image.normalization().output_pixel_count()]
                 .into_boxed_slice(),
             normalization: self.image.normalization().workspace(),
-            reconstructed: vec![T::zero(); self.reconstructor.canonical().rows()]
-                .into_boxed_slice(),
+            reconstructed: vec![T::zero(); rows].into_boxed_slice(),
             frame: DetectorReadoutFrame::new(),
         }
     }
 
-    /// Consumes one immutable detector readout block and conditionally publishes.
-    pub fn process_block(
+    pub(super) fn stage_block(
         &self,
-        output: PyramidReadoutReconstructionOutput<'_, T>,
         workspace: &mut PyramidReadoutReconstructionWorkspace<T>,
         block: &[T],
         info: DetectorReadoutBlockInfo,
+        action: ReadoutAction<'_, T>,
     ) -> Result<DetectorReadoutResult, PyramidReadoutReconstructionError> {
-        let pixel_count = self.image.normalization().output_pixel_count();
-        if output.reconstruction_pixels.len() != pixel_count {
-            return Err(PyramidReadoutReconstructionError::PixelOutputExtent {
-                expected: pixel_count,
-                actual: output.reconstruction_pixels.len(),
-            });
-        }
-        if output.reconstructed.len() != self.reconstructor.canonical().rows() {
-            return Err(
-                PyramidReadoutReconstructionError::ReconstructedOutputExtent {
-                    expected: self.reconstructor.canonical().rows(),
-                    actual: output.reconstructed.len(),
-                },
-            );
-        }
         if block.len() != self.readout.block_elements() {
             return Err(PyramidReadoutReconstructionError::InputExtent {
                 expected: self.readout.block_elements(),
@@ -377,11 +439,13 @@ where
             .expect("validated extents and admitted ordinal");
 
         let gain = workspace.normalization.reciprocal_previous_frame_mean();
-        for &pixel in self
-            .reconstructor
-            .input_indices(info.ordinal)
-            .expect("admitted ordinal")
-        {
+        let ready = match &action {
+            ReadoutAction::Measure(groups) => groups[info.ordinal].as_slice(),
+            ReadoutAction::Project(matrix, _) => matrix
+                .input_indices(info.ordinal)
+                .expect("admitted ordinal"),
+        };
+        for &pixel in ready {
             let input = workspace.detector[self.selected_detector_indices[pixel]];
             if !input.is_finite() {
                 workspace.abandon();
@@ -399,13 +463,15 @@ where
             }
             workspace.reconstruction_pixels[pixel] = normalized;
         }
-        if let Err(error) = self.reconstructor.accumulate_group(
-            &mut workspace.reconstructed,
-            &workspace.reconstruction_pixels,
-            info.ordinal,
-        ) {
-            workspace.abandon();
-            return Err(PyramidReadoutReconstructionError::Reconstruction(error));
+        if let ReadoutAction::Project(matrix, _) = &action {
+            if let Err(error) = matrix.accumulate_group(
+                &mut workspace.reconstructed,
+                &workspace.reconstruction_pixels,
+                info.ordinal,
+            ) {
+                workspace.abandon();
+                return Err(PyramidReadoutReconstructionError::Reconstruction(error));
+            }
         }
 
         if !info.terminal {
@@ -448,13 +514,15 @@ where
                 return Err(PyramidReadoutReconstructionError::Pixels(error));
             }
         };
-        output
-            .reconstruction_pixels
-            .copy_from_slice(&workspace.reconstruction_pixels);
-        *output.mean_pupil_intensity = mean;
-        output
-            .reconstructed
-            .copy_from_slice(&workspace.reconstructed);
+        if let ReadoutAction::Project(_, output) = action {
+            output
+                .reconstruction_pixels
+                .copy_from_slice(&workspace.reconstruction_pixels);
+            *output.mean_pupil_intensity = mean;
+            output
+                .reconstructed
+                .copy_from_slice(&workspace.reconstructed);
+        }
         workspace.normalization.commit_frame_gain(next_gain);
         let result = DetectorReadoutResult::Complete {
             sequence: info.sequence,

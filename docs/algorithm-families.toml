@@ -61,20 +61,18 @@ labels = [
 
 [[family]]
 name = "Linear reconstruction"
-guide = "Use dense vector reconstruction for a vector in matrix column order. Keep the sensor declarations for their schemas and coordinate conventions. I4Q uses all X followed by all Y. Shack–Hartmann uses successive X/Y pairs. Indexed blocks require progressive reconstruction."
+guide = "Use `dense-vector-reconstructor-f32` for a complete measurement. Set `input_count` to the number of matrix columns. Matching input and calibration schemas select N × 2 I4Q (all X then all Y), N × 2 Shack–Hartmann (successive X/Y pairs), 4 × N pupil pixels (one pupil at a time) or selected SCC residuals in controller calibration order. Other vectors follow matrix column order. For I4Q and SCC connect the measurement to `ordered-input` and read `output`. For progressive input, connect measurements, columns and count to `incremental-dense-reconstructor-f32`. The fused sensor declarations also expose sensor outputs. Pseudo-open-loop reconstruction additionally needs the applied mirror shape for the exposure."
 labels = [
     "dense-vector-reconstructor-f32",
     "incremental-dense-reconstructor-f32",
-    "pwfs-reconstructor-f32",
     "pwfs-pupil-reconstructor-f32",
     "shwfs-reconstructor-f32",
-    "scc-reconstructor-f32",
     "pseudo-open-loop-reconstruction-f32",
 ]
 
 [[family]]
 name = "SCC sensing and control"
-guide = "Choose individual residual and reconstruction stages when their intermediates are required. Integrated SCC correction also owns exposure checks, sign, bias and command limits. A four-image probe response has a different subtraction order from a single chopped difference."
+guide = "Both chopped differences retain a rolling pair and subtract unfringed from fringed. Use the image ports for explicit validity and pair status, including selected-pixel control. Use detector ports for a complete ROI with acquisition identity and NaNs for priming or invalid pixels. Integrated correction also owns sign, bias and command limits. Weighted regularized reconstruction solves a changing system. Four-image probe subtraction has a separate order."
 labels = [
     "chopped-image-difference-f32",
     "chopped-detector-difference-f32",

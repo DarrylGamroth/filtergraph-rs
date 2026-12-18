@@ -1,10 +1,24 @@
-//! The current JFG I4Q declaration is distinct from four-pupil pixel reconstruction.
+//! I4Q calibration uses axis-major columns, distinct from four-pupil pixels.
 use filtergraph_algorithms::{
-    AlgorithmInput, PyramidReconstructorF32 as D, PyramidReconstructorF32Configuration as C,
+    AlgorithmInput, DenseVectorReconstructorF32 as D, DenseVectorReconstructorF32Configuration as C,
 };
+
+fn configuration(coefficients: [f32; 6]) -> C {
+    use filtergraph_algorithms::schemas::{PYRAMID_I4Q_RECONSTRUCTOR_V1, PYRAMID_I4Q_SIGNAL_V1};
+    C {
+        input_count: coefficients.len(),
+        output_count: 1,
+        input_schema: PYRAMID_I4Q_SIGNAL_V1.into(),
+        output_schema: "test.pyramid/reconstructed/1".into(),
+        reconstructor_schema: PYRAMID_I4Q_RECONSTRUCTOR_V1.into(),
+        coefficient_storage: "fp32".into(),
+        initial_reconstructor: Some(coefficients.into()),
+    }
+}
+
 #[test]
 fn i4q_shape_schema_column_order_and_replacement_match_reference() {
-    let configuration:C=toml::from_str("reconstructed_count=1\nselected_coordinate_count=3\ninitial_reconstructor=[1.0,2.0,4.0,8.0,16.0,32.0]\nreconstructed_schema='test.pyramid/reconstructed/1'\n").expect("current source configuration accepts selected_coordinate_count");
+    let configuration = configuration([1.0, 2.0, 4.0, 8.0, 16.0, 32.0]);
     let mut p = D::prepare(configuration).unwrap();
     assert_eq!(p.formats()[0].shape(), &[3, 2]);
     assert_eq!(
@@ -40,7 +54,7 @@ fn i4q_shape_schema_column_order_and_replacement_match_reference() {
 #[test]
 fn finite_cancellation_does_not_become_backend_overflow() {
     // Actual pinned JFG BLAS result is finite: (-1 + 0.5 - 0.25) * MAX.
-    let configuration:C=toml::from_str("reconstructed_count=1\nselected_coordinate_count=3\ninitial_reconstructor=[-1.0,0.0,0.5,0.0,-0.25,0.0]\nreconstructed_schema='test.pyramid/reconstructed/1'\n").unwrap();
+    let configuration = configuration([-1.0, 0.0, 0.5, 0.0, -0.25, 0.0]);
     let mut p = D::prepare(configuration).unwrap();
     let mut output = [71.0_f32];
     D::process(&mut p, &[f32::MAX; 6], &mut output)

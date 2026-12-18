@@ -27,7 +27,7 @@ python3 scripts/check_julia_catalog.py ../JuliaFilterGraph --project /path/to/ju
 
 Add `--blas` to replay the same fixtures with Rust’s default OpenBLAS backend.
 
-The two catalogs share 86 labels, 427 data and parameter ports, and 494
+The two catalogs share 84 labels, 421 data and parameter ports, and 483
 configuration field names. The 10 shared declarations with runtime scalar
 properties were also prepared and compared. All 37 property names, IDs, units, defaults and bounds matched.
 Prepared dimensions, bound schemas and numerical behavior require fixtures
@@ -41,11 +41,21 @@ for the particular algorithm and configuration.
 | Julia | `welch-psd-f32` | Only Julia implements the streaming Welch spectrum. Its `pipewireao/welch-psd-f64/1` output carries Float64 values and cannot bind to a Rust Float32 port. |
 | Julia | `frame-delay-f32:metadata_mode` | Julia offers an opt-in `source-exposure` mode. Omit `metadata_mode` in shared graph configurations to use tick-aligned metadata on both backends. |
 
-Other shared scientific labels distinguish input layout, measurement order or
-publication behavior. In particular, an ordered-vector reconstruction, a
-Shack–Hartmann reconstruction and a progressive detector readout can share
-matrix arithmetic while accepting different measurements. Retain their graph
-contracts when sharing a numerical kernel.
+### Complete-frame reconstruction
+
+Use `dense-vector-reconstructor-f32` for pyramid I4Q and SCC projections.
+Connect `ordered-input` and `output`, and supply the `reconstructor` calibration.
+Set `input_count` to the number of matrix columns and `output_count` to the row count.
+
+| Measurement | Input schema | Calibration schema | Columns |
+| --- | --- | --- | --- |
+| I4Q | `PYRAMID_I4Q_SIGNAL_V1` | `PYRAMID_I4Q_RECONSTRUCTOR_V1` | All X, then all Y, twice the selected coordinate count |
+| SCC | `SCC_SELECTED_PIXEL_RESIDUALS_V1` | `SCC_RECONSTRUCTOR_V1` | One per selected pixel in residual order |
+
+SCC requires `CONTROLLER_RESIDUAL_ERROR_V1` on the output. I4Q keeps the
+calibrated output schema. Both reject a mismatched calibration at preparation.
+I4Q requires FP32 coefficients on all backends. The Rust CUDA path uses
+`CudaPyramidReconstructor::differential` to read interleaved X/Y pairs.
 
 ### Chopped detector images
 
@@ -107,7 +117,8 @@ projection.
 ### SCC and Shack–Hartmann reconstruction
 
 Both languages accept `coefficient_storage = "fp32"` (the default) or
-`"fp16"` on `scc-reconstructor-f32` and `shwfs-reconstructor-f32`.
+`"fp16"` on the SCC form of `dense-vector-reconstructor-f32` and on
+`shwfs-reconstructor-f32`.
 The choice applies at preparation and survives replacement through the Float32
 `reconstructor` parameter port. Matrix columns follow the selected dark-hole
 pixel order for SCC and interleaved X/Y slopes per subaperture for Shack–Hartmann.

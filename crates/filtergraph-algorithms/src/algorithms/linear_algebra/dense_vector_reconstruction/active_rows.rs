@@ -138,7 +138,10 @@ mod tests {
         assert!(active.accepts(&input));
         let mut out = [0.0; 6];
         active.multiply(
-            &mut DenseVectorReconstructorWorkspace { wide: None },
+            &mut DenseVectorReconstructorWorkspace {
+                wide: None,
+                axis_order: None,
+            },
             &dense,
             &mut out,
             &input,

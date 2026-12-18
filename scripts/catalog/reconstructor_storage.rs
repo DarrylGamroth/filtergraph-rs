@@ -1,8 +1,8 @@
 use filtergraph_algorithms::{
     AlgorithmDeclaration, AlgorithmInput, AlgorithmOutput, DeclarationParameterError,
-    DeclarationProcessError, GemvError, PreparedAlgorithm, PreparedGemvError,
-    PyramidPupilReconstructorF32, PyramidPupilReconstructorF32Configuration, SccReconstructorF32,
-    SccReconstructorF32Configuration, ShackHartmannReconstructorF32,
+    DeclarationProcessError, DenseVectorReconstructorF32, DenseVectorReconstructorF32Configuration,
+    GemvError, PreparedAlgorithm, PreparedGemvError, PyramidPupilReconstructorF32,
+    PyramidPupilReconstructorF32Configuration, ShackHartmannReconstructorF32,
     ShackHartmannReconstructorF32Configuration, schemas::CONTROLLER_RESIDUAL_ERROR_V1,
 };
 use serde_json::{Map, Value, json};
@@ -107,8 +107,11 @@ pub(super) fn run() -> Value {
     let fixture: Table = toml::from_str(include_str!("reconstructor_storage.toml")).unwrap();
     let initial = json!(values(&fixture, "initial"));
     let mut scc = json!({
-        "controller_coordinate_count": 3,
-        "selected_pixel_count": 4,
+        "output_count": 3,
+        "input_count": 4,
+        "input_schema": filtergraph_algorithms::schemas::SCC_SELECTED_PIXEL_RESIDUALS_V1,
+        "output_schema": CONTROLLER_RESIDUAL_ERROR_V1,
+        "reconstructor_schema": filtergraph_algorithms::schemas::SCC_RECONSTRUCTOR_V1,
     });
     let mut shwfs = json!({
         "reconstructed_count": 3,
@@ -116,9 +119,9 @@ pub(super) fn run() -> Value {
         "reconstructed_schema": CONTROLLER_RESIDUAL_ERROR_V1,
     });
     let scc_prepare = |config: &Value| {
-        let configuration: SccReconstructorF32Configuration =
-            serde_json::from_value(config.clone()).expect(SccReconstructorF32::NAME);
-        SccReconstructorF32::prepare(configuration)
+        let configuration: DenseVectorReconstructorF32Configuration =
+            serde_json::from_value(config.clone()).expect(DenseVectorReconstructorF32::NAME);
+        DenseVectorReconstructorF32::prepare(configuration)
     };
     let shwfs_prepare = |config: &Value| {
         let configuration: ShackHartmannReconstructorF32Configuration =
@@ -150,7 +153,7 @@ pub(super) fn run() -> Value {
         outputs.insert(
             name.into(),
             json!({
-                (SccReconstructorF32::NAME): exercise(&fixture, scc_prepare(&scc).unwrap(), scc_without_initial),
+                (DenseVectorReconstructorF32::NAME): exercise(&fixture, scc_prepare(&scc).unwrap(), scc_without_initial),
                 (ShackHartmannReconstructorF32::NAME): exercise(&fixture, shwfs_prepare(&shwfs).unwrap(), shwfs_without_initial),
             }),
         );
@@ -159,8 +162,10 @@ pub(super) fn run() -> Value {
         scc["coefficient_storage"] = json!(storage);
         shwfs["coefficient_storage"] = json!(storage);
         outputs.insert(
-            format!("reject-{storage}"),
-            json!(scc_prepare(&scc).is_err() && shwfs_prepare(&shwfs).is_err()),
+            format!("check-{storage}"),
+            json!(
+                scc_prepare(&scc).is_err() == (storage == "bf16") && shwfs_prepare(&shwfs).is_err()
+            ),
         );
     }
     outputs.insert("pupil".into(), pupil_results());

@@ -313,34 +313,28 @@ impl<T> ChoppedImageDifferencePlan<T> {
 
     fn validate(
         &self,
-        output: &ChoppedImageDifferenceOutput<'_, T>,
+        difference: &[T],
         workspace: &ChoppedImageDifferenceWorkspace<T>,
-        input: &ChoppedImageDifferenceInput<'_, T>,
+        image: &[T],
+        masks: Option<&(&[bool], &mut [bool])>,
     ) -> Result<(), ChoppedImageDifferenceError> {
-        validate_extent(self.pixel_count, input.image.len(), |expected, actual| {
-            ChoppedImageDifferenceError::ImageExtent { expected, actual }
+        use ChoppedImageDifferenceError as Error;
+        validate_extent(self.pixel_count, image.len(), |expected, actual| {
+            Error::ImageExtent { expected, actual }
         })?;
-        validate_extent(
-            self.pixel_count,
-            input.validity.len(),
-            |expected, actual| ChoppedImageDifferenceError::InputValidityExtent {
-                expected,
-                actual,
-            },
-        )?;
-        validate_extent(
-            self.pixel_count,
-            output.difference.len(),
-            |expected, actual| ChoppedImageDifferenceError::DifferenceExtent { expected, actual },
-        )?;
-        validate_extent(
-            self.pixel_count,
-            output.validity.len(),
-            |expected, actual| ChoppedImageDifferenceError::OutputValidityExtent {
-                expected,
-                actual,
-            },
-        )?;
+        if let Some((input, _)) = masks {
+            validate_extent(self.pixel_count, input.len(), |expected, actual| {
+                Error::InputValidityExtent { expected, actual }
+            })?;
+        }
+        validate_extent(self.pixel_count, difference.len(), |expected, actual| {
+            Error::DifferenceExtent { expected, actual }
+        })?;
+        if let Some((_, output)) = masks {
+            validate_extent(self.pixel_count, output.len(), |expected, actual| {
+                Error::OutputValidityExtent { expected, actual }
+            })?;
+        }
         if workspace.retained_image.len() != self.pixel_count
             || workspace.retained_validity.len() != self.pixel_count
             || workspace.candidate_image.len() != self.pixel_count
@@ -397,89 +391,93 @@ impl<T: Float + 'static> ChoppedImageDifferencePlan<T> {
         input: ChoppedImageDifferenceInput<'_, T>,
         adjacent: bool,
     ) -> Result<(), ChoppedImageDifferenceError> {
-        self.validate(&output, workspace, &input)?;
-        if matches!(
+        *output.status = self.stage_pixels(
+            workspace,
             input.kind,
-            ChoppedImageKind::Absent | ChoppedImageKind::Mixed
-        ) {
-            return Err(ChoppedImageDifferenceError::InvalidKind {
-                value: input.kind as u8,
-            });
+            adjacent,
+            input.image,
+            output.difference,
+            Some((input.validity, output.validity)),
+        )?;
+        Ok(())
+    }
+
+    // Selected measurements carry a mask. A detector view encodes invalid
+    // samples as NaN and needs neither an all-true input nor a temporary mask.
+    fn stage_pixels(
+        &self,
+        workspace: &mut ChoppedImageDifferenceWorkspace<T>,
+        kind: ChoppedImageKind,
+        adjacent: bool,
+        image: &[T],
+        difference: &mut [T],
+        mut masks: Option<(&[bool], &mut [bool])>,
+    ) -> Result<ChoppedImageDifferenceStatus, ChoppedImageDifferenceError> {
+        self.validate(difference, workspace, image, masks.as_ref())?;
+        if matches!(kind, ChoppedImageKind::Absent | ChoppedImageKind::Mixed) {
+            return Err(ChoppedImageDifferenceError::InvalidKind { value: kind as u8 });
         }
         workspace.candidate_ready = false;
 
         let complete = adjacent
             && workspace
                 .retained_kind
-                .is_some_and(|retained_kind| retained_kind != input.kind);
-        let processed = if complete {
-            #[cfg(all(feature = "blas", target_arch = "x86_64"))]
-            let processed = self.packed.map_or(0, |packed| {
-                let output = (&mut *output.difference, &mut *output.validity);
+                .is_some_and(|retained_kind| retained_kind != kind);
+        #[cfg(all(feature = "blas", target_arch = "x86_64"))]
+        let processed = match (&mut masks, self.packed) {
+            (Some((validity, output_validity)), Some(packed)) if complete => {
+                let output = (&mut *difference, &mut **output_validity);
                 let candidate = (
                     workspace.candidate_image.as_mut(),
                     workspace.candidate_validity.as_mut(),
                 );
-                let current = (input.image, input.validity);
+                let current = (image, *validity);
                 let retained = (
                     workspace.retained_image.as_ref(),
                     workspace.retained_validity.as_ref(),
                 );
-                if input.kind == ChoppedImageKind::Fringed {
+                if kind == ChoppedImageKind::Fringed {
                     packed.subtract_chopped::<T, true>(output, candidate, current, retained)
                 } else {
                     packed.subtract_chopped::<T, false>(output, candidate, current, retained)
                 }
-            });
-            #[cfg(not(all(feature = "blas", target_arch = "x86_64")))]
-            let processed = 0;
-            let (fringed, unfringed) = match input.kind {
-                ChoppedImageKind::Fringed => (input.image, workspace.retained_image.as_ref()),
-                ChoppedImageKind::Unfringed => (workspace.retained_image.as_ref(), input.image),
-                ChoppedImageKind::Absent | ChoppedImageKind::Mixed => {
-                    unreachable!("non-pure images rejected before staging")
-                }
-            };
-            for index in processed..self.pixel_count {
-                let current_valid = input.validity[index] && input.image[index].is_finite();
-                let valid = current_valid && workspace.retained_validity[index];
-                if valid {
-                    let difference = fringed[index] - unfringed[index];
-                    if difference.is_finite() {
-                        output.difference[index] = difference;
-                        output.validity[index] = true;
-                    } else {
-                        output.difference[index] = T::zero();
-                        output.validity[index] = false;
-                    }
-                } else {
-                    output.difference[index] = T::zero();
-                    output.validity[index] = false;
-                }
             }
-            processed
-        } else {
-            output.difference.fill(T::zero());
-            output.validity.fill(false);
-            0
+            _ => 0,
         };
-
-        *output.status = if complete {
-            ChoppedImageDifferenceStatus::Complete
-        } else {
-            ChoppedImageDifferenceStatus::Priming
-        };
-
-        workspace.candidate_image[processed..].copy_from_slice(&input.image[processed..]);
+        #[cfg(not(all(feature = "blas", target_arch = "x86_64")))]
+        let processed = 0;
         for index in processed..self.pixel_count {
-            workspace.candidate_validity[index] =
-                input.validity[index] && input.image[index].is_finite();
+            let current = image[index];
+            let valid = masks.as_ref().is_none_or(|(input, _)| input[index]) && current.is_finite();
+            workspace.candidate_image[index] = current;
+            workspace.candidate_validity[index] = valid;
+            let delta = if complete && valid && workspace.retained_validity[index] {
+                let previous = workspace.retained_image[index];
+                let value = if kind == ChoppedImageKind::Fringed {
+                    current - previous
+                } else {
+                    previous - current
+                };
+                value.is_finite().then_some(value)
+            } else {
+                None
+            };
+            difference[index] = if let Some((_, output)) = &mut masks {
+                output[index] = delta.is_some();
+                delta.unwrap_or_else(T::zero)
+            } else {
+                delta.unwrap_or_else(T::nan)
+            };
         }
-        workspace.candidate_kind = Some(input.kind);
+        workspace.candidate_kind = Some(kind);
         workspace.candidate_identity = None;
         workspace.candidate_duration = 0;
         workspace.candidate_ready = true;
-        Ok(())
+        Ok(if complete {
+            ChoppedImageDifferenceStatus::Complete
+        } else {
+            ChoppedImageDifferenceStatus::Priming
+        })
     }
 }
 
@@ -627,8 +625,10 @@ impl ChoppedImageDifferencePlan<f32> {
         &self,
         workspace: &mut ChoppedImageDifferenceWorkspace<f32>,
         sample: SampleMetadata,
-        (image, input_validity): (&[f32], &[bool]),
-        (difference, output_validity, pair_status): (&mut [f32], &mut [bool], &mut [u8]),
+        image: &[f32],
+        difference: &mut [f32],
+        masks: Option<(&[bool], &mut [bool])>,
+        pair_status: &mut [u8],
     ) -> Result<(), ChoppedImageDifferenceError> {
         use ChoppedImageDifferenceError as Error;
         let previous = workspace
@@ -640,13 +640,7 @@ impl ChoppedImageDifferencePlan<f32> {
                 actual: pair_status.len(),
             });
         }
-        let mut status = ChoppedImageDifferenceStatus::Priming;
-        self.stage_process_adjacent(
-            ChoppedImageDifferenceOutput::new(difference, output_validity, &mut status),
-            workspace,
-            ChoppedImageDifferenceInput::new(kind, image, input_validity),
-            adjacent,
-        )?;
+        let status = self.stage_pixels(workspace, kind, adjacent, image, difference, masks)?;
         if self.require_acquisition_identity {
             workspace.candidate_identity = sample.acquisition_identity();
             workspace.candidate_duration = sample
@@ -741,8 +735,8 @@ crate::filtergraph_algorithm! {
         process |plan, workspace| {
             let sample = image_sample.ok_or(ChoppedImageDifferenceError::MetadataMissing)?;
             plan.process_sample(
-                workspace, sample, (image, input_validity),
-                (difference, output_validity, pair_status),
+                workspace, sample, image, difference,
+                Some((input_validity, output_validity)), pair_status,
             )
         }
         process_error = ChoppedImageDifferenceError;

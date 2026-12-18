@@ -32,7 +32,7 @@ fn dense() -> CudaDenseVectorReconstructor {
         initial_reconstructor: Some(vec![1., 0.25, 0., 1.]),
         input_schema: schemas::CONTROLLER_RESIDUAL_ERROR_V1.into(),
         output_schema: schemas::CONTROLLER_COMMAND_V1.into(),
-        reconstructor_schema: schemas::SCC_RECONSTRUCTOR_V1.into(),
+        reconstructor_schema: "org.example.matrix/1".into(),
         coefficient_storage: "fp32".into(),
     })
     .unwrap();

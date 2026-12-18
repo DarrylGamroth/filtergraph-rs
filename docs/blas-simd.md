@@ -99,8 +99,11 @@ must supply the Boolean field.
 ## Dense vector coefficient storage
 
 The `dense-vector-reconstructor-f32` configuration accepts
-`coefficient_storage = "fp32"` (default), `"fp16"`, or `"structured-fp32"`. Existing graph
-configurations may omit the field. Native Rust configuration literals must
+`coefficient_storage = "fp32"` (default) or `"fp16"`. Ordered vectors and
+selected SCC residuals also accept `"structured-fp32"`. Four-pupil inputs
+also accept `"fp32-row-major"`. The input and reconstructor schemas determine
+the coordinate order before storage is selected. Existing graph configurations
+may omit the field. Native Rust configuration literals must
 supply it. The declaration's associated plan is now
 `DenseVectorReconstructorPlan`. Native callers can use the declaration's
 `process` method for any storage mode. Callers requiring direct access
@@ -149,7 +152,7 @@ ordinary full product handles extreme inputs, negative-zero-only rows,
 nondefault floating-point modes, and matrices without sufficient zero rows.
 Changing the product shape can change rounding on retained rows.
 
-`scc-reconstructor-f32` and `shwfs-reconstructor-f32` also support
+The SCC form of `dense-vector-reconstructor-f32` and `shwfs-reconstructor-f32` support
 `coefficient_storage = "fp16"`. Their default `"fp32"` path retains the
 original direct GEMV. Native Rust callers constructing their configuration
 structs must supply the storage field. Their prepared plan exposes the same

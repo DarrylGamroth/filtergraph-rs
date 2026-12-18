@@ -18,6 +18,79 @@ pub struct DenseVectorReconstructorPlan {
     rows: usize,
     columns: usize,
     coefficients: Coefficients,
+    coordinates: Coordinates,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Coordinates {
+    Vector,
+    AxisMajor,
+    Interleaved,
+    PupilMajor,
+    Residuals,
+}
+
+impl Coordinates {
+    fn resolve(
+        config: &DenseVectorReconstructorF32Configuration,
+    ) -> Result<Self, PreparedGemvError> {
+        use crate::schemas::*;
+        let input = config.input_schema.as_str();
+        let calibration = config.reconstructor_schema.as_str();
+        for (signal, matrix, order, width) in [
+            (
+                PYRAMID_I4Q_SIGNAL_V1,
+                PYRAMID_I4Q_RECONSTRUCTOR_V1,
+                Self::AxisMajor,
+                2,
+            ),
+            (
+                SHACK_HARTMANN_SLOPES_V1,
+                SHWFS_RECONSTRUCTOR_V1,
+                Self::Interleaved,
+                2,
+            ),
+            (
+                PYRAMID_RECONSTRUCTION_PIXELS_V1,
+                PWFS_RECONSTRUCTOR_V1,
+                Self::PupilMajor,
+                crate::PYRAMID_PUPIL_COUNT,
+            ),
+        ] {
+            if input == signal || calibration == matrix {
+                if input != signal || calibration != matrix {
+                    return Err(PreparedGemvError::CoordinateMismatch);
+                }
+                if !config.input_count.is_multiple_of(width) {
+                    return Err(PreparedGemvError::MatrixExtent);
+                }
+                if order == Self::AxisMajor && config.coefficient_storage != "fp32" {
+                    return Err(PreparedGemvError::InvalidCoefficientStorage);
+                }
+                return Ok(order);
+            }
+        }
+        if calibration == SCC_RECONSTRUCTOR_V1 {
+            if input != SCC_SELECTED_PIXEL_RESIDUALS_V1
+                || config.output_schema != CONTROLLER_RESIDUAL_ERROR_V1
+            {
+                return Err(PreparedGemvError::CoordinateMismatch);
+            }
+            return Ok(Self::Residuals);
+        }
+        Ok(Self::Vector)
+    }
+
+    fn shape(self, columns: usize) -> Vec<usize> {
+        match self {
+            Self::AxisMajor | Self::Interleaved => vec![columns / 2, 2],
+            Self::PupilMajor => vec![
+                crate::PYRAMID_PUPIL_COUNT,
+                columns / crate::PYRAMID_PUPIL_COUNT,
+            ],
+            Self::Vector | Self::Residuals => vec![columns],
+        }
+    }
 }
 
 /// Prepared, independently row-scaled binary16 reconstruction coefficients.
@@ -167,23 +240,6 @@ fn matrix_elements(rows: usize, columns: usize) -> Result<usize, PreparedGemvErr
         .ok_or(PreparedGemvError::ExtentOverflow)
 }
 
-impl PreparedGemv<f32> {
-    // Keep I4Q's public GEMV plan while sharing extent checks and zero initialization
-    // with the slope and selected-pixel adapters.
-    pub(crate) fn from_sensor_calibration(
-        rows: usize,
-        columns: usize,
-        initial: Option<Vec<f32>>,
-    ) -> Result<Self, PreparedGemvError> {
-        let count = matrix_elements(rows, columns)?;
-        Self::new(
-            rows,
-            columns,
-            initial.unwrap_or_else(|| vec![0.0; count]).into(),
-        )
-    }
-}
-
 impl DenseVectorReconstructorPlan {
     pub(crate) fn from_sensor_calibration(
         rows: usize,
@@ -191,20 +247,13 @@ impl DenseVectorReconstructorPlan {
         storage: &str,
         initial: Option<Vec<f32>>,
     ) -> Result<Self, PreparedGemvError> {
-        if storage == "fp32" {
-            let dense = PreparedGemv::from_sensor_calibration(rows, columns, initial)?;
-            return Ok(Self::direct(dense));
-        }
         let count = matrix_elements(rows, columns)?;
-        if storage != "fp16" {
-            return Err(PreparedGemvError::InvalidCoefficientStorage);
+        let matrix = || initial.unwrap_or_else(|| vec![0.0; count]);
+        match storage {
+            "fp32" => PreparedGemv::new(rows, columns, matrix().into()).map(Self::direct),
+            "fp16" => Self::new(rows, columns, storage, matrix()),
+            _ => Err(PreparedGemvError::InvalidCoefficientStorage),
         }
-        Self::new(
-            rows,
-            columns,
-            storage,
-            initial.unwrap_or_else(|| vec![0.0; count]),
-        )
     }
 
     pub(crate) fn from_pupil_calibration(
@@ -243,6 +292,7 @@ impl DenseVectorReconstructorPlan {
         Ok(Self {
             rows,
             columns,
+            coordinates: Coordinates::Vector,
             coefficients,
         })
     }
@@ -251,6 +301,7 @@ impl DenseVectorReconstructorPlan {
         Self {
             rows: dense.rows(),
             columns: dense.columns(),
+            coordinates: Coordinates::Vector,
             coefficients: Coefficients::DirectF32(dense),
         }
     }
@@ -259,6 +310,7 @@ impl DenseVectorReconstructorPlan {
         Ok(Self {
             rows,
             columns: 2,
+            coordinates: Coordinates::Vector,
             coefficients: Coefficients::TipTilt(PreparedGemv::new(rows, 2, values)?),
         })
     }
@@ -271,6 +323,7 @@ impl DenseVectorReconstructorPlan {
         Ok(Self {
             rows,
             columns,
+            coordinates: Coordinates::Vector,
             coefficients: Coefficients::Controller(PreparedGemv::new(rows, columns, values)?),
         })
     }
@@ -304,12 +357,24 @@ impl DenseVectorReconstructorPlan {
         Ok(Self {
             rows,
             columns,
+            coordinates: Coordinates::Vector,
             coefficients,
         })
     }
 
     /// Validates a replacement matrix in the plan's existing coefficient storage.
     pub fn replace(&self, values: &[f32]) -> Result<Self, PreparedGemvError> {
+        let mut next = self.replace_coefficients(values)?;
+        next.coordinates = self.coordinates;
+        Ok(next)
+    }
+
+    /// Whether interleaved X/Y pairs must be reordered before a flat GEMV.
+    pub fn requires_axis_order(&self) -> bool {
+        self.coordinates == Coordinates::AxisMajor
+    }
+
+    fn replace_coefficients(&self, values: &[f32]) -> Result<Self, PreparedGemvError> {
         let storage = match self.coefficients {
             Coefficients::PupilF32 { .. } | Coefficients::RowMajorPupil(_) => {
                 return Self::pupil(
@@ -347,8 +412,11 @@ impl DenseVectorReconstructorPlan {
         self.columns
     }
 
-    /// Borrow the plain FP32 GEMV when storage is fixed to an uncompressed matrix.
+    /// Borrow a plain FP32 GEMV only if it can consume the public input order.
     pub fn prepared_gemv(&self) -> Option<&PreparedGemv<f32>> {
+        if self.requires_axis_order() {
+            return None;
+        }
         match &self.coefficients {
             Coefficients::DirectF32(dense)
             | Coefficients::F32 {
@@ -380,18 +448,15 @@ impl DenseVectorReconstructorPlan {
 
     /// Returns the row-major calibration when the plan uses a direct Float32 matrix.
     pub fn matrix(&self) -> Option<&[f32]> {
-        self.prepared_gemv()
-            .map(PreparedGemv::matrix)
-            .or_else(|| match &self.coefficients {
-                Coefficients::RowMajorPupil(pupil) => Some(pupil.matrix()),
-                Coefficients::TipTilt(matrix) | Coefficients::Controller(matrix) => {
-                    Some(matrix.matrix())
-                }
-                Coefficients::PupilF32 { dense, .. } | Coefficients::F32 { dense, .. } => {
-                    Some(dense.matrix())
-                }
-                _ => None,
-            })
+        match &self.coefficients {
+            Coefficients::RowMajorPupil(pupil) => Some(pupil.matrix()),
+            Coefficients::TipTilt(dense)
+            | Coefficients::Controller(dense)
+            | Coefficients::DirectF32(dense)
+            | Coefficients::PupilF32 { dense, .. }
+            | Coefficients::F32 { dense, .. } => Some(dense.matrix()),
+            Coefficients::ScaledHalf(_) | Coefficients::Structured(_) => None,
+        }
     }
 
     /// Returns prepared structured coefficients when the matrix admits compact storage.
@@ -419,6 +484,9 @@ impl DenseVectorReconstructorPlan {
 
 impl<'a> From<&'a DenseVectorReconstructorPlan> for AlgorithmOperationPlan<'a> {
     fn from(plan: &'a DenseVectorReconstructorPlan) -> Self {
+        if plan.requires_axis_order() {
+            return Self::StoredDenseF32;
+        }
         match &plan.coefficients {
             Coefficients::DirectF32(dense)
             | Coefficients::PupilF32 { dense, .. }
@@ -435,6 +503,7 @@ impl<'a> From<&'a DenseVectorReconstructorPlan> for AlgorithmOperationPlan<'a> {
 
 /// Execution scratch for a prepared Float32 dense reconstructor.
 pub struct DenseVectorReconstructorWorkspace {
+    axis_order: Option<Vec<f32>>,
     #[cfg(feature = "blas")]
     wide: Option<filtergraph_blas::SgemvWorkspace>,
 }
@@ -442,6 +511,9 @@ pub struct DenseVectorReconstructorWorkspace {
 impl DenseVectorReconstructorWorkspace {
     pub(crate) fn new(_plan: &DenseVectorReconstructorPlan) -> Self {
         Self {
+            axis_order: _plan
+                .requires_axis_order()
+                .then(|| vec![0.0; _plan.columns]),
             #[cfg(feature = "blas")]
             wide: match _plan.coefficients {
                 Coefficients::F32 { .. } | Coefficients::Structured(_) => {
@@ -462,6 +534,34 @@ impl DenseVectorReconstructorWorkspace {
         super::multiply_row_major(matrix, output.len(), input.len(), input, output);
     }
 
+    /// Use X-then-Y storage only for a private, exclusive I4Q input edge.
+    /// Keep both workspaces connected for their lifetimes.
+    pub fn connect_private_signal(&mut self, source: &mut crate::PyramidImageWorkspace) -> bool {
+        let Some(scratch) = &self.axis_order else {
+            return false;
+        };
+        if !source.select_component_order(scratch.len()) {
+            return false;
+        }
+        self.axis_order = None;
+        true
+    }
+
+    fn ordered_input<'a>(&'a mut self, input: &'a [f32]) -> Result<&'a [f32], GemvError> {
+        let Some(ordered) = self.axis_order.as_deref_mut() else {
+            return Ok(input);
+        };
+        if input.len() != ordered.len() {
+            return Err(GemvError::InputExtent);
+        }
+        let (xs, ys) = ordered.split_at_mut(input.len() / 2);
+        for ((x, y), &[sx, sy]) in xs.iter_mut().zip(ys).zip(input.as_chunks::<2>().0) {
+            *x = sx;
+            *y = sy;
+        }
+        Ok(ordered)
+    }
+
     pub(crate) fn multiply(
         &mut self,
         plan: &DenseVectorReconstructorPlan,
@@ -475,7 +575,7 @@ impl DenseVectorReconstructorWorkspace {
                 active: Some(active),
             } => dense.multiply_with(output, input, |out, x| active.multiply(dense, out, x)),
             Coefficients::DirectF32(dense) | Coefficients::PupilF32 { dense, .. } => {
-                dense.multiply(output, input)
+                dense.multiply(output, self.ordered_input(input)?)
             }
             Coefficients::TipTilt(dense) | Coefficients::Controller(dense) => {
                 dense.multiply_with(output, input, |out, input| {
@@ -509,6 +609,7 @@ impl DenseVectorReconstructorWorkspace {
                 validate_result(output)
             }
             Coefficients::ScaledHalf(matrix) => {
+                let input = self.ordered_input(input)?;
                 validate_vectors(plan.rows, plan.columns, output, input)?;
                 matrix.multiply(output, input);
                 validate_result(output)
@@ -518,17 +619,19 @@ impl DenseVectorReconstructorWorkspace {
 }
 
 crate::filtergraph_algorithm! {
-    /// Dense reconstruction without implicit ordering, sign, scale or unit conversion.
+    /// Dense reconstruction in the coordinate order of the declared calibration.
     ///
     /// See [`DenseVectorReconstructorF32Configuration`] for preparation and coordinate
     /// conventions.
     pub DenseVectorReconstructorF32 {
         label="dense-vector-reconstructor-f32";
-        /// Prepare [`DenseVectorReconstructorF32`]. Order matrix columns like the input
-        /// vector and rows like the output vector. Bind the coefficient schema to this
-        /// ordering even for compact storage.
+        /// Prepare [`DenseVectorReconstructorF32`]. The matrix has one row per output.
+        /// I4Q columns contain all X values followed by all Y values. Shack–Hartmann
+        /// columns interleave X/Y per subaperture. Pupil pixels follow pupil order
+        /// and SCC residuals follow the selected pixel order. Other vectors retain
+        /// their input order. Bind the coefficient schema to the same coordinates.
         configuration DenseVectorReconstructorF32Configuration {
-            /// Number of inputs.
+            /// Number of matrix columns. Standard sensor schemas select paired X/Y or four-pupil inputs.
             input_count:usize=GraphRebuild;
             /// Number of outputs.
             output_count:usize=GraphRebuild;
@@ -540,12 +643,12 @@ crate::filtergraph_algorithm! {
             output_schema:String=GraphRebuild;
             /// Scientific schema identifier for reconstructor.
             reconstructor_schema:String=GraphRebuild;
-            /// Storage representation of the reconstruction coefficients.
+            /// Storage representation of the reconstruction coefficients. I4Q requires fp32.
             coefficient_storage:String=GraphRebuild, default=String::from("fp32");
         }
         plan=DenseVectorReconstructorPlan;operation=DenseF32;workspace=DenseVectorReconstructorWorkspace;properties=none;
-        dimensions|plan,_workspace|{inputs_count=plan.columns();outputs_count=plan.rows();}
-        inputs{ordered_input:f32[inputs_count]="ordered-input",schema=configuration.input_schema.as_str(), optional_sample_metadata = ["chopped_image_kind", "trigger_state", "acquisition_identity", "exposure_duration_nanoseconds"];}
+        dimensions|plan,_workspace|{inputs_count=plan.columns();outputs_count=plan.rows();input_shape=plan.coordinates.shape(inputs_count);}
+        inputs{ordered_input:f32[..input_shape]="ordered-input",schema=configuration.input_schema.as_str(), optional_sample_metadata = ["chopped_image_kind", "trigger_state", "acquisition_identity", "exposure_duration_nanoseconds"];}
         outputs{output:f32[outputs_count]="output",schema=configuration.output_schema.as_str(),metadata_from="ordered-input";}
         parameters{reconstructor:f32[outputs_count,inputs_count]="reconstructor",schema=configuration.reconstructor_schema.as_str(),replace|plan,values|{plan.replace(values)};}
         parameter_error=PreparedGemvError;
@@ -553,18 +656,25 @@ crate::filtergraph_algorithm! {
             let rows=configuration.output_count;let columns=configuration.input_count;
             let count=matrix_elements(rows,columns)?;
             let storage = configuration.coefficient_storage.as_str();
+            let coordinates = Coordinates::resolve(&configuration)?;
             let controller = storage == "fp32" && controller_projection(&configuration);
-            let plan = match configuration.initial_reconstructor {
+            let mut plan = match configuration.initial_reconstructor {
+                matrix if coordinates == Coordinates::PupilMajor =>
+                    DenseVectorReconstructorPlan::from_pupil_calibration(rows, columns, storage, matrix)?,
+                matrix if coordinates != Coordinates::Vector
+                    && !(coordinates == Coordinates::Residuals && storage == "structured-fp32") =>
+                    DenseVectorReconstructorPlan::from_sensor_calibration(rows, columns, storage, matrix)?,
                 matrix if columns == 2 && storage == "fp32"
                     && configuration.reconstructor_schema == crate::schemas::TIP_TILT_TO_ACTUATORS_V1 =>
                     DenseVectorReconstructorPlan::tip_tilt(rows, matrix.unwrap_or_else(|| vec![0.0; count]).into())?,
                 matrix if controller => DenseVectorReconstructorPlan::controller(
                     rows, columns, matrix.unwrap_or_else(|| vec![0.0; count]).into())?,
                 None if storage == "structured-fp32" && rows == columns => DenseVectorReconstructorPlan {
-                    rows, columns, coefficients: Coefficients::Structured(Structured::Uniform(0.0)),
+                    rows, columns, coordinates, coefficients: Coefficients::Structured(Structured::Uniform(0.0)),
                 },
                 matrix => DenseVectorReconstructorPlan::new(rows, columns, storage, matrix.unwrap_or_else(|| vec![0.0; count]))?,
             };
+            plan.coordinates = coordinates;
             let workspace = DenseVectorReconstructorWorkspace::new(&plan);
             Ok((plan, workspace))
         }

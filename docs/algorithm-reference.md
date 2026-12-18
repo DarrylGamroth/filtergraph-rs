@@ -77,19 +77,17 @@ Select by the physical sensing model. For ML-LLOWFS graphs specify the model top
 
 ### Linear reconstruction
 
-Use dense vector reconstruction for a vector in matrix column order. Keep the sensor declarations for their schemas and coordinate conventions. I4Q uses all X followed by all Y. Shack–Hartmann uses successive X/Y pairs. Indexed blocks require progressive reconstruction.
+Use `dense-vector-reconstructor-f32` for a complete measurement. Set `input_count` to the number of matrix columns. Matching input and calibration schemas select N × 2 I4Q (all X then all Y), N × 2 Shack–Hartmann (successive X/Y pairs), 4 × N pupil pixels (one pupil at a time) or selected SCC residuals in controller calibration order. Other vectors follow matrix column order. For I4Q and SCC connect the measurement to `ordered-input` and read `output`. For progressive input, connect measurements, columns and count to `incremental-dense-reconstructor-f32`. The fused sensor declarations also expose sensor outputs. Pseudo-open-loop reconstruction additionally needs the applied mirror shape for the exposure.
 
 - [dense-vector-reconstructor-f32](#dense-vector-reconstructor-f32)
 - [incremental-dense-reconstructor-f32](#incremental-dense-reconstructor-f32)
-- [pwfs-reconstructor-f32](#pwfs-reconstructor-f32)
 - [pwfs-pupil-reconstructor-f32](#pwfs-pupil-reconstructor-f32)
 - [shwfs-reconstructor-f32](#shwfs-reconstructor-f32)
-- [scc-reconstructor-f32](#scc-reconstructor-f32)
 - [pseudo-open-loop-reconstruction-f32](#pseudo-open-loop-reconstruction-f32)
 
 ### SCC sensing and control
 
-Choose individual residual and reconstruction stages when their intermediates are required. Integrated SCC correction also owns exposure checks, sign, bias and command limits. A four-image probe response has a different subtraction order from a single chopped difference.
+Both chopped differences retain a rolling pair and subtract unfringed from fringed. Use the image ports for explicit validity and pair status, including selected-pixel control. Use detector ports for a complete ROI with acquisition identity and NaNs for priming or invalid pixels. Integrated correction also owns sign, bias and command limits. Weighted regularized reconstruction solves a changing system. Four-image probe subtraction has a separate order.
 
 - [chopped-image-difference-f32](#chopped-image-difference-f32)
 - [chopped-detector-difference-f32](#chopped-detector-difference-f32)
@@ -1193,23 +1191,6 @@ Use a linear combination for multiple scaled inputs and an offset for an additiv
 | `mean-pupil-intensity` | output | Float32 | readout-block | yes |
 | `reconstructed` | output | Float32 | readout-block | yes |
 
-## pwfs-reconstructor-f32
-
-[`PyramidReconstructorF32`](../crates/filtergraph-algorithms/src/composites/pyramid_reconstruction.rs) · `PyramidReconstructorF32Configuration` · Runtime properties — no
-
-| Field | Default | Update |
-|---|---|---|
-| `reconstructed_count` | **required** | rebuild |
-| `selected_coordinate_count` | **required** | rebuild |
-| `initial_reconstructor` | **required** | construction |
-| `reconstructed_schema` | **required** | rebuild |
-
-| Port | Role | Element | Metadata | Conditional |
-|---|---|---|---|---|
-| `signal` | input | Float32 | — | no |
-| `reconstructed` | output | Float32 | signal | no |
-| `reconstructor` | parameter input | Float32 | — | no |
-
 ## pwfs-row-reconstructor-f32
 
 [`PyramidRowReconstructorF32`](../crates/filtergraph-algorithms/src/composites/pyramid_row_reconstruction.rs) · `PyramidRowReconstructorF32Configuration` · Runtime properties — no
@@ -1449,23 +1430,6 @@ Use a linear combination for multiple scaled inputs and an offset for an additiv
 | `pull-fringed` | input | Float32 | — | no |
 | `pull-unfringed` | input | Float32 | — | no |
 | `response` | output | Float32 | push-fringed | no |
-
-## scc-reconstructor-f32
-
-[`SccReconstructorF32`](../crates/filtergraph-algorithms/src/composites/scc_reconstruction.rs) · `SccReconstructorF32Configuration` · Runtime properties — no
-
-| Field | Default | Update |
-|---|---|---|
-| `controller_coordinate_count` | **required** | rebuild |
-| `selected_pixel_count` | **required** | rebuild |
-| `initial_reconstructor` | **required** | construction |
-| `coefficient_storage` | `"fp32"` | rebuild |
-
-| Port | Role | Element | Metadata | Conditional |
-|---|---|---|---|---|
-| `selected-residuals` | input | Float32 | — | no |
-| `controller-residual-error` | output | Float32 | selected-residuals | no |
-| `reconstructor` | parameter input | Float32 | — | no |
 
 ## scc-spatial-carrier-demodulation-f32
 

@@ -132,7 +132,7 @@ pub(super) fn select_layout(pair: PrivateI4q<'_>) -> bool {
     let (producer, consumer) = unsafe {
         (
             AlgorithmInstance::<PyramidImageF32>::quiescent_member(source.instance),
-            AlgorithmInstance::<PyramidReconstructorF32>::quiescent_member(reader.instance),
+            AlgorithmInstance::<DenseVectorReconstructorF32>::quiescent_member(reader.instance),
         )
     };
     match (producer, consumer) {

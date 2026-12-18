@@ -11,12 +11,14 @@ static void test_private_i4q(const char *plugin, bool tap)
 		" pupil_origins = [ [ 0 0 ] [ 1 0 ] [ 1 2 ] [ 0 2 ] ]"
 		" normalization_policy = incidence-flux incidence_flux = 1"
 		" i4q_support = null initial_reference_signal = null initial_optical_gain = null } }"
-		" { name = rec plugin = \"%s\" label = pwfs-reconstructor-f32"
-		" config = { reconstructed_count = 1 selected_coordinate_count = 2"
-		" initial_reconstructor = [ 1 2 4 8 ] reconstructed_schema = test.result/1 } } ]"
-		" links = [ { output = \"pupil:signal\" input = \"rec:signal\" } ]"
+		" { name = rec plugin = \"%s\" label = dense-vector-reconstructor-f32"
+		" config = { input_count = 4 output_count = 1"
+		" input_schema = pipewireao/pyramid-i4q-signal-f32/1"
+		" reconstructor_schema = pipewireao/pyramid-i4q-reconstructor-f32/1"
+		" initial_reconstructor = [ 1 2 4 8 ] output_schema = test.result/1 } } ]"
+		" links = [ { output = \"pupil:signal\" input = \"rec:ordered-input\" } ]"
 		" inputs = [ \"pupil:image\" \"rec:reconstructor\" ]"
-		" outputs = [ \"rec:reconstructed\" %s ] }",
+		" outputs = [ \"rec:output\" %s ] }",
 		plugin, plugin, tap ? "\"pupil:signal\"" : "");
 	assert(n > 0 && (size_t)n < sizeof(config));
 	assert(spa_fgn_graph_new(config, &graph) == 0);

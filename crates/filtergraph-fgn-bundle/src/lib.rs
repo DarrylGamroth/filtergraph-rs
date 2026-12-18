@@ -52,9 +52,9 @@ use filtergraph_algorithms::{
     PdmFeedbackToVdmF32, PdmStrokeOptimizationF32, PdmSystemFlatF32, PixelCalibrationF32,
     PixelCalibrationReadoutU16F32, PixelCalibrationRowU16F32, PixelCalibrationU16F32,
     PixelSelectionF32, PseudoOpenLoopReconstructionF32, PyramidPixelRowF32, PyramidPupilImageF32,
-    PyramidReadoutReconstructorF32, PyramidReconstructorF32, PyramidRowReconstructorF32,
-    RegionExtractionF32, SccPixelResidualF32, SccPushPullResponseF32, SccReconstructorF32,
-    ShackHartmannImageF32, ShackHartmannMeasurementBlockF32, ShackHartmannReadoutReconstructorF32,
+    PyramidReadoutReconstructorF32, PyramidRowReconstructorF32, RegionExtractionF32,
+    SccPixelResidualF32, SccPushPullResponseF32, ShackHartmannImageF32,
+    ShackHartmannMeasurementBlockF32, ShackHartmannReadoutReconstructorF32,
     ShackHartmannReconstructorF32, ShackHartmannSummaryF32, ShackHartmannWeightedCentroidF32,
     TipTiltCommandF32, VdmFeedbackToControllerF32, VdmToPdmF32, VectorConditioningF32,
     VectorLinearCombinationF32, VectorOffsetF32, WeightedCenterOfGravityF32,
@@ -101,7 +101,6 @@ filtergraph_fgn::export_algorithm_declarations!(
         PyramidReadoutMeasurementBlockF32,
         LeakyIntegratorF32,
         SccPixelResidualF32,
-        SccReconstructorF32,
         ShackHartmannSummaryF32,
         ShackHartmannWeightedCentroidF32,
         ClosedLoopIntegratorF32,
@@ -156,7 +155,6 @@ filtergraph_fgn::export_algorithm_declarations!(
         OpticalGainUpdateF32,
         PyramidPupilImageF32,
         PyramidPixelRowF32,
-        PyramidReconstructorF32,
         PyramidRowReconstructorF32,
         PyramidReadoutReconstructorF32,
         ClosedLoopCorrectionF32,
@@ -198,7 +196,7 @@ mod tests {
 
     #[test]
     fn production_bundle_contains_every_selected_declaration() {
-        assert_eq!(filtergraph_fgn_registered_declaration_count(), 90);
+        assert_eq!(filtergraph_fgn_registered_declaration_count(), 88);
         let plugin =
             spa_filter_graph_ndarray_plugin_get_interface(filtergraph_fgn::abi::ABI_VERSION);
         assert!(!plugin.is_null());

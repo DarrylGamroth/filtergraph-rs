@@ -9,33 +9,22 @@ use crate::{
 };
 use filtergraph_algorithms::{
     AlgorithmProcessResult, DenseVectorReconstructorPlan, GemvError, PYRAMID_PUPIL_COUNT,
-    PreparedGemv, PreparedGemvError, ScaledHalfCoefficients,
+    PreparedGemvError, ScaledHalfCoefficients,
 };
-
-enum Plan {
-    Differential(PreparedGemv<f32>),
-    Pupil(DenseVectorReconstructorPlan),
-}
 
 enum Coefficients<'a> {
     F32(&'a [f32]),
     ScaledHalf(ScaledHalfCoefficients<'a>),
 }
 
-impl Plan {
-    fn coefficients(&self) -> Result<Coefficients<'_>, Error> {
-        match self {
-            Self::Differential(plan) => Ok(Coefficients::F32(plan.matrix())),
-            Self::Pupil(plan) => {
-                if let Some(matrix) = plan.matrix() {
-                    Ok(Coefficients::F32(matrix))
-                } else if let Some(coefficient) = plan.scaled_half_coefficients() {
-                    Ok(Coefficients::ScaledHalf(coefficient))
-                } else {
-                    Err(PreparedGemvError::InvalidCoefficientStorage.into())
-                }
-            }
-        }
+fn coefficients(plan: &DenseVectorReconstructorPlan) -> Result<Coefficients<'_>, Error> {
+    if let Some(matrix) = plan.matrix() {
+        return Ok(Coefficients::F32(matrix));
+    }
+    // The scaled-half kernel reads consecutive columns and cannot reorder I4Q pairs.
+    match plan.scaled_half_coefficients() {
+        Some(half) if !plan.requires_axis_order() => Ok(Coefficients::ScaledHalf(half)),
+        _ => Err(PreparedGemvError::InvalidCoefficientStorage.into()),
     }
 }
 
@@ -133,43 +122,37 @@ impl Bindings for Buffers {
 /// pupil-major selected-pixel order, according to the constructor.
 pub struct CudaPyramidReconstructor {
     replay: ResidentVector<Buffers>,
-    plan: Plan,
+    plan: DenseVectorReconstructorPlan,
 }
 
 impl CudaPyramidReconstructor {
     /// Prepare the canonical X-then-Y coefficients for ordered X/Y signal pairs.
-    pub fn differential(device: usize, plan: &PreparedGemv<f32>) -> Result<Self, Error> {
-        if !plan.columns().is_multiple_of(2) {
-            return Err(PreparedGemvError::MatrixExtent.into());
+    pub fn differential(device: usize, plan: &DenseVectorReconstructorPlan) -> Result<Self, Error> {
+        if !plan.requires_axis_order() {
+            return Err(PreparedGemvError::CoordinateMismatch.into());
         }
-        Self::prepare(
-            device,
-            plan.rows(),
-            plan.columns(),
-            Plan::Differential(plan.clone()),
-        )
+        Self::prepare(device, plan)
     }
 
     /// Prepare a pupil reconstructor with the CPU plan's selected coefficient storage.
     pub fn pupil(device: usize, plan: &DenseVectorReconstructorPlan) -> Result<Self, Error> {
+        if plan.requires_axis_order() {
+            return Err(PreparedGemvError::CoordinateMismatch.into());
+        }
         if !plan.columns().is_multiple_of(PYRAMID_PUPIL_COUNT) {
             return Err(PreparedGemvError::MatrixExtent.into());
         }
-        Self::prepare(
-            device,
-            plan.rows(),
-            plan.columns(),
-            Plan::Pupil(plan.clone()),
-        )
+        Self::prepare(device, plan)
     }
 
-    fn prepare(device: usize, rows: usize, columns: usize, plan: Plan) -> Result<Self, Error> {
+    fn prepare(device: usize, plan: &DenseVectorReconstructorPlan) -> Result<Self, Error> {
+        let (rows, columns) = (plan.rows(), plan.columns());
         byte_extent::<f32>(
             rows.checked_mul(columns)
                 .ok_or(PreparedGemvError::ExtentOverflow)?,
         )?;
-        let coefficients = plan.coefficients()?;
-        let differential = matches!(plan, Plan::Differential(_));
+        let coefficients = coefficients(plan)?;
+        let differential = plan.requires_axis_order();
         let kernel = match (&coefficients, differential) {
             (Coefficients::F32(_), true) => "pyramid_reconstruction_f32",
             (Coefficients::F32(_), false) => "pyramid_pupil_reconstruction_f32",
@@ -183,7 +166,10 @@ impl CudaPyramidReconstructor {
                 differential,
             })
         })?;
-        Ok(Self { replay, plan })
+        Ok(Self {
+            replay,
+            plan: plan.clone(),
+        })
     }
 
     /// Writable input address in the prepared CUDA primary context.
@@ -227,18 +213,13 @@ impl CudaPyramidReconstructor {
         self.replay.ensure_healthy()?;
         let rows = self.replay.extent();
         let columns = self.replay.prepared.buffers.input.len();
-        let next = match &self.plan {
-            Plan::Differential(_) => {
-                Plan::Differential(PreparedGemv::new(rows, columns, values.into())?)
-            }
-            Plan::Pupil(plan) => Plan::Pupil(plan.replace(values)?),
-        };
+        let next = self.plan.replace(values)?;
         let update =
             self.replay
                 .prepared
                 .buffers
                 .matrix
-                .replace(next.coefficients()?, rows, columns);
+                .replace(coefficients(&next)?, rows, columns);
         self.replay.faulted = matches!(update, Err(Error::Driver(_)));
         update?;
         self.plan = next;
@@ -259,16 +240,17 @@ impl CudaPyramidReconstructor {
     }
 
     pub(crate) fn group_matrix(&self) -> Option<&DeviceBuffer<f32>> {
-        let Plan::Pupil(plan) = &self.plan else {
+        if self.plan.requires_axis_order() {
             return None;
-        };
+        }
         let Matrix::F32(matrix) = &self.replay.prepared.buffers.matrix else {
             return None;
         };
         // Small products use the existing single kernel. Keep matrices with
         // out-of-range coefficients on the ordinary, ordered implementation.
         (matrix.len() >= 32_768
-            && plan
+            && self
+                .plan
                 .matrix()?
                 .iter()
                 .all(|value| value.abs() <= crate::group::GEMV_OPERAND_BOUND))
@@ -279,7 +261,7 @@ impl CudaPyramidReconstructor {
         &self,
         phase: crate::group::Phase,
     ) -> Result<crate::group::Step<'_>, Error> {
-        if !matches!(self.plan, Plan::Pupil(_)) {
+        if self.plan.requires_axis_order() {
             return Err(Error::Invalid("expected pupil-major reconstruction"));
         }
         self.replay

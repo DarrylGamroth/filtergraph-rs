@@ -1,45 +1,43 @@
 //! Sparse pupil measurements in detector-readout completion order.
 use super::pyramid_measurement_block::configured_pyramid_mask;
+use super::pyramid_readout_reconstruction::ReadoutAction;
 use crate::{
     AlgorithmProcessResult, DetectorReadoutBlockInfo, DetectorReadoutPlan, DetectorReadoutResult,
-    PreparedGemv, PyramidPixelImagePlan, PyramidReadoutReconstructionError,
-    PyramidReadoutReconstructionOutput, PyramidReadoutReconstructionPlan,
+    PyramidPixelImagePlan, PyramidReadoutReconstructionError,
     PyramidReadoutReconstructionPlanError, PyramidReadoutReconstructionPreparationError,
-    PyramidReadoutReconstructionWorkspace, SampleMetadata,
+    PyramidReadoutReconstructionWorkspace, PyramidReadoutSensingPlan, SampleMetadata,
 };
-use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
+use alloc::{boxed::Box, string::String, vec, vec::Vec};
 /// Prepared detector mapping, pupil normalization, and completion groups.
 #[derive(Clone, Debug)]
 pub struct PyramidReadoutMeasurementBlockPlan {
-    source: PyramidReadoutReconstructionPlan<f32>,
+    source: PyramidReadoutSensingPlan<f32>,
+    groups: Box<[Vec<usize>]>,
 }
 impl PyramidReadoutMeasurementBlockPlan {
-    /// Compose canonical pyramid sensing with its zero-row terminal reconstructor.
+    /// Group ready pixels in canonical column order without a matrix.
     pub fn new(
         image: PyramidPixelImagePlan<f32>,
         readout: DetectorReadoutPlan,
     ) -> Result<Self, PyramidReadoutReconstructionPreparationError> {
-        let n = image.normalization().output_pixel_count();
+        let mut groups = vec![Vec::new(); readout.blocks()];
+        let source = PyramidReadoutSensingPlan::new(image, None, readout)?;
+        for (pixel, &ordinal) in source.pixel_completion_ordinals().iter().enumerate() {
+            groups[ordinal].push(pixel);
+        }
         Ok(Self {
-            source: PyramidReadoutReconstructionPlan::new(
-                image,
-                PreparedGemv::new(1, n, Arc::from(vec![0.0; n]))?,
-                readout,
-            )?,
+            source,
+            groups: groups.into_boxed_slice(),
         })
     }
     /// Return the canonical sensing/readout preparation.
-    pub const fn source(&self) -> &PyramidReadoutReconstructionPlan<f32> {
+    pub const fn source(&self) -> &PyramidReadoutSensingPlan<f32> {
         &self.source
     }
     /// Allocate bounded mutable state for one execution owner.
     pub fn workspace(&self) -> PyramidReadoutMeasurementBlockWorkspace {
-        let n = self.source.image().normalization().output_pixel_count();
         PyramidReadoutMeasurementBlockWorkspace {
-            source: self.source.workspace(),
-            terminal_pixels: vec![0.0; n].into_boxed_slice(),
-            terminal_mean: 0.0,
-            terminal_reconstructed: [0.0],
+            source: self.source.workspace(0),
         }
     }
     /// Consume one block; only the valid measurement prefix changes on publication.
@@ -61,12 +59,7 @@ impl PyramidReadoutMeasurementBlockPlan {
         }
         let ordinal = usize::try_from(sample.offset())
             .map_err(|_| PyramidReadoutReconstructionError::OrdinalOverflow)?;
-        let result = self.source.process_block(
-            PyramidReadoutReconstructionOutput::new(
-                &mut workspace.terminal_pixels,
-                &mut workspace.terminal_mean,
-                &mut workspace.terminal_reconstructed,
-            ),
+        let result = self.source.stage_block(
             &mut workspace.source,
             input,
             DetectorReadoutBlockInfo {
@@ -76,15 +69,12 @@ impl PyramidReadoutMeasurementBlockPlan {
                 discontinuity: sample.is_discontinuous(),
                 corrupted: sample.is_corrupted(),
             },
+            ReadoutAction::Measure(&self.groups),
         )?;
         if matches!(result, DetectorReadoutResult::Dropped(_)) {
             return Ok(AlgorithmProcessResult::deferred());
         }
-        let ready = self
-            .source
-            .reconstructor()
-            .input_indices(ordinal)
-            .expect("accepted detector ordinal");
+        let ready = &self.groups[ordinal];
         let pixels = workspace.source.reconstruction_pixels();
         for (index, &column) in ready.iter().enumerate() {
             measurements[index] = pixels[column];
@@ -98,13 +88,10 @@ impl PyramidReadoutMeasurementBlockPlan {
         ))
     }
 }
-/// Single-owner readout assembly and fixed terminal scratch.
+/// Single-owner detector assembly and normalization state.
 #[derive(Debug)]
 pub struct PyramidReadoutMeasurementBlockWorkspace {
     source: PyramidReadoutReconstructionWorkspace<f32>,
-    terminal_pixels: Box<[f32]>,
-    terminal_mean: f32,
-    terminal_reconstructed: [f32; 1],
 }
 impl PyramidReadoutMeasurementBlockWorkspace {
     /// Restore construction normalization and abandon incomplete assembly.

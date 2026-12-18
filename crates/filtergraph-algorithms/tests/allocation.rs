@@ -2376,28 +2376,34 @@ fn warmed_cpu_processing_paths_allocate_no_heap_storage() {
     );
     assert_eq!(allocations(|| conditioning.reset()), 0);
     for storage in ["fp32", "fp16"] {
-        let mut scc_reconstructor = filtergraph_algorithms::SccReconstructorF32::prepare(
-            filtergraph_algorithms::SccReconstructorF32Configuration {
+        let mut scc_reconstructor = filtergraph_algorithms::DenseVectorReconstructorF32::prepare(
+            filtergraph_algorithms::DenseVectorReconstructorF32Configuration {
+                input_schema: filtergraph_algorithms::schemas::SCC_SELECTED_PIXEL_RESIDUALS_V1
+                    .into(),
+                output_schema: filtergraph_algorithms::schemas::CONTROLLER_RESIDUAL_ERROR_V1.into(),
+                reconstructor_schema: filtergraph_algorithms::schemas::SCC_RECONSTRUCTOR_V1.into(),
                 coefficient_storage: storage.into(),
-                controller_coordinate_count: 3,
-                selected_pixel_count: 3,
+                output_count: 3,
+                input_count: 3,
                 initial_reconstructor: Some(vec![1.0, 2.0, 3.0, 0.0, 1.0, 0.0, -1.0, 0.5, 0.25]),
             },
         )
         .unwrap();
         assert_eq!(
-            allocations(|| filtergraph_algorithms::SccReconstructorF32::process(
-                &mut scc_reconstructor,
-                &[1.0; 3],
-                &mut vector_output
-            )
-            .unwrap()),
+            allocations(
+                || filtergraph_algorithms::DenseVectorReconstructorF32::process(
+                    &mut scc_reconstructor,
+                    &[1.0; 3],
+                    &mut vector_output
+                )
+                .unwrap()
+            ),
             0
         );
         assert_eq!(
             allocations(|| {
                 assert!(
-                    filtergraph_algorithms::SccReconstructorF32::process(
+                    filtergraph_algorithms::DenseVectorReconstructorF32::process(
                         &mut scc_reconstructor,
                         &[1.0, 2.0, f32::NAN],
                         &mut vector_output
@@ -3252,19 +3258,24 @@ fn assert_equivalence_port_allocations() {
         0
     );
 
-    let mut i4q = PyramidReconstructorF32::prepare(PyramidReconstructorF32Configuration {
-        selected_coordinate_count: 2,
-        reconstructed_count: 2,
+    let mut i4q = DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
+        input_schema: filtergraph_algorithms::schemas::PYRAMID_I4Q_SIGNAL_V1.into(),
+        reconstructor_schema: filtergraph_algorithms::schemas::PYRAMID_I4Q_RECONSTRUCTOR_V1.into(),
+        coefficient_storage: "fp32".into(),
+        input_count: 4,
+        output_count: 2,
         initial_reconstructor: Some(vec![1.0, 2.0, 3.0, 4.0, 4.0, 3.0, 2.0, 1.0]),
-        reconstructed_schema: "test.reconstructed/1".into(),
+        output_schema: "test.reconstructed/1".into(),
     })
     .unwrap();
     assert_eq!(
         allocations(|| {
-            PyramidReconstructorF32::process(&mut i4q, &[1.0, 2.0, 3.0, 4.0], &mut output).unwrap();
+            DenseVectorReconstructorF32::process(&mut i4q, &[1.0, 2.0, 3.0, 4.0], &mut output)
+                .unwrap();
             i4q.reset();
             assert!(
-                PyramidReconstructorF32::process(&mut i4q, &[f32::NAN; 4], &mut output).is_err()
+                DenseVectorReconstructorF32::process(&mut i4q, &[f32::NAN; 4], &mut output)
+                    .is_err()
             );
         }),
         0

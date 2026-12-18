@@ -3,8 +3,7 @@
 use filtergraph_algorithms::{
     AlgorithmInput, ChoppedImageKind, DenseVectorReconstructorF32,
     DenseVectorReconstructorF32Configuration, GemvError, PreparedGemvError, SampleMetadata,
-    SampleTriggerState, SccReconstructorF32, SccReconstructorF32Configuration,
-    ShackHartmannReconstructorF32, ShackHartmannReconstructorF32Configuration,
+    SampleTriggerState, ShackHartmannReconstructorF32, ShackHartmannReconstructorF32Configuration,
 };
 use filtergraph_cuda::{CudaDenseVectorReconstructor, Error};
 
@@ -106,9 +105,12 @@ fn dense_projection_retains_publication_and_metadata_after_rejection() {
 #[ignore = "requires a CUDA device and cuBLAS 13"]
 fn scc_uses_selected_residual_columns_and_supports_nonsquare_output() {
     let matrix: Vec<_> = (0..COLUMNS).flat_map(|i| [i as f32, -(i as f32)]).collect();
-    let prepared = SccReconstructorF32::prepare(SccReconstructorF32Configuration {
-        controller_coordinate_count: COLUMNS,
-        selected_pixel_count: 2,
+    let prepared = DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
+        input_schema: filtergraph_algorithms::schemas::SCC_SELECTED_PIXEL_RESIDUALS_V1.into(),
+        output_schema: filtergraph_algorithms::schemas::CONTROLLER_RESIDUAL_ERROR_V1.into(),
+        reconstructor_schema: filtergraph_algorithms::schemas::SCC_RECONSTRUCTOR_V1.into(),
+        output_count: COLUMNS,
+        input_count: 2,
         initial_reconstructor: Some(matrix),
         coefficient_storage: "fp32".into(),
     })
@@ -276,13 +278,18 @@ fn dense_scc_and_shack_hartmann_use_prepared_fp32_and_row_scaled_binary16() {
                 coefficient_storage: storage.clone(),
             })
             .unwrap();
-        let mut scc = SccReconstructorF32::prepare(SccReconstructorF32Configuration {
-            controller_coordinate_count: 3,
-            selected_pixel_count: 4,
-            initial_reconstructor: Some(calibration.clone()),
-            coefficient_storage: storage.clone(),
-        })
-        .unwrap();
+        let mut scc =
+            DenseVectorReconstructorF32::prepare(DenseVectorReconstructorF32Configuration {
+                input_schema: filtergraph_algorithms::schemas::SCC_SELECTED_PIXEL_RESIDUALS_V1
+                    .into(),
+                output_schema: filtergraph_algorithms::schemas::CONTROLLER_RESIDUAL_ERROR_V1.into(),
+                reconstructor_schema: filtergraph_algorithms::schemas::SCC_RECONSTRUCTOR_V1.into(),
+                output_count: 3,
+                input_count: 4,
+                initial_reconstructor: Some(calibration.clone()),
+                coefficient_storage: storage.clone(),
+            })
+            .unwrap();
         let mut sh =
             ShackHartmannReconstructorF32::prepare(ShackHartmannReconstructorF32Configuration {
                 reconstructed_count: 3,
@@ -315,7 +322,7 @@ fn dense_scc_and_shack_hartmann_use_prepared_fp32_and_row_scaled_binary16() {
                 .unwrap();
             let mut expected = [[0.; 3]; 3];
             DenseVectorReconstructorF32::process(&mut dense, &input, &mut expected[0]).unwrap();
-            SccReconstructorF32::process(&mut scc, &input, &mut expected[1]).unwrap();
+            DenseVectorReconstructorF32::process(&mut scc, &input, &mut expected[1]).unwrap();
             ShackHartmannReconstructorF32::process(&mut sh, &input, &mut expected[2]).unwrap();
             for (gpu, expected) in devices.iter_mut().zip(expected) {
                 let address = gpu.input_device_address();

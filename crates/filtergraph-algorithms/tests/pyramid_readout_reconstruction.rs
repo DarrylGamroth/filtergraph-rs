@@ -114,6 +114,12 @@ fn assert_complete_image_equivalence(
     let plan =
         PyramidReadoutReconstructionPlan::new(image.clone(), matrix(selected), readout.clone())
             .unwrap();
+    let sparse = filtergraph_algorithms::PyramidReadoutMeasurementBlockPlan::new(
+        image.clone(),
+        readout.clone(),
+    )
+    .unwrap();
+    let mut sparse_workspace = sparse.workspace();
     let mut full_workspace = image.workspace();
     let mut progressive_workspace = plan.workspace();
     let mut full_pixels = vec![0.0; selected];
@@ -142,11 +148,35 @@ fn assert_complete_image_equivalence(
             .unwrap();
 
         let packed = readout.pack_detector(&detector).unwrap();
+        let mut collected = vec![None; selected];
         let old_pixels = progressive_pixels.clone();
         let old_mean = progressive_mean;
         let old_reconstructed = progressive_reconstructed.clone();
         for ordinal in 0..readout.blocks() {
             let start = ordinal * readout.block_elements();
+            let mut values = vec![0.; selected];
+            let mut columns = vec![0; selected];
+            let mut count = [0];
+            let sample = filtergraph_algorithms::SampleMetadata::new(sequence, ordinal as u32)
+                .with_terminal(ordinal + 1 == readout.blocks());
+            assert!(
+                sparse
+                    .process_block(
+                        &mut values,
+                        &mut columns,
+                        &mut count,
+                        &mut sparse_workspace,
+                        &packed[start..start + readout.block_elements()],
+                        sample
+                    )
+                    .unwrap()
+                    .is_complete()
+            );
+            for index in 0..count[0] as usize {
+                let column = columns[index] as usize;
+                assert_eq!(plan.pixel_completion_ordinals()[column], ordinal);
+                assert!(collected[column].replace(values[index]).is_none());
+            }
             let result = plan
                 .process_block(
                     PyramidReadoutReconstructionOutput::new(
@@ -175,6 +205,17 @@ fn assert_complete_image_equivalence(
             }
         }
 
+        assert_eq!(
+            collected
+                .into_iter()
+                .map(Option::unwrap)
+                .collect::<Vec<_>>(),
+            full_pixels
+        );
+        assert_eq!(
+            sparse_workspace.reciprocal_previous_frame_mean(),
+            full_workspace.reciprocal_previous_frame_mean()
+        );
         assert_eq!(progressive_pixels, full_pixels);
         assert_eq!(progressive_mean, full_mean);
         assert_close(&progressive_reconstructed, &full_reconstructed);

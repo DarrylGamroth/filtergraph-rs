@@ -4,14 +4,13 @@ use super::{
     ChoppedImageDifferenceError, ChoppedImageDifferencePlan, ChoppedImageDifferenceWorkspace,
 };
 use crate::{AlgorithmFormat, AlgorithmProcessResult, FormatError};
-use alloc::{boxed::Box, string::String, vec};
+use alloc::string::String;
 
 /// Prepared detector shape and acquisition-aware rolling difference.
 #[derive(Clone, Debug)]
 pub struct ChoppedDetectorDifferencePlan {
     image_size: (usize, usize),
     pair: ChoppedImageDifferencePlan<f32>,
-    input_validity: Box<[bool]>,
 }
 
 impl ChoppedDetectorDifferencePlan {
@@ -35,7 +34,6 @@ impl ChoppedDetectorDifferencePlan {
 #[derive(Clone, Debug)]
 pub struct ChoppedDetectorDifferenceWorkspace {
     pair: ChoppedImageDifferenceWorkspace<f32>,
-    output_validity: Box<[bool]>,
 }
 
 impl ChoppedDetectorDifferenceWorkspace {
@@ -88,27 +86,18 @@ crate::filtergraph_algorithm! {
             pair.require_acquisition_identity = true;
             let workspace = ChoppedDetectorDifferenceWorkspace {
                 pair: pair.workspace(),
-                output_validity: vec![false; count].into_boxed_slice(),
             };
             Ok((ChoppedDetectorDifferencePlan {
                 image_size: (rows, columns),
                 pair,
-                input_validity: vec![true; count].into_boxed_slice(),
             }, workspace))
         }
         prepare_error = FormatError;
         process |plan, workspace| {
             let sample = image_sample.ok_or(ChoppedImageDifferenceError::MetadataMissing)?;
             plan.pair.process_sample(
-                &mut workspace.pair, sample,
-                (image, &plan.input_validity),
-                (difference, &mut workspace.output_validity, pair_status),
+                &mut workspace.pair, sample, image, difference, None, pair_status,
             )?;
-            for (pixel, &valid) in difference.iter_mut().zip(&workspace.output_validity) {
-                if !valid {
-                    *pixel = f32::NAN;
-                }
-            }
             Ok(AlgorithmProcessResult::complete_with_metadata(
                 ChoppedDetectorDifferencePlan::output_metadata(sample),
             ))
