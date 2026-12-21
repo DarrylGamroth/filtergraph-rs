@@ -40,11 +40,12 @@ use filtergraph_algorithms::{
 };
 
 use filtergraph_algorithms::{
-    BiquadCascadeF32, CenterOfGravityF32, ChoppedDetectorDifferenceF32, ChoppedImageDifferenceF32,
-    ClosedLoopCorrectionF32, ClosedLoopIntegratorF32, ControllerToVdmF32, CorrectorAllocationF32,
-    DetectorFrameAssemblerF32, DocrimeBinaryExcitationF32, DocrimeClosedLoopInteractionMatrixF32,
-    DocrimeCovarianceF32, DocrimeExcitationF32, DocrimeOpenLoopInteractionMatrixF32,
-    ExposureMeanF32, FrameDelayF32, HadamardInteractionMatrixF32, HadamardPushPullF32,
+    AperturePhotometryF32, AperturePhotometryU16, BiquadCascadeF32, CenterOfGravityF32,
+    ChoppedDetectorDifferenceF32, ChoppedImageDifferenceF32, ClosedLoopCorrectionF32,
+    ClosedLoopIntegratorF32, ControllerToVdmF32, CorrectorAllocationF32, DetectorFrameAssemblerF32,
+    DocrimeBinaryExcitationF32, DocrimeClosedLoopInteractionMatrixF32, DocrimeCovarianceF32,
+    DocrimeExcitationF32, DocrimeOpenLoopInteractionMatrixF32, ExposureMeanF32,
+    FocalPlaneRegistrationF64, FrameDelayF32, HadamardInteractionMatrixF32, HadamardPushPullF32,
     IncrementalDenseReconstructorF32, InterActuatorStrokeLimitF32, InteractionMatrixStabilityF32,
     LeakyIntegratorF32, MatchedCalibrationDifferencingF32, ModalLqgF32, ModalPushPullF32,
     NdarrayCopyF32, OpticalGainCorrectionF32, OpticalGainDitherF32, OpticalGainEstimatorF32,
@@ -53,6 +54,7 @@ use filtergraph_algorithms::{
     PixelCalibrationReadoutU16F32, PixelCalibrationRowU16F32, PixelCalibrationU16F32,
     PixelSelectionF32, PseudoOpenLoopReconstructionF32, PyramidPixelRowF32, PyramidPupilImageF32,
     PyramidReadoutReconstructorF32, PyramidRowReconstructorF32, RegionExtractionF32,
+    SatelliteGridF64, SatelliteOrdersF32, SatelliteOrdersU16, SatelliteReferenceF64,
     SccPixelResidualF32, SccPushPullResponseF32, ShackHartmannImageF32,
     ShackHartmannMeasurementBlockF32, ShackHartmannReadoutReconstructorF32,
     ShackHartmannSummaryF32, ShackHartmannWeightedCentroidF32, TipTiltCommandF32,
@@ -159,6 +161,13 @@ filtergraph_fgn::export_algorithm_declarations!(
         PdmFeedbackToVdmF32,
         VdmFeedbackToControllerF32,
         ChoppedDetectorDifferenceF32,
+        AperturePhotometryF32,
+        AperturePhotometryU16,
+        FocalPlaneRegistrationF64,
+        SatelliteOrdersF32,
+        SatelliteOrdersU16,
+        SatelliteGridF64,
+        SatelliteReferenceF64,
     ],
     native: [filtergraph_fgn::DeclaredPlugin<filtergraph_fgn::ExposureMatchF32>, filtergraph_fgn::DeclaredPlugin<dual::DualControllerF32>],
 );
@@ -192,7 +201,7 @@ mod tests {
 
     #[test]
     fn production_bundle_contains_every_selected_declaration() {
-        assert_eq!(filtergraph_fgn_registered_declaration_count(), 86);
+        assert_eq!(filtergraph_fgn_registered_declaration_count(), 93);
         let plugin =
             spa_filter_graph_ndarray_plugin_get_interface(filtergraph_fgn::abi::ABI_VERSION);
         assert!(!plugin.is_null());

@@ -27,7 +27,7 @@ python3 scripts/check_julia_catalog.py ../JuliaFilterGraph --project /path/to/ju
 
 Add `--blas` to replay the same fixtures with Rust’s default OpenBLAS backend.
 
-The two catalogs share 84 labels, 421 data and parameter ports, and 483
+The two catalogs share 89 labels, 432 data and parameter ports, and 528
 configuration field names. The 10 shared declarations with runtime scalar
 properties were also prepared and compared. All 37 property names, IDs, units, defaults and bounds matched.
 Prepared dimensions, bound schemas and numerical behavior require fixtures
@@ -56,6 +56,27 @@ SCC requires `CONTROLLER_RESIDUAL_ERROR_V1` on the output. I4Q keeps the
 calibrated output schema. Both reject a mismatched calibration at preparation.
 I4Q requires FP32 coefficients on all backends. The Rust CUDA path uses
 `CudaPyramidReconstructor::differential` to read interleaved X/Y pairs.
+
+### Focal plane measurements
+
+For a single exposure, `aperture-photometry-f32` and
+`aperture-photometry-u16` measure one or more separate apertures.
+The output contains seven Float64 values per aperture in prediction order.
+`focal-plane-registration-f64` fits a translation, uniform scale and
+rotation to two or more ordered reference points in λ/D. Both graph
+stages preserve source metadata and work without optical chopping.
+A missing or saturated measurement invalidates that exposure's fit.
+A zero angular calibration or flux fraction leaves the corresponding
+quantity unavailable.
+
+The satellite diagnostic graph uses `satellite-orders-f32` or
+`satellite-orders-u16` followed by `satellite-grid-f64`. Both accept the
+same one-based detector coordinates and four predictions per square.
+The camera node retains a fringed exposure for one subsequent unfringed
+exposure. Set a positive `max_interval_ns` to enforce increasing PTS and
+a maximum interval. An empty carrier disables pairing. The optional
+`satellite-reference-f64` reads both packets and monitors the first grid.
+See the satellite schemas for field order, units and unavailable values.
 
 ### Chopped detector images
 

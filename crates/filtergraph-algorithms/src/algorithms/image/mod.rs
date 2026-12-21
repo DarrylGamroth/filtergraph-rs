@@ -11,6 +11,10 @@ pub(crate) fn f32_detector_elements((rows, columns): (usize, usize)) -> Option<u
         .filter(|&count| count <= max_bytes / size_of::<f32>())
 }
 
+mod aperture_photometry;
+mod focal_plane_registration;
+pub use aperture_photometry::*;
+pub use focal_plane_registration::*;
 mod pixel_calibration;
 pub(crate) use pixel_calibration::calibrated_pixel;
 mod pixel_calibration_f32;

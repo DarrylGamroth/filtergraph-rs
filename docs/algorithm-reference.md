@@ -183,6 +183,60 @@ Use a linear combination for multiple scaled inputs and an offset for an additiv
 - [vector-linear-combination-f32](#vector-linear-combination-f32)
 - [vector-offset-f32](#vector-offset-f32)
 
+### Focal plane measurements
+
+Use aperture photometry followed by registration for single exposures. For four orders per square use satellite orders, grid fitting and optional reference monitoring. Predictions use one-based detector coordinates.
+
+- [aperture-photometry-f32](#aperture-photometry-f32)
+- [aperture-photometry-u16](#aperture-photometry-u16)
+- [focal-plane-registration-f64](#focal-plane-registration-f64)
+- [satellite-orders-f32](#satellite-orders-f32)
+- [satellite-orders-u16](#satellite-orders-u16)
+- [satellite-grid-f64](#satellite-grid-f64)
+- [satellite-reference-f64](#satellite-reference-f64)
+
+## aperture-photometry-f32
+
+[`AperturePhotometryF32`](../crates/filtergraph-algorithms/src/algorithms/image/aperture_photometry.rs) · `AperturePhotometryF32Configuration` · Runtime properties — yes
+
+| Field | Default | Update |
+|---|---|---|
+| `image_size` | **required** | rebuild |
+| `input_schema` | **required** | rebuild |
+| `predictions_xy` | **required** | rebuild |
+| `search_px` | **required** | rebuild |
+| `aperture_px` | **required** | rebuild |
+| `background_px` | **required** | rebuild |
+| `min_snr` | **required** | rebuild |
+| `min_minor_px` | **required** | rebuild |
+| `saturation` | **required** | rebuild |
+
+| Port | Role | Element | Metadata | Conditional |
+|---|---|---|---|---|
+| `image` | input | Float32 | — | no |
+| `apertures` | output | Float64 | image | no |
+
+## aperture-photometry-u16
+
+[`AperturePhotometryU16`](../crates/filtergraph-algorithms/src/algorithms/image/aperture_photometry.rs) · `AperturePhotometryU16Configuration` · Runtime properties — yes
+
+| Field | Default | Update |
+|---|---|---|
+| `image_size` | **required** | rebuild |
+| `input_schema` | **required** | rebuild |
+| `predictions_xy` | **required** | rebuild |
+| `search_px` | **required** | rebuild |
+| `aperture_px` | **required** | rebuild |
+| `background_px` | **required** | rebuild |
+| `min_snr` | **required** | rebuild |
+| `min_minor_px` | **required** | rebuild |
+| `saturation` | **required** | rebuild |
+
+| Port | Role | Element | Metadata | Conditional |
+|---|---|---|---|---|
+| `image` | input | UInt16 | — | no |
+| `apertures` | output | Float64 | image | no |
+
 ## array-statistics-f32
 
 [`ArrayStatisticsF32`](../crates/filtergraph-algorithms/src/algorithms/array_statistics.rs) · `ArrayStatisticsF32Configuration` · Runtime properties — no
@@ -591,6 +645,22 @@ Use a linear combination for multiple scaled inputs and an offset for an additiv
 |---|---|---|---|---|
 | `input` | input | Float32 | — | no |
 | `mean` | output | Float32 | — | yes |
+
+## focal-plane-registration-f64
+
+[`FocalPlaneRegistrationF64`](../crates/filtergraph-algorithms/src/algorithms/image/focal_plane_registration.rs) · `FocalPlaneRegistrationF64Configuration` · Runtime properties — no
+
+| Field | Default | Update |
+|---|---|---|
+| `reference_xy_lod` | **required** | rebuild |
+| `max_residual_px` | **required** | rebuild |
+| `spot_fraction` | **required** | rebuild |
+| `lambda_over_d_mas` | **required** | rebuild |
+
+| Port | Role | Element | Metadata | Conditional |
+|---|---|---|---|---|
+| `apertures` | input | Float64 | — | no |
+| `registration` | output | Float64 | apertures | no |
 
 ## frame-delay-f32
 
@@ -1344,6 +1414,90 @@ Use a linear combination for multiple scaled inputs and an offset for an additiv
 | `calibrated` | input | Float32 | — | no |
 | `regions` | output | Float32 | calibrated | no |
 | `origins` | parameter input | UInt32 | — | no |
+
+## satellite-grid-f64
+
+[`SatelliteGridF64`](../crates/filtergraph-algorithms/src/algorithms/scc/satellite_spots.rs) · `SatelliteGridF64Configuration` · Runtime properties — no
+
+| Field | Default | Update |
+|---|---|---|
+| `radii_lod` | **required** | rebuild |
+| `spot_fractions` | **required** | rebuild |
+| `max_residual_px` | **required** | rebuild |
+| `lambda_over_d_mas` | **required** | rebuild |
+
+| Port | Role | Element | Metadata | Conditional |
+|---|---|---|---|---|
+| `orders` | input | Float64 | — | no |
+| `grid` | output | Float64 | orders | no |
+
+## satellite-orders-f32
+
+[`SatelliteOrdersF32`](../crates/filtergraph-algorithms/src/algorithms/scc/satellite_spots.rs) · `SatelliteOrdersF32Configuration` · Runtime properties — no
+
+| Field | Default | Update |
+|---|---|---|
+| `image_size` | **required** | rebuild |
+| `input_schema` | **required** | rebuild |
+| `predictions_xy` | **required** | rebuild |
+| `carrier_xy` | **required** | rebuild |
+| `search_px` | **required** | rebuild |
+| `aperture_px` | **required** | rebuild |
+| `background_px` | **required** | rebuild |
+| `min_snr` | **required** | rebuild |
+| `min_minor_px` | **required** | rebuild |
+| `saturation` | **required** | rebuild |
+| `max_interval_ns` | **required** | rebuild |
+
+| Port | Role | Element | Metadata | Conditional |
+|---|---|---|---|---|
+| `image` | input | Float32 | — | no |
+| `orders` | output | Float64 | image | no |
+| `event` | output | UInt8 | image | no |
+
+## satellite-orders-u16
+
+[`SatelliteOrdersU16`](../crates/filtergraph-algorithms/src/algorithms/scc/satellite_spots.rs) · `SatelliteOrdersU16Configuration` · Runtime properties — no
+
+| Field | Default | Update |
+|---|---|---|
+| `image_size` | **required** | rebuild |
+| `input_schema` | **required** | rebuild |
+| `predictions_xy` | **required** | rebuild |
+| `carrier_xy` | **required** | rebuild |
+| `search_px` | **required** | rebuild |
+| `aperture_px` | **required** | rebuild |
+| `background_px` | **required** | rebuild |
+| `min_snr` | **required** | rebuild |
+| `min_minor_px` | **required** | rebuild |
+| `saturation` | **required** | rebuild |
+| `max_interval_ns` | **required** | rebuild |
+
+| Port | Role | Element | Metadata | Conditional |
+|---|---|---|---|---|
+| `image` | input | UInt16 | — | no |
+| `orders` | output | Float64 | image | no |
+| `event` | output | UInt8 | image | no |
+
+## satellite-reference-f64
+
+[`SatelliteReferenceF64`](../crates/filtergraph-algorithms/src/algorithms/scc/satellite_spots.rs) · `SatelliteReferenceF64Configuration` · Runtime properties — no
+
+| Field | Default | Update |
+|---|---|---|
+| `families` | **required** | rebuild |
+| `cosine` | **required** | rebuild |
+| `sine` | **required** | rebuild |
+| `intensity` | **required** | rebuild |
+| `healthy_excursion` | **required** | rebuild |
+| `healthy_residual` | **required** | rebuild |
+| `probability` | **required** | rebuild |
+
+| Port | Role | Element | Metadata | Conditional |
+|---|---|---|---|---|
+| `orders` | input | Float64 | — | no |
+| `grid` | input | Float64 | — | no |
+| `health` | output | Float64 | grid | no |
 
 ## scc-correction-f32
 

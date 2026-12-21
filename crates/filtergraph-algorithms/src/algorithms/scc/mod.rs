@@ -5,6 +5,8 @@
 //! not divide by probe amplitude. A later normalized response would therefore
 //! use image-unit/probe-unit.
 
+mod satellite_spots;
+pub use satellite_spots::*;
 mod chopped_image_difference;
 mod push_pull_response;
 
