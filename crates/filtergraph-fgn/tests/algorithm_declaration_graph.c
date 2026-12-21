@@ -1370,6 +1370,7 @@ static void test_pdm_system_flat(const char *plugin, bool grouped)
 #include "catalog_additions_declarations.h"
 #include "utility_declarations.h"
 #include "scientific_contract_declarations.h"
+#include "satellite_declarations.h"
 #include "control_declarations.h"
 #include "shape_dense_ml_declarations.h"
 #include "shack_streaming_declarations.h"
@@ -1381,7 +1382,9 @@ static void test_pdm_system_flat(const char *plugin, bool grouped)
 #include "controller_priming.h"
 #include "pixel_groups.h"
 #include "multirate_declarations.h"
+#ifdef SPA_FGN_PREPARE_GROUP_NAME
 #include "dual_controller.h"
+#endif
 
 int main(int argc, char *argv[])
 {
@@ -1455,6 +1458,7 @@ int main(int argc, char *argv[])
 	test_scientific_contract_declarations(argv[1]);
 	test_acquisition_chopped_declaration(argv[1]);
 	test_chopped_detector_declaration(argv[1]);
+	test_satellite_declarations(argv[1]);
 	test_vector_arithmetic(argv[1]);
 	test_shape_dense_ml_declarations(argv[1]);
 	test_ml_topology_declaration(argv[1]);

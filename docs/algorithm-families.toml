@@ -177,3 +177,16 @@ labels = [
     "vector-linear-combination-f32",
     "vector-offset-f32",
 ]
+
+[[family]]
+name = "Focal plane measurements"
+guide = "Use aperture photometry followed by registration for single exposures. For four orders per square use satellite orders, grid fitting and optional reference monitoring. Predictions use one-based detector coordinates."
+labels = [
+    "aperture-photometry-f32",
+    "aperture-photometry-u16",
+    "focal-plane-registration-f64",
+    "satellite-orders-f32",
+    "satellite-orders-u16",
+    "satellite-grid-f64",
+    "satellite-reference-f64",
+]

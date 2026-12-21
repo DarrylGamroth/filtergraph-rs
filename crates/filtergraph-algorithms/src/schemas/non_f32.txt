@@ -1,5 +1,6 @@
 pipewireao/actuator-grid-indices-i32/1
 pipewireao/annular-pupil-support-bool/1
+pipewireao/aperture-photometry-f64/1
 pipewireao/bi-o-edge-calibration-signature-u64/1
 pipewireao/bi-o-edge-frame-calibration-signature-u64/1
 pipewireao/bi-o-edge-support-bool/1
@@ -16,6 +17,7 @@ pipewireao/docrime-covariance-complete-bool/1
 pipewireao/docrime-covariance-sample-count-u64/1
 pipewireao/docrime-interaction-matrix-status-coordinates-u64/1
 pipewireao/docrime-interaction-matrix-status-u8/1
+pipewireao/focal-plane-registration-f64/1
 pipewireao/interaction-matrix-stability-status-u8/1
 pipewireao/matched-calibration-filtered-bool/1
 pipewireao/modal-measurement-valid-bool/1
@@ -35,6 +37,10 @@ pipewireao/raw-detector-pixels-u16/1
 pipewireao/raw-pixel-readout-block-u16/1
 pipewireao/raw-pixel-row-block-u16/1
 pipewireao/region-origins-u32/1
+pipewireao/satellite-event-u8/1
+pipewireao/satellite-grid-f64/1
+pipewireao/satellite-orders-f64/1
+pipewireao/satellite-reference-f64/1
 pipewireao/scc-chopped-difference-status-u8/1
 pipewireao/scc-chopped-difference-validity-bool/1
 pipewireao/scc-measurement-validity-bool/1
