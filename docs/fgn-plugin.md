@@ -383,6 +383,27 @@ when every measurement is valid. Qualify the resulting command history
 before enabling this option.
 It supports registered input and cannot be combined with `host_centroid`.
 
+### Direct input mapping lifecycle
+
+A single-declaration plugin can use `filtergraph_fgn::export_mapped_plugin!`
+to expose the optional `spa_fgn_input_mapping_v1` callback. The host must
+support that extension. Stock PipeWireAO 4.0.13 lacks the callback.
+The ndarray filter-chain module reports direct external, ungrouped input
+planes with their port index, base address, capacity in bytes and add/remove
+flag. The callback runs under data-loop exclusion. Only register mappings
+on ports the backend actually uses. Release only registrations you own,
+before unmap. Never retain frame contents outside the process callback.
+
+For mapped CUDA execution, register at buffer addition, obtain the device
+alias and prepare each graph executable then. Reject an unknown address,
+including an unexpected chunk offset. Synchronize device reads before
+returning the loan. This interface leaves driver selection and pinning
+policy with the plugin. It adds no CUDA requirement to PipeWireAO.
+A plugin requiring this extension must fail closed if no mapping was
+reported. The optional callback is independent of the staging path below.
+
+### Staged CUDA inputs
+
 On hosts with CUDA input registration support, set `pipewireao.cuda-input-device = 0` on the
 receiving PipeWireAO filter and `registered_inputs = true` on the CUDA node.
 Use the same visible ordinal as `device`. Both options default to off.
