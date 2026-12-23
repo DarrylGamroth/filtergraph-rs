@@ -77,9 +77,13 @@ Select by the physical sensing model. For ML-LLOWFS graphs specify the model top
 
 ### Linear reconstruction
 
-Use `dense-vector-reconstructor-f32` for a complete measurement. Set `input_count` to the number of matrix columns. Matching input and calibration schemas select N × 2 I4Q (all X then all Y), N × 2 Shack–Hartmann (successive X/Y pairs), 4 × N pupil pixels (one pupil at a time) or selected SCC residuals in controller calibration order. Other vectors follow matrix column order. Connect the measurement to `ordered-input` and read `output`. For progressive input, connect the WFS block’s `measurements` to `ordered-input` with the same full measurement and calibration schemas. Graph preparation binds columns, count and block rate and can fuse a private pair. Use `incremental-dense-reconstructor-f32` directly for external indexed packets. Pseudo-open-loop reconstruction additionally needs the applied mirror shape for the exposure.
+After a raw inverse, connect its increment and the command adopted at exposure time to `neighbour-regularization-f32`. Feed the guarded increment and the same ordered measurements to `differential-piston-f32` before the integrator. Replace all coefficients of each stage together. Use `local-filter-bank-f32` for overlapping or variable-rank calibrated gathers before reconstruction. Use `compact-reconstructor-f32` for pre-fitted separable, sparse and low-rank terms on full square signal planes. Use `dense-vector-reconstructor-f32` for a complete measurement. Set `input_count` to the number of matrix columns. Matching input and calibration schemas select N × 2 I4Q (all X then all Y), N × 2 Shack–Hartmann (successive X/Y pairs), 4 × N pupil pixels (one pupil at a time) or selected SCC residuals in controller calibration order. Other vectors follow matrix column order. Connect the measurement to `ordered-input` and read `output`. For progressive input, connect the WFS block’s `measurements` to `ordered-input` with the same full measurement and calibration schemas. Graph preparation binds columns, count and block rate and can fuse a private pair. Use `incremental-dense-reconstructor-f32` directly for external indexed packets. Pseudo-open-loop reconstruction additionally needs the applied mirror shape for the exposure.
 
 - [dense-vector-reconstructor-f32](#dense-vector-reconstructor-f32)
+- [local-filter-bank-f32](#local-filter-bank-f32)
+- [neighbour-regularization-f32](#neighbour-regularization-f32)
+- [differential-piston-f32](#differential-piston-f32)
+- [compact-reconstructor-f32](#compact-reconstructor-f32)
 - [incremental-dense-reconstructor-f32](#incremental-dense-reconstructor-f32)
 - [pseudo-open-loop-reconstruction-f32](#pseudo-open-loop-reconstruction-f32)
 
@@ -395,6 +399,30 @@ Use aperture photometry followed by registration for single exposures. For four 
 | `correction` | output | Float32 | residual-error | no |
 | `controller-state` | output | Float32 | residual-error | no |
 
+## compact-reconstructor-f32
+
+[`CompactReconstructorF32`](../crates/filtergraph-algorithms/src/algorithms/linear_algebra/compact.rs) · `CompactReconstructorF32Configuration` · Runtime properties — no
+
+| Field | Default | Update |
+|---|---|---|
+| `channels` | **required** | rebuild |
+| `side` | **required** | rebuild |
+| `grid` | **required** | rebuild |
+| `rank` | **required** | rebuild |
+| `sparse` | **required** | rebuild |
+| `modes` | **required** | rebuild |
+| `outputs` | **required** | rebuild |
+| `input_schema` | **required** | rebuild |
+| `output_schema` | **required** | rebuild |
+| `reconstructor_schema` | **required** | rebuild |
+| `initial_reconstructor` | **required** | construction |
+
+| Port | Role | Element | Metadata | Conditional |
+|---|---|---|---|---|
+| `ordered-input` | input | Float32 | — | no |
+| `output` | output | Float32 | ordered-input | no |
+| `reconstructor` | parameter input | Float32 | — | no |
+
 ## controller-to-vdm-f32
 
 [`ControllerToVdmF32`](../crates/filtergraph-algorithms/src/algorithms/deformable_mirror/controller_to_vdm.rs) · `ControllerToVdmF32Configuration` · Runtime properties — no
@@ -524,6 +552,27 @@ Use aperture photometry followed by registration for single exposures. For four 
 |---|---|---|---|---|
 | `readout-block` | input | Float32 | — | no |
 | `detector-frame` | output | Float32 | readout-block | yes |
+
+## differential-piston-f32
+
+[`DifferentialPistonF32`](../crates/filtergraph-algorithms/src/algorithms/linear_algebra/piston_correction.rs) · `DifferentialPistonF32Configuration` · Runtime properties — no
+
+| Field | Default | Update |
+|---|---|---|
+| `actuators` | **required** | rebuild |
+| `measurements` | **required** | rebuild |
+| `modes` | **required** | rebuild |
+| `increment_schema` | **required** | rebuild |
+| `measurement_schema` | **required** | rebuild |
+| `calibration_schema` | **required** | rebuild |
+| `initial_calibration` | **required** | construction |
+
+| Port | Role | Element | Metadata | Conditional |
+|---|---|---|---|---|
+| `increment` | input | Float32 | — | no |
+| `measurements` | input | Float32 | — | no |
+| `output` | output | Float32 | increment | no |
+| `calibration` | parameter input | Float32 | — | no |
 
 ## docrime-binary-excitation-f32
 
@@ -793,6 +842,27 @@ Use aperture photometry followed by registration for single exposures. For four 
 | `input` | input | Float32 | — | no |
 | `output` | output | Float32 | input | no |
 
+## local-filter-bank-f32
+
+[`LocalFilterBankF32`](../crates/filtergraph-algorithms/src/algorithms/linear_algebra/local_filter_bank.rs) · `LocalFilterBankF32Configuration` · Runtime properties — no
+
+| Field | Default | Update |
+|---|---|---|
+| `input_count` | **required** | rebuild |
+| `widths` | **required** | rebuild |
+| `ranks` | **required** | rebuild |
+| `indices` | **required** | rebuild |
+| `input_schema` | **required** | rebuild |
+| `output_schema` | **required** | rebuild |
+| `coefficient_schema` | **required** | rebuild |
+| `initial_coefficients` | **required** | construction |
+
+| Port | Role | Element | Metadata | Conditional |
+|---|---|---|---|---|
+| `ordered-input` | input | Float32 | — | no |
+| `output` | output | Float32 | ordered-input | no |
+| `coefficients` | parameter input | Float32 | — | no |
+
 ## matched-calibration-differencing-f32
 
 [`MatchedCalibrationDifferencingF32`](../crates/filtergraph-algorithms/src/algorithms/calibration/matched_calibration_differencing.rs) · `MatchedCalibrationDifferencingF32Configuration` · Runtime properties — no
@@ -879,6 +949,26 @@ Use aperture photometry followed by registration for single exposures. For four 
 |---|---|---|---|---|
 | `input` | input | Float32 | — | no |
 | `output` | output | Float32 | input | no |
+
+## neighbour-regularization-f32
+
+[`NeighbourRegularizationF32`](../crates/filtergraph-algorithms/src/algorithms/linear_algebra/piston_correction.rs) · `NeighbourRegularizationF32Configuration` · Runtime properties — no
+
+| Field | Default | Update |
+|---|---|---|
+| `widths` | **required** | rebuild |
+| `indices` | **required** | rebuild |
+| `increment_schema` | **required** | rebuild |
+| `adopted_schema` | **required** | rebuild |
+| `calibration_schema` | **required** | rebuild |
+| `initial_calibration` | **required** | construction |
+
+| Port | Role | Element | Metadata | Conditional |
+|---|---|---|---|---|
+| `increment` | input | Float32 | — | no |
+| `adopted` | input | Float32 | — | no |
+| `output` | output | Float32 | increment | no |
+| `calibration` | parameter input | Float32 | — | no |
 
 ## optical-gain-correction-f32
 

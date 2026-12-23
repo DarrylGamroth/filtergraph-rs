@@ -53,6 +53,9 @@ filtergraph_fgn::export_algorithm_declarations!(
         Cuda<ShackHartmannImageF32>,
         Cuda<VdmShapeOffsetF32>,
         Cuda<DenseVectorReconstructorF32>,
+        Cuda<CompactReconstructorF32>,
+        Cuda<NeighbourRegularizationF32>,
+        Cuda<DifferentialPistonF32>,
         Cuda<VectorOffsetF32>,
         Cuda<VectorLinearCombinationF32>,
         Cuda<BiquadCascadeF32>,
@@ -277,6 +280,13 @@ impl Execution for DenseVectorReconstructorF32 {
         device.execute(inputs, outputs)
     }
 }
+unary!(
+    CompactReconstructorF32,
+    CudaCompactReconstructor,
+    new,
+    upload_input,
+    download_output
+);
 unary!(
     BiquadCascadeF32,
     CudaBiquadCascade,
@@ -672,3 +682,36 @@ fn residual_failure(error: Error) -> Failure {
         error => error.into(),
     }
 }
+
+macro_rules! correction {
+    ($node:ty, $prepare:ident) => {
+        impl Execution for $node {
+            type Device = CudaPistonCorrection;
+
+            fn capture(
+                plan: &Self::Plan,
+                _: Option<Self::Configuration>,
+            ) -> Result<Self::Device, Error> {
+                CudaPistonCorrection::$prepare(DEVICE, plan)
+            }
+
+            fn execute(
+                device: &mut Self::Device,
+                mut inputs: AlgorithmInputs<'_, '_>,
+                mut outputs: AlgorithmOutputs<'_, '_>,
+            ) -> Result<AlgorithmProcessResult, Failure> {
+                let y = inputs.take()?;
+                let x = inputs.take()?;
+                let output = outputs.take()?;
+                inputs.finish()?;
+                outputs.finish()?;
+                device.upload_inputs(y, x)?;
+                let result = device.process()?;
+                device.download_output(output)?;
+                Ok(result)
+            }
+        }
+    };
+}
+correction!(NeighbourRegularizationF32, neighbours);
+correction!(DifferentialPistonF32, differential);

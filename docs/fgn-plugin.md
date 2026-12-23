@@ -122,6 +122,8 @@ real-time control loop.
 | Detector and array operations | `pixel-calibration-u16-f32`, `pixel-selection-f32`, `pixel-validity-f32`, `ndarray-copy-f32` |
 | Sensing | `pyramid-pupil-image-f32`, `shack-hartmann-image-f32`, `chopped-image-difference-f32`, `scc-pixel-residual-f32` |
 | Reconstruction | `dense-vector-reconstructor-f32` with ordered coordinates selected by the measurement and calibration schemas |
+| Compact reconstruction | `compact-reconstructor-f32` for full square planes and a fitted packed parameter |
+| Increment corrections | `neighbour-regularization-f32` and `differential-piston-f32` for independently captured, ordered increments |
 | Progressive reconstruction | `pwfs-row-reconstructor-f32`, `pwfs-readout-reconstructor-f32`, `shwfs-row-reconstructor-f32`, `shwfs-readout-reconstructor-f32` |
 | Independent camera control | [`dual-controller-f32`](#two-cameras-sharing-a-mirror) |
 | Control | `leaky-integrator-f32`, `closed-loop-correction-f32`, `closed-loop-integrator-f32`, `biquad-cascade-f32`, `vector-linear-combination-f32`, `vector-offset-f32` |
@@ -141,6 +143,36 @@ By default each instance replays its own CUDA Graph. Each data link passes
 through host memory. Detector and array operations capture the upload,
 device work and download together with `CudaGraphBuilder::build_host`.
 Other instances may submit transfers separately.
+
+### Correcting a mirror increment
+
+Feed the raw, unscaled correction y to `neighbour-regularization-f32`
+along with u, the realized command active during the sensor exposure.
+Both use the same actuator order and units. Form t = u + y, compute
+dᵢ = tᵢ − Σⱼ wᵢⱼ tⱼ and return yᵢ − (dᵢ − clamp(dᵢ, −bᵢ, bᵢ)).
+Use one positive gather width per site. Concatenate zero-based indices
+in actuator order. Exclude self and pack the normalized, nonnegative row
+weights followed by all nonnegative bounds b as a single calibration.
+A deviation exactly on either bound passes unchanged. All rows use
+the unchanged target, so updates never feed subsequent rows.
+
+Pass this guarded vector v and the same exposure's ordered sensor vector
+x to `differential-piston-f32`. Pack column-major E (modes × measurements),
+L (modes × actuators) and U (actuators × modes) together. E x is a
+differential measurement in the units of L v. Ensure L U ≈ I in calibration.
+The result v + U(E x − L v) replaces only the measured components when
+that condition holds. Apply gain, integration and physical limits downstream.
+Both nodes propagate metadata from `increment`. The caller must align
+the second input. Neither stage needs a previous sample.
+
+The reference accumulates each row in order with fused multiply-add.
+CUDA uses 32 groups of 256 lanes per mode, with a fixed tree for each
+projection before subtraction. The lift accumulates in mode order starting
+from v. Both stages reject nonfinite inputs and nonfinite results.
+Discard all candidate ports on frame failure. Changing either calibration
+requires preparing a matching device capture. Fitting and selection of
+the feature map, trusted neighbours, thresholds and physical basis
+belong to AdaptiveOpticsCalibration and the instrument.
 
 ### Preparing a block projection
 

@@ -34,7 +34,29 @@ type Gemv = unsafe extern "system" fn(
     c_int,
 ) -> c_int;
 
+type StridedGemm = unsafe extern "system" fn(
+    Handle,
+    c_int,
+    c_int,
+    c_int,
+    c_int,
+    c_int,
+    *const f32,
+    *const f32,
+    c_int,
+    i64,
+    *const f32,
+    c_int,
+    i64,
+    *const f32,
+    *mut f32,
+    c_int,
+    i64,
+    c_int,
+) -> c_int;
+
 pub(crate) struct Blas {
+    gemm: StridedGemm,
     handle: Handle,
     destroy: Destroy,
     gemv: Gemv,
@@ -44,7 +66,7 @@ pub(crate) struct Blas {
 }
 
 // SAFETY: The handle is bound to the retained CUDA context and stream, not to
-// the creating thread. Both GEMV and destruction bind that context on the
+// the creating thread. BLAS submissions and destruction bind that context on the
 // calling thread. Moving this sole owner does not allow concurrent submission
 // or concurrent access to the fixed cuBLAS workspace. Blas remains !Sync.
 unsafe impl Send for Blas {}
@@ -55,6 +77,16 @@ impl Blas {
     }
 
     pub(crate) fn new(stream: &Arc<Stream>) -> Result<Self, Error> {
+        Self::with_math(stream, CUBLAS_PEDANTIC_MATH)
+    }
+
+    pub(crate) fn mixed(stream: &Arc<Stream>) -> Result<Self, Error> {
+        // Allow Tensor Core FP16 operands, retain FP32 reductions.
+        const DISALLOW_REDUCED_PRECISION_REDUCTION: c_int = 16;
+        Self::with_math(stream, DISALLOW_REDUCED_PRECISION_REDUCTION)
+    }
+
+    fn with_math(stream: &Arc<Stream>, math: c_int) -> Result<Self, Error> {
         #[cfg(windows)]
         let libraries = ["cublas64_13.dll"];
         #[cfg(not(windows))]
@@ -86,6 +118,7 @@ impl Blas {
                 symbol(&library, b"cublasCreate_v2")?;
             let destroy = symbol(&library, b"cublasDestroy_v2")?;
             let gemv = symbol(&library, b"cublasSgemv_v2")?;
+            let gemm = symbol(&library, b"cublasSgemmStridedBatched")?;
             let set_stream: unsafe extern "system" fn(Handle, *mut c_void) -> c_int =
                 symbol(&library, b"cublasSetStream_v2")?;
             let set_workspace: unsafe extern "system" fn(Handle, *mut c_void, usize) -> c_int =
@@ -100,6 +133,7 @@ impl Blas {
                 handle,
                 destroy,
                 gemv,
+                gemm,
                 stream: stream.clone(),
                 _workspace: workspace,
                 _library: library,
@@ -109,8 +143,60 @@ impl Blas {
             // afterward to avoid cuBLAS allocation nodes during capture.
             check(set_workspace(handle, workspace_ptr, BLAS_WORKSPACE_BYTES))?;
             check(set_pointer_mode(handle, CUBLAS_POINTER_MODE_HOST))?;
-            check(set_math_mode(handle, CUBLAS_PEDANTIC_MATH))?;
+            check(set_math_mode(handle, math))?;
             Ok(blas)
+        }
+    }
+
+    /// Row-major batched C = A B or A Bᵀ. All matrices are tightly packed.
+    pub(crate) fn product(
+        &self,
+        [batch, m, n, k]: [usize; 4],
+        transpose_b: bool,
+        a: &DeviceBuffer<f32>,
+        b: &DeviceBuffer<f32>,
+        out: &DeviceBuffer<f32>,
+    ) -> Result<(), Error> {
+        for (buffer, rows, cols) in [(a, m, k), (b, k, n), (out, m, n)] {
+            if !Arc::ptr_eq(buffer.stream(), &self.stream)
+                || buffer.len() == 0
+                || buffer.len() > i32::MAX as usize
+                || batch.checked_mul(rows).and_then(|v| v.checked_mul(cols)) != Some(buffer.len())
+            {
+                return Err(Error::Invalid("invalid batched product"));
+            }
+        }
+        assert_ne!(out.cu_deviceptr(), a.cu_deviceptr());
+        assert_ne!(out.cu_deviceptr(), b.cu_deviceptr());
+        self.stream.context().bind_to_thread()?;
+        // SAFETY: the complete, disjoint output and both operands have validated
+        // strides and share the retained graph stream. Host scalars are consumed
+        // at submission. Reverse operands to compute Cᵀ in column-major order.
+        unsafe {
+            check((self.gemm)(
+                self.handle,
+                if transpose_b {
+                    CUBLAS_OP_T
+                } else {
+                    CUBLAS_OP_N
+                },
+                CUBLAS_OP_N,
+                n as i32,
+                m as i32,
+                k as i32,
+                &1.,
+                b.cu_deviceptr() as *const f32,
+                if transpose_b { k } else { n } as i32,
+                (k * n) as i64,
+                a.cu_deviceptr() as *const f32,
+                k as i32,
+                (m * k) as i64,
+                &0.,
+                out.cu_deviceptr() as *mut f32,
+                n as i32,
+                (m * n) as i64,
+                batch as i32,
+            ))
         }
     }
 
@@ -201,5 +287,105 @@ fn check(status: c_int) -> Result<(), Error> {
         Ok(())
     } else {
         Err(Error::Blas(status))
+    }
+}
+
+// cuBLAS Ex uses element strides and separate operand and accumulator types.
+type StridedEx = unsafe extern "system" fn(
+    Handle,
+    c_int,
+    c_int,
+    c_int,
+    c_int,
+    c_int,
+    *const f32,
+    *const u16,
+    c_int,
+    c_int,
+    i64,
+    *const u16,
+    c_int,
+    c_int,
+    i64,
+    *const f32,
+    *mut c_void,
+    c_int,
+    c_int,
+    i64,
+    c_int,
+    c_int,
+    c_int,
+) -> c_int;
+
+pub(crate) enum MixedOutput<'a> {
+    Intermediate(&'a DeviceBuffer<u16>),
+    Grid(&'a DeviceBuffer<f32>),
+}
+
+impl Blas {
+    pub(crate) fn mixed_product(
+        &self,
+        [batch, m, n, k]: [usize; 4],
+        a: &DeviceBuffer<u16>,
+        b: &DeviceBuffer<u16>,
+        output: MixedOutput<'_>,
+    ) -> Result<(), Error> {
+        self.stream.context().bind_to_thread()?;
+        const HALF: c_int = 2;
+        const FLOAT: c_int = 0;
+        const COMPUTE_32F: c_int = 68;
+        let (address, len, stream, ty, op, ld) = match output {
+            MixedOutput::Intermediate(c) => {
+                (c.cu_deviceptr(), c.len(), c.stream(), HALF, CUBLAS_OP_T, k)
+            }
+            MixedOutput::Grid(c) => (c.cu_deviceptr(), c.len(), c.stream(), FLOAT, CUBLAS_OP_N, n),
+        };
+        for (size, owner, r, s) in [
+            (a.len(), a.stream(), m, k),
+            (b.len(), b.stream(), k, n),
+            (len, stream, m, n),
+        ] {
+            if size == 0
+                || size > i32::MAX as usize
+                || !Arc::ptr_eq(owner, &self.stream)
+                || batch.checked_mul(r).and_then(|x| x.checked_mul(s)) != Some(size)
+            {
+                return Err(Error::Invalid("mixed contraction extent"));
+            }
+        }
+        if address == a.cu_deviceptr() || address == b.cu_deviceptr() {
+            return Err(Error::Invalid("aliased mixed contraction"));
+        }
+        // SAFETY: the library outlives the call. Types match the cuBLAS Ex ABI.
+        // Checked disjoint destination and complete contiguous operands above.
+        // The graph retains all allocations. Host scalars are read at submission.
+        unsafe {
+            let product: StridedEx = symbol(&self._library, b"cublasGemmStridedBatchedEx")?;
+            check(product(
+                self.handle,
+                op,
+                CUBLAS_OP_N,
+                n as i32,
+                m as i32,
+                k as i32,
+                &1.,
+                b.cu_deviceptr() as *const u16,
+                HALF,
+                ld as i32,
+                (k * n) as i64,
+                a.cu_deviceptr() as *const u16,
+                HALF,
+                k as i32,
+                (m * k) as i64,
+                &0.,
+                address as *mut c_void,
+                ty,
+                n as i32,
+                (m * n) as i64,
+                batch as i32,
+                COMPUTE_32F,
+                -1,
+            ))
+        }
     }
 }

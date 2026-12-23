@@ -1659,3 +1659,19 @@ impl CudaExecutionGroup {
         Some(self.prepared.as_mut()?.nodes.get_mut(node)?.stage.device())
     }
 }
+
+/// Record two branches from the same input frontier. Both must have
+/// disjoint writes and private library scratch until the join.
+pub(crate) fn capture_independent(
+    stream: &Stream,
+    first: impl FnOnce() -> Result<(), Error>,
+    second: impl FnOnce() -> Result<(), Error>,
+) -> Result<(), Error> {
+    let mut deps = CaptureDependencies::new(stream)?;
+    first()?;
+    deps.after_node()?;
+    deps.before_node(&[])?;
+    second()?;
+    deps.after_node()?;
+    deps.join()
+}

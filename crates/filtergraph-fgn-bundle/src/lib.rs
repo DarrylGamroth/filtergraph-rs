@@ -63,8 +63,9 @@ use filtergraph_algorithms::{
 };
 
 use filtergraph_algorithms::{
-    BiOEdgeImageF32, CurvaturePairedChannelF32, CurvaturePairedImageF32,
-    DenseVectorReconstructorF32, MlLlowfsF32, PyramidImageF32, SccCorrectionF32,
+    BiOEdgeImageF32, CompactReconstructorF32, CurvaturePairedChannelF32, CurvaturePairedImageF32,
+    DenseVectorReconstructorF32, DifferentialPistonF32, LocalFilterBankF32, MlLlowfsF32,
+    NeighbourRegularizationF32, PyramidImageF32, SccCorrectionF32,
     SccSpatialCarrierDemodulationF32, SccWeightedRegularizedReconstructorF32,
     ShackHartmannReadoutMeasurementBlockF32, ShackHartmannRowReconstructorF32,
     ShackHartmannWeightedMeasurementBlockF32, VdmShapeOffsetF32, ZernikePupilSignalF32,
@@ -85,6 +86,10 @@ filtergraph_fgn::export_algorithm_declarations!(
         CurvaturePairedChannelF32,
         CurvaturePairedImageF32,
         DenseVectorReconstructorF32,
+        CompactReconstructorF32,
+        LocalFilterBankF32,
+        DifferentialPistonF32,
+        NeighbourRegularizationF32,
         MlLlowfsF32,
         PyramidImageF32,
         SccCorrectionF32,
@@ -201,7 +206,7 @@ mod tests {
 
     #[test]
     fn production_bundle_contains_every_selected_declaration() {
-        assert_eq!(filtergraph_fgn_registered_declaration_count(), 93);
+        assert_eq!(filtergraph_fgn_registered_declaration_count(), 97);
         let plugin =
             spa_filter_graph_ndarray_plugin_get_interface(filtergraph_fgn::abi::ABI_VERSION);
         assert!(!plugin.is_null());
@@ -219,6 +224,14 @@ mod tests {
         // SAFETY: the generated lookup uses static descriptor and label storage.
         let matcher = unsafe { (*plugin).find_descriptor.unwrap()(c"exposure-match-f32".as_ptr()) };
         let matcher = unsafe { matcher.as_ref() }.unwrap();
+        // SAFETY: the same static registry owns the local bank descriptor.
+        let bank = unsafe { (*plugin).find_descriptor.unwrap()(c"local-filter-bank-f32".as_ptr()) };
+        assert_eq!(unsafe { bank.as_ref() }.unwrap().n_ports, 3);
+        for label in [c"neighbour-regularization-f32", c"differential-piston-f32"] {
+            // SAFETY: static labels and descriptors belong to the retained registry.
+            let ports = unsafe { (*plugin).find_descriptor.unwrap()(label.as_ptr()).as_ref() };
+            assert_eq!(ports.unwrap().n_ports, 4);
+        }
         assert_eq!(matcher.n_ports, 6);
         assert!(matcher.get_port_metadata.is_some());
     }

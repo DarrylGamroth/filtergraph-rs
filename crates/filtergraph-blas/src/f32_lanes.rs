@@ -435,3 +435,57 @@ fn nonfinite_mask(values: __m512) -> u16 {
     }
     mask
 }
+
+/// Runtime-checked FP32 row products. Each lane accumulates a separate column
+/// in increasing inner-coordinate order, just like the scalar implementation.
+#[derive(Clone, Copy, Debug)]
+pub struct Avx512Rows(());
+
+impl Avx512Rows {
+    /// Require both processor and OS support for ZMM registers.
+    pub fn detect() -> Option<Self> {
+        std::is_x86_feature_detected!("avx512f").then_some(Self(()))
+    }
+
+    /// Multiply two row-major matrices without scratch. Return false if the
+    /// scalar implementation should be used instead.
+    pub fn multiply(self, a: &[f32], b: &[f32], out: &mut [f32], width: usize) -> bool {
+        if width < 16 || !exceptions_masked() || !b.len().is_multiple_of(width) {
+            return false;
+        }
+        let inner = b.len() / width;
+        if inner == 0
+            || !a.len().is_multiple_of(inner)
+            || (a.len() / inner).checked_mul(width) != Some(out.len())
+        {
+            return false;
+        }
+        // SAFETY: detect checks AVX-512F. The products above establish complete rows.
+        unsafe { Self::rows(a, b, out, width, inner) };
+        true
+    }
+
+    #[target_feature(enable = "avx512f")]
+    unsafe fn rows(a: &[f32], b: &[f32], out: &mut [f32], width: usize, inner: usize) {
+        for (row, dst) in a.chunks_exact(inner).zip(out.chunks_exact_mut(width)) {
+            let mut j = 0;
+            while j + 16 <= width {
+                let mut acc = _mm512_setzero_ps();
+                for (&x, y) in row.iter().zip(b.chunks_exact(width)) {
+                    // SAFETY: j..j+16 fits in this complete row. No alignment required.
+                    let v = unsafe { _mm512_loadu_ps(y.as_ptr().add(j)) };
+                    acc = _mm512_fmadd_ps(_mm512_set1_ps(x), v, acc);
+                }
+                // SAFETY: dst is exclusive and contains width elements.
+                unsafe { _mm512_storeu_ps(dst.as_mut_ptr().add(j), acc) };
+                j += 16;
+            }
+            for col in j..width {
+                dst[col] = row
+                    .iter()
+                    .zip(b.chunks_exact(width))
+                    .fold(0.0, |s, (&x, y)| x.mul_add(y[col], s));
+            }
+        }
+    }
+}

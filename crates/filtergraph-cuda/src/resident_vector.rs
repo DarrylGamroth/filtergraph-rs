@@ -12,6 +12,8 @@ pub(crate) mod centroid;
 #[forbid(unsafe_code)]
 pub(crate) mod chopped_difference;
 #[forbid(unsafe_code)]
+pub(crate) mod compact;
+#[forbid(unsafe_code)]
 pub(crate) mod corrector_allocation;
 #[forbid(unsafe_code)]
 pub(crate) mod curvature;
@@ -34,6 +36,8 @@ pub(crate) mod modal_lqg;
 pub(crate) mod optical_gain;
 #[forbid(unsafe_code)]
 pub(crate) mod pdm_limits;
+#[forbid(unsafe_code)]
+pub(crate) mod piston_correction;
 #[forbid(unsafe_code)]
 pub(crate) mod pseudo_open_loop;
 #[forbid(unsafe_code)]

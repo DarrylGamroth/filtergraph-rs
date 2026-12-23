@@ -41,3 +41,11 @@ rustix = { version = "1", features = ["thread"], optional = true }
 [[example]]
 name = "pwfs"
 required-features = ["cuda"]
+
+[[example]]
+name = "compact_replay"
+required-features = ["cuda"]
+
+[[example]]
+name = "piston_replay"
+required-features = ["cuda"]

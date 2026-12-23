@@ -375,6 +375,7 @@ can replay compatible connected nodes in a single CUDA Graph.
 | `CudaPyramidImage` and `CudaBiOEdgeImage` | `pyramid-image-f32`, `bi-o-edge-image-f32` | Differential signals and normalization divisor with resident pupil geometry and live calibration |
 | `CudaZernikePupilSignal` | `zernike-pupil-signal-f32` | Signature-admitted reference-relative signal and normalization divisor |
 | `CudaDenseVectorReconstructor` | `dense-vector-reconstructor-f32` | Resident ordered input and output with FP32 or row-scaled FP16 coefficients. The declaration also supports structured FP32 where the coordinate contract allows it. |
+| `CudaCompactReconstructor` | `compact-reconstructor-f32` | Resident separable projection on full square planes with sparse and low-rank corrections. Supply a fitted calibration explicitly. |
 | `CudaMlLlowfs` | `ml-llowfs-f32` | Normalization and inference for a prepared SimpleChains topology with resident model parameters |
 | `CudaSccCorrection` | `scc-correction-f32` | Rolling correction with explicit exposure metadata, resident exposure history, phase response, integration and command limits |
 | `CudaStructuredInteractionMatrix` | `zonal-interaction-matrix-f32`, `hadamard-interaction-matrix-f32` | Complete response cycles in acquisition order with replaceable probe amplitudes |
