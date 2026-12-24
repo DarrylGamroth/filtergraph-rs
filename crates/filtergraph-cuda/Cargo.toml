@@ -22,7 +22,7 @@ device-buffers = ["cuda"]
 cutile = ["cuda", "dep:cutile"]
 
 [build-dependencies]
-sha2 = { version = "0.10", optional = true }
+sha2 = { version = "0.11", optional = true }
 tempfile = { version = "3", optional = true }
 ureq = { version = "3.5", default-features = false, features = ["rustls"], optional = true }
 
