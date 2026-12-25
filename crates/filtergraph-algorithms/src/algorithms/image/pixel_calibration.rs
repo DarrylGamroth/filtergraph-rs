@@ -567,13 +567,13 @@ crate::filtergraph_algorithm! {
         parameters {
             flat: f32 [image_rows, image_columns] = "flat",
                 schema = crate::schemas::FLAT_CALIBRATION_V1,
-                replace |plan, values| {
-                    plan.with_flat(values)
+                replace |plan, values, storage| {
+                    PixelCalibrationPlan::new(storage.copy(values), plan.shared_background())
                 };
             background: f32 [image_rows, image_columns] = "background",
                 schema = crate::schemas::BACKGROUND_CALIBRATION_V1,
-                replace |plan, values| {
-                    plan.with_background(values)
+                replace |plan, values, storage| {
+                    PixelCalibrationPlan::new(plan.shared_flat(), storage.copy(values))
                 };
         }
         parameter_error = PixelCalibrationError;
@@ -701,13 +701,13 @@ crate::filtergraph_algorithm! {
         parameters {
             flat: f32 [image_rows, image_columns] = "flat",
                 schema = crate::schemas::FLAT_CALIBRATION_V1,
-                replace |plan, values| {
-                    plan.with_flat(values)
+                replace |plan, values, storage| {
+                    PixelCalibrationPlan::new(storage.copy(values), plan.shared_background())
                 };
             background: f32 [image_rows, image_columns] = "background",
                 schema = crate::schemas::BACKGROUND_CALIBRATION_V1,
-                replace |plan, values| {
-                    plan.with_background(values)
+                replace |plan, values, storage| {
+                    PixelCalibrationPlan::new(plan.shared_flat(), storage.copy(values))
                 };
         }
         parameter_error = PixelCalibrationError;

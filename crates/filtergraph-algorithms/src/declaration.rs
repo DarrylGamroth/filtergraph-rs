@@ -1793,6 +1793,17 @@ pub trait AlgorithmDeclaration: Sized + 'static {
         None
     }
 
+    /// Prepare with storage owned by this declaration instance's serial writer.
+    /// Handwritten declarations retain their original replacement behavior.
+    fn prepare_parameter_with_storage(
+        plan: &Self::Plan,
+        port: usize,
+        parameter: AlgorithmInput<'_>,
+        _storage: &mut crate::ParameterStorage,
+    ) -> Option<Result<Self::Plan, DeclarationParameterError<Self::ParameterError>>> {
+        Self::prepare_parameter(plan, port, parameter)
+    }
+
     /// Failure-atomically prepare one plan from a nonempty parameter set.
     ///
     /// Assignments are applied in the supplied order to a private replacement
@@ -1801,6 +1812,15 @@ pub trait AlgorithmDeclaration: Sized + 'static {
     fn prepare_parameters(
         plan: &Self::Plan,
         parameters: &[(usize, AlgorithmInput<'_>)],
+    ) -> Result<Self::Plan, DeclarationParameterError<Self::ParameterError>> {
+        Self::prepare_parameters_with_storage(plan, parameters, &mut Default::default())
+    }
+
+    /// Apply one batch using separate storage for each declared parameter.
+    fn prepare_parameters_with_storage(
+        plan: &Self::Plan,
+        parameters: &[(usize, AlgorithmInput<'_>)],
+        storage: &mut crate::ParameterStorage,
     ) -> Result<Self::Plan, DeclarationParameterError<Self::ParameterError>> {
         if parameters.is_empty() {
             return Err(DeclarationParameterError::EmptyTransaction);
@@ -1824,7 +1844,7 @@ pub trait AlgorithmDeclaration: Sized + 'static {
         for &(port, parameter) in parameters {
             let base = replacement.as_ref().unwrap_or(plan);
             replacement = Some(
-                Self::prepare_parameter(base, port, parameter)
+                Self::prepare_parameter_with_storage(base, port, parameter, storage)
                     .ok_or(DeclarationParameterError::UnknownPort { port })??,
             );
         }
@@ -1840,6 +1860,7 @@ where
     plan: D::Plan,
     workspace: D::Workspace,
     formats: Box<[AlgorithmFormat]>,
+    storage: crate::ParameterStorage,
 }
 
 impl<D> PreparedAlgorithm<D>
@@ -1852,6 +1873,7 @@ where
             plan,
             workspace,
             formats,
+            storage: Default::default(),
         }
     }
 
@@ -1930,10 +1952,12 @@ where
         port: usize,
         parameter: AlgorithmInput<'_>,
     ) -> Option<Result<(), DeclarationParameterError<D::ParameterError>>> {
-        D::prepare_parameter(&self.plan, port, parameter).map(|replacement| {
-            self.adopt_plan(replacement?)
-                .map_err(DeclarationParameterError::Algorithm)
-        })
+        D::prepare_parameter_with_storage(&self.plan, port, parameter, &mut self.storage).map(
+            |replacement| {
+                self.adopt_plan(replacement?)
+                    .map_err(DeclarationParameterError::Algorithm)
+            },
+        )
     }
 
     /// Failure-atomically replace several sparse parameter artifacts.
@@ -1945,7 +1969,7 @@ where
         &mut self,
         parameters: &[(usize, AlgorithmInput<'_>)],
     ) -> Result<(), DeclarationParameterError<D::ParameterError>> {
-        let plan = D::prepare_parameters(&self.plan, parameters)?;
+        let plan = D::prepare_parameters_with_storage(&self.plan, parameters, &mut self.storage)?;
         self.adopt_plan(plan)
             .map_err(DeclarationParameterError::Algorithm)
     }
@@ -2035,7 +2059,7 @@ macro_rules! filtergraph_algorithm {
                         $parameter:ident : $parameter_type:ty
                             [$($parameter_shape:expr),+ $(,)?]
                             = $parameter_name:literal, schema = $parameter_schema:expr,
-                            replace |$replacement_plan:ident, $parameter_value:ident|
+                            replace |$replacement_plan:ident, $parameter_value:ident $(, $own:ident)?|
                                 $replacement:block;
                     )+
                 }
@@ -2271,6 +2295,20 @@ macro_rules! filtergraph_algorithm {
                     Self::Plan,
                     $crate::DeclarationParameterError<Self::ParameterError>,
                 >> {
+                    Self::prepare_parameter_with_storage(
+                        plan, port, parameter, &mut Default::default(),
+                    )
+                }
+
+                fn prepare_parameter_with_storage(
+                    plan: &Self::Plan,
+                    port: usize,
+                    parameter: $crate::AlgorithmInput<'_>,
+                    _storage: &mut $crate::ParameterStorage,
+                ) -> Option<Result<
+                    Self::Plan,
+                    $crate::DeclarationParameterError<Self::ParameterError>,
+                >> {
                     let mut declared_port = Self::PORTS
                         .iter()
                         .position(|port| port.role() == $crate::PortRole::Parameter)
@@ -2285,6 +2323,7 @@ macro_rules! filtergraph_algorithm {
                                     $crate::PortError::ElementType,
                                 )));
                             };
+                            $(let $own = _storage.port(port);)?
                             let replacement: Result<Self::Plan, Self::ParameterError> =
                                 $crate::__private::invoke(|| $replacement);
                             return Some(replacement.map_err(

@@ -221,7 +221,9 @@ crate::filtergraph_algorithm! {
         parameters{
             pupil_origins:u32[4,2]="pupil-origins",schema=crate::schemas::REGION_ORIGINS_V1,replace|plan,values|{plan.with_origins(values)};
             bi_o_edge_support:bool[pupil_rows,pupil_columns]="bi-o-edge-support",schema=crate::schemas::BI_O_EDGE_SUPPORT_V1,replace|plan,values|{plan.with_support(values)};
-            reference_signal:f32[selected,2]="reference-signal",schema=crate::schemas::BI_O_EDGE_REFERENCE_SIGNAL_V1,replace|plan,values|{plan.with_reference(values)};
+            reference_signal:f32[selected,2]="reference-signal",schema=crate::schemas::BI_O_EDGE_REFERENCE_SIGNAL_V1,replace |plan, values, storage| {
+                Ok(BiOEdgeImagePlan { pupils: plan.pupils.with_owned_reference(storage.copy(values))?, ..plan.clone() })
+            };
             optical_gain:f32[selected,2]="optical-gain",schema=crate::schemas::BI_O_EDGE_OPTICAL_GAIN_V1,replace|plan,values|{plan.with_gain(values)};
             calibration_signature:u64[1]="calibration-signature",schema=crate::schemas::BI_O_EDGE_CALIBRATION_SIGNATURE_V1,replace|plan,values|{plan.with_calibration_signature(values)};
         }

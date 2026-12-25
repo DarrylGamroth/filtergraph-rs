@@ -1677,6 +1677,9 @@ where
     D::ScalarProperties: FgnDeclarationProperties<D::Plan, D::Parameters>,
 {
     plans: DeclarationPlans<D>,
+    // Only the serial preparation callback touches this cache. Adoption,
+    // processing and discard never lock it or mutate published coefficients.
+    storage: std::sync::Mutex<filtergraph_algorithms::ParameterStorage>,
     workspace: UnsafeCell<MemberWorkspace<D::Workspace>>,
     portable_formats: Box<[AlgorithmFormat]>,
     fgn_formats: Box<[NdarrayFormat]>,
@@ -2264,6 +2267,7 @@ where
             produced_sample_metadata,
             acquisition_reset,
             plans,
+            storage: Default::default(),
             priming,
             workspace: UnsafeCell::new(MemberWorkspace::Standalone(workspace)),
             portable_formats,
@@ -2381,7 +2385,8 @@ where
         // SAFETY: the same callback borrow covers the optional Header metadata.
         let sequence = unsafe { crate::header_sequence(buffer.buffer) }?;
         self.plans.prepare_parameter_with(sequence, |plan| {
-            D::prepare_parameter(plan, port, parameter)
+            let mut storage = self.storage.lock().map_err(|_| ())?;
+            D::prepare_parameter_with_storage(plan, port, parameter, &mut storage)
                 .ok_or(())?
                 .map_err(|_| ())
         })
@@ -2435,7 +2440,8 @@ where
         }
 
         self.plans.prepare_parameter_with(sequence, |plan| {
-            D::prepare_parameters(plan, assignments.as_slice()).map_err(|_| ())
+            let mut storage = self.storage.lock().map_err(|_| ())?;
+            D::prepare_parameters_with_storage(plan, &assignments, &mut storage).map_err(|_| ())
         })
     }
 

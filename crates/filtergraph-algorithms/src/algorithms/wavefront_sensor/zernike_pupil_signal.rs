@@ -1,7 +1,7 @@
 //! Signature-admitted current-frame Zernike pupil signals in column-major support order.
 use super::pyramid_image::{area, column_major_to_row_major, finite, selected_offsets, support};
 use crate::AlgorithmPlan;
-use alloc::{boxed::Box, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use core::fmt;
 
 /// Source Zernike normalization policy.
@@ -45,9 +45,9 @@ impl core::error::Error for ZernikePupilSignalError {}
 #[derive(Clone, Debug)]
 pub struct ZernikePupilSignalPlan {
     image_size: (usize, usize),
-    support: Box<[bool]>,
-    selected_offsets: Box<[usize]>,
-    reference_pupil_image: Box<[f32]>,
+    support: Arc<[bool]>,
+    selected_offsets: Arc<[usize]>,
+    reference_pupil_image: Arc<[f32]>,
     normalization: ZernikePupilSignalNormalization,
     incidence_flux: f32,
     calibration_signature: u64,
@@ -76,9 +76,9 @@ impl ZernikePupilSignalPlan {
         };
         Ok(Self {
             image_size: c.image_size,
-            support: mask,
-            selected_offsets: offsets.into_boxed_slice(),
-            reference_pupil_image: reference.into_boxed_slice(),
+            support: mask.into(),
+            selected_offsets: offsets.into(),
+            reference_pupil_image: reference.into(),
             normalization,
             incidence_flux: c.incidence_flux,
             calibration_signature: c.initial_calibration_signature,
@@ -129,16 +129,19 @@ impl ZernikePupilSignalPlan {
         }
         let mut p = self.clone();
         p.support = v.into();
-        p.selected_offsets = offsets.into_boxed_slice();
+        p.selected_offsets = offsets.into();
         Ok(p)
     }
     /// Replace the finite logical row-major complete reference image.
     pub fn with_reference(&self, v: &[f32]) -> Result<Self, ZernikePupilSignalError> {
-        if v.len() != self.reference_pupil_image.len() || !finite(v) {
+        self.with_owned_reference(v.into())
+    }
+    fn with_owned_reference(&self, v: Arc<[f32]>) -> Result<Self, ZernikePupilSignalError> {
+        if v.len() != self.reference_pupil_image.len() || !finite(&v) {
             return Err(ZernikePupilSignalError::Configuration);
         }
         let mut p = self.clone();
-        p.reference_pupil_image = v.into();
+        p.reference_pupil_image = v;
         Ok(p)
     }
     /// Replace finite nonnegative incidence flux.
@@ -263,7 +266,7 @@ crate::filtergraph_algorithm! {
             normalization_divisor:f32[1]="normalization-divisor",schema=crate::schemas::ZERNIKE_PUPIL_SIGNAL_NORMALIZATION_DIVISOR_V1,metadata_from="image";}
         parameters{
             zernike_pupil_support:bool[rows,columns]="zernike-pupil-support",schema=crate::schemas::ZERNIKE_PUPIL_SIGNAL_SUPPORT_V1,replace|plan,values|{plan.with_support(values)};
-            reference_pupil_image:f32[rows,columns]="reference-pupil-image",schema=crate::schemas::ZERNIKE_PUPIL_SIGNAL_REFERENCE_PUPIL_IMAGE_V1,replace|plan,values|{plan.with_reference(values)};
+            reference_pupil_image:f32[rows,columns]="reference-pupil-image",schema=crate::schemas::ZERNIKE_PUPIL_SIGNAL_REFERENCE_PUPIL_IMAGE_V1,replace|plan,values,storage|{plan.with_owned_reference(storage.copy(values))};
             incidence_flux:f32[1]="incidence-flux",schema=crate::schemas::ZERNIKE_PUPIL_SIGNAL_INCIDENCE_FLUX_V1,replace|plan,values|{plan.with_incidence_flux(values)};
             calibration_signature:u64[1]="calibration-signature",schema=crate::schemas::ZERNIKE_PUPIL_SIGNAL_CALIBRATION_SIGNATURE_V1,replace|plan,values|{plan.with_calibration_signature(values)};
         }

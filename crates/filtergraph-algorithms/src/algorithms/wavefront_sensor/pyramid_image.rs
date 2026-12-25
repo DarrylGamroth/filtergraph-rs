@@ -3,7 +3,7 @@
 //! Pinned JFG orders q1 top-left, q2 bottom-left, q3 bottom-right, q4 top-right.
 //! Support coordinates follow column-major order; packed signal rows contain X/Y.
 use crate::AlgorithmPlan;
-use alloc::{boxed::Box, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use core::fmt;
 
 // Match the JFG CPU and GPU normalization reduction order.
@@ -119,10 +119,10 @@ pub struct PyramidImagePlan {
     image_size: (usize, usize),
     pupil_size: (usize, usize),
     origins: [[usize; 2]; 4],
-    support: Box<[bool]>,
-    selected_offsets: Box<[usize]>,
-    reference_signal: Box<[f32]>,
-    optical_gain: Box<[f32]>,
+    support: Arc<[bool]>,
+    selected_offsets: Arc<[usize]>,
+    reference_signal: Arc<[f32]>,
+    optical_gain: Arc<[f32]>,
     normalization: PyramidImageNormalization,
     incidence_flux: f32,
 }
@@ -150,10 +150,10 @@ impl PyramidImagePlan {
             image_size: c.image_size,
             pupil_size: c.pupil_size,
             origins,
-            support: mask,
-            selected_offsets: selected.into_boxed_slice(),
-            reference_signal: reference.into_boxed_slice(),
-            optical_gain: gain.into_boxed_slice(),
+            support: mask.into(),
+            selected_offsets: selected.into(),
+            reference_signal: reference.into(),
+            optical_gain: gain.into(),
             normalization: PyramidImageNormalization::parse(&c.normalization_policy)?,
             incidence_flux: c.incidence_flux,
         };
@@ -253,16 +253,22 @@ impl PyramidImagePlan {
         }
         let mut plan = self.clone();
         plan.support = values.into();
-        plan.selected_offsets = selected.into_boxed_slice();
+        plan.selected_offsets = selected.into();
         Ok(plan)
     }
     /// Replace logical selected-coordinate X/Y reference pairs.
     pub fn with_reference(&self, values: &[f32]) -> Result<Self, PyramidImageError> {
-        if values.len() != self.reference_signal.len() || !finite(values) {
+        self.with_owned_reference(values.into())
+    }
+    pub(super) fn with_owned_reference(
+        &self,
+        values: Arc<[f32]>,
+    ) -> Result<Self, PyramidImageError> {
+        if values.len() != self.reference_signal.len() || !finite(&values) {
             return Err(PyramidImageError::Configuration);
         }
         let mut plan = self.clone();
-        plan.reference_signal = values.into();
+        plan.reference_signal = values;
         Ok(plan)
     }
     /// Replace logical selected-coordinate X/Y gains.
@@ -437,7 +443,7 @@ crate::filtergraph_algorithm! {
         parameters{
             pupil_origins:u32[4,2]="pupil-origins",schema=crate::schemas::REGION_ORIGINS_V1,replace|plan,values|{plan.with_origins(values)};
             i4q_support:bool[pupil_rows,pupil_columns]="i4q-support",schema=crate::schemas::PYRAMID_I4Q_SUPPORT_V1,replace|plan,values|{plan.with_support(values)};
-            reference_signal:f32[selected,2]="reference-signal",schema=crate::schemas::PYRAMID_REFERENCE_SIGNAL_V1,replace|plan,values|{plan.with_reference(values)};
+            reference_signal:f32[selected,2]="reference-signal",schema=crate::schemas::PYRAMID_REFERENCE_SIGNAL_V1,replace|plan,values,storage|{plan.with_owned_reference(storage.copy(values))};
             optical_gain:f32[selected,2]="optical-gain",schema=crate::schemas::PYRAMID_OPTICAL_GAIN_V1,replace|plan,values|{plan.with_gain(values)};
         }
         parameter_error=PyramidImageError;

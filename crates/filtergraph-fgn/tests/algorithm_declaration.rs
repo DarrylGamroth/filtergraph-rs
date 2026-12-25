@@ -3824,3 +3824,136 @@ fn invalid_port_topologies_are_rejected_before_export() {
     );
     assert!(AlgorithmDescriptor::new::<Declaration<10>>().is_ok());
 }
+
+#[test]
+fn pixel_parameters_reuse_after_discard_and_graph_adoption() {
+    use filtergraph_algorithms::PixelCalibrationU16F32;
+    use filtergraph_fgn::AlgorithmInstance;
+
+    let owner = AlgorithmDescriptor::new::<PixelCalibrationU16F32>().unwrap();
+    let descriptor = owner.as_abi();
+    let mut instance = core::ptr::null_mut();
+    // SAFETY: the descriptor and executor outlive this instance. Preparation
+    // borrows live arrays only for the callback. Tokens are consumed once.
+    // All inspections run quiescently after adoption, before any process call.
+    unsafe {
+        assert_eq!(
+            (descriptor.instantiate.unwrap())(
+                descriptor,
+                c"{\"image_size\":[2,3],\"initial_flat\":null,\"initial_background\":null}"
+                    .as_ptr(),
+                &TEST_EXECUTOR.0,
+                &mut instance,
+            ),
+            0
+        );
+        let mut formats = [core::ptr::null(); 2];
+        for (i, format) in formats.iter_mut().enumerate() {
+            assert_eq!(
+                (descriptor.get_port_format.unwrap())(instance, i as u32 + 2, format),
+                0
+            );
+        }
+        let mut slots = [[0; 2]; 2];
+        for step in 0..5 {
+            let expected = [1., 2., 3., -4., 5., 6.].map(|v| v * (step + 1) as f32);
+            let mut flat = expected;
+            let mut bg = [6.0f32, 5., 4., 3., 2., 1.];
+            let mut chunk = core::mem::zeroed();
+            let mut bg_chunk = core::mem::zeroed();
+            let mut a = spa_data(&mut flat, &mut chunk);
+            let mut b = spa_data(&mut bg, &mut bg_chunk);
+            let mut raw = abi::SpaBuffer {
+                n_metas: 0,
+                n_datas: 1,
+                metas: core::ptr::null_mut(),
+                datas: &mut a,
+            };
+            let mut other = abi::SpaBuffer {
+                n_metas: 0,
+                n_datas: 1,
+                metas: core::ptr::null_mut(),
+                datas: &mut b,
+            };
+            let batch = [
+                abi::Parameter {
+                    port: 2,
+                    reserved: 0,
+                    buffer: abi::Buffer {
+                        buffer: &mut raw,
+                        format: formats[0],
+                    },
+                },
+                abi::Parameter {
+                    port: 3,
+                    reserved: 0,
+                    buffer: abi::Buffer {
+                        buffer: &mut other,
+                        format: formats[1],
+                    },
+                },
+            ];
+            let mut token = core::ptr::null_mut();
+            if step == 0 {
+                assert_eq!(
+                    (descriptor.prepare_parameter.unwrap())(
+                        instance,
+                        2,
+                        &batch[0].buffer,
+                        &mut token
+                    ),
+                    0
+                );
+                (descriptor.discard_parameter.unwrap())(instance, token);
+                assert_eq!(
+                    long_property(descriptor, instance, REQUESTED_PARAMETER_SEQUENCE_ID),
+                    0
+                );
+            }
+            let prepare = descriptor.prepare_parameters.unwrap();
+            bg[5] = f32::NAN;
+            assert_eq!(
+                prepare(instance, batch.as_ptr(), 2, &mut token),
+                -abi::EINVAL
+            );
+            assert_eq!(
+                long_property(descriptor, instance, REQUESTED_PARAMETER_SEQUENCE_ID),
+                step as i64
+            );
+            bg[5] = 1.;
+            assert_eq!(prepare(instance, batch.as_ptr(), 2, &mut token), 0);
+            flat.fill(0.);
+            bg.fill(0.);
+            (descriptor.commit_parameter.unwrap())(instance, token);
+            assert_eq!(
+                long_property(descriptor, instance, ACTIVE_PARAMETER_SEQUENCE_ID),
+                step as i64
+            );
+            (descriptor.adopt_parameters.unwrap())(instance);
+            assert_eq!(
+                long_property(descriptor, instance, ACTIVE_PARAMETER_SEQUENCE_ID),
+                (step + 1) as i64
+            );
+            let addresses = AlgorithmInstance::<PixelCalibrationU16F32>::with_quiescent_state(
+                instance,
+                |plan, _| {
+                    assert_eq!(plan.flat(), expected);
+                    assert_eq!(plan.background(), [6., 5., 4., 3., 2., 1.]);
+                    [
+                        plan.flat().as_ptr().addr(),
+                        plan.background().as_ptr().addr(),
+                    ]
+                },
+            )
+            .unwrap();
+            if step < 2 {
+                slots[step] = addresses;
+            } else {
+                assert_eq!(addresses, slots[step % 2]);
+            }
+        }
+        assert_ne!(slots[0][0], slots[1][0]);
+        assert_ne!(slots[0][1], slots[1][1]);
+        (descriptor.cleanup.unwrap())(instance);
+    }
+}

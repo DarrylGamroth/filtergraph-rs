@@ -293,7 +293,9 @@ crate::filtergraph_algorithm! {
             valid_fraction:f32 [1]="valid-fraction",schema=crate::schemas::SCC_SELECTED_PIXEL_VALID_FRACTION_V1,metadata_from="difference";
         }
         parameters {
-            reference_image:f32 [pixel_count]="reference-image",schema=crate::schemas::SCC_REFERENCE_IMAGE_V1,replace |plan,values| {plan.with_reference_image(values)};
+            reference_image:f32 [pixel_count]="reference-image",schema=crate::schemas::SCC_REFERENCE_IMAGE_V1,replace |plan, values, storage| {
+                SccPixelResidualPlan::new(storage.copy(values), Arc::clone(&plan.mask), plan.minimum_valid_fraction)
+            };
             mask:bool [pixel_count]="mask",schema=crate::schemas::PIXEL_SELECTION_MASK_V1,replace |plan,values| {plan.with_mask(values)};
         }
         parameter_error=SccPixelResidualPlanError;

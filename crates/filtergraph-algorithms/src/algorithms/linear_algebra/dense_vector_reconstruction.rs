@@ -655,7 +655,15 @@ crate::filtergraph_algorithm! {
         dimensions|plan,_workspace|{inputs_count=plan.columns();outputs_count=plan.rows();input_shape=plan.coordinates.shape(inputs_count);}
         inputs{ordered_input:f32[..input_shape]="ordered-input",schema=configuration.input_schema.as_str(), optional_sample_metadata = ["chopped_image_kind", "trigger_state", "acquisition_identity", "exposure_duration_nanoseconds"];}
         outputs{output:f32[outputs_count]="output",schema=configuration.output_schema.as_str(),metadata_from="ordered-input";}
-        parameters{reconstructor:f32[outputs_count,inputs_count]="reconstructor",schema=configuration.reconstructor_schema.as_str(),replace|plan,values|{plan.replace(values)};}
+        parameters{reconstructor:f32[outputs_count,inputs_count]="reconstructor",schema=configuration.reconstructor_schema.as_str(),replace |plan, values, storage| {
+            if plan.coordinates == Coordinates::Vector && matches!(plan.coefficients,
+                Coefficients::F32 { detect_structure: false, .. })
+            {
+                DenseVectorReconstructorPlan::new(plan.rows, plan.columns, "fp32", storage.copy(values))
+            } else {
+                plan.replace(values)
+            }
+        };}
         parameter_error=PreparedGemvError;
         prepare|configuration|{
             let rows=configuration.output_count;let columns=configuration.input_count;

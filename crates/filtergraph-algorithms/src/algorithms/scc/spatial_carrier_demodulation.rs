@@ -1,7 +1,7 @@
 //! Mask-aware SCC carrier demodulation. Detector vectors retain JFG column-major
 //! geometry; measurements contain all selected real parts, then imaginary parts.
 use crate::AlgorithmPlan;
-use alloc::{vec, vec::Vec};
+use alloc::{sync::Arc, vec, vec::Vec};
 use core::fmt;
 use num_traits::Float;
 
@@ -53,13 +53,13 @@ impl core::error::Error for SccSpatialCarrierDemodulationError {}
 #[derive(Clone, Debug)]
 pub struct SccSpatialCarrierDemodulationPlan {
     image_size: (usize, usize),
-    reference_difference: Vec<f32>,
-    static_validity: Vec<bool>,
-    roi: Vec<bool>,
-    carrier_phase: Vec<f32>,
-    carrier_conjugate: Vec<[f32; 2]>,
+    reference_difference: Arc<[f32]>,
+    static_validity: Arc<[bool]>,
+    roi: Arc<[bool]>,
+    carrier_phase: Arc<[f32]>,
+    carrier_conjugate: Arc<[[f32; 2]]>,
     fir: Vec<f32>,
-    selected_indices: Vec<usize>,
+    selected_indices: Arc<[usize]>,
     minimum_support: f32,
     minimum_valid_fraction: f32,
     minimum_valid_count: usize,
@@ -143,13 +143,7 @@ impl SccSpatialCarrierDemodulationPlan {
         if fir.len() != fir_tap_count || fir.iter().any(|x| !x.is_finite()) {
             return Err(E::Fir);
         }
-        let normalization = fir.iter().copied().fold(0.0_f32, |a, b| a + b);
-        if !normalization.is_finite() || normalization == 0.0 {
-            return Err(E::Fir);
-        }
-        for coefficient in &mut fir {
-            *coefficient /= normalization;
-        }
+        Self::normalize(&mut fir)?;
         if !minimum_support.is_finite() || minimum_support <= 0.0 {
             return Err(E::MinimumSupport);
         }
@@ -163,13 +157,13 @@ impl SccSpatialCarrierDemodulationPlan {
             (minimum_valid_fraction * selected_indices.len() as f32).ceil() as usize;
         Ok(Self {
             image_size,
-            reference_difference,
-            static_validity,
-            roi: roi.to_vec(),
-            carrier_phase,
+            reference_difference: reference_difference.into(),
+            static_validity: static_validity.into(),
+            roi: roi.into(),
+            carrier_phase: carrier_phase.into(),
             carrier_conjugate,
             fir,
-            selected_indices,
+            selected_indices: selected_indices.into(),
             minimum_support,
             minimum_valid_fraction,
             minimum_valid_count,
@@ -233,6 +227,36 @@ impl SccSpatialCarrierDemodulationPlan {
             candidate_validity: vec![false; m],
         }
     }
+    fn normalize(fir: &mut [f32]) -> Result<(), SccSpatialCarrierDemodulationPlanError> {
+        use SccSpatialCarrierDemodulationPlanError as E;
+        let normalization = fir.iter().copied().fold(0.0_f32, |a, b| a + b);
+        if !normalization.is_finite() || normalization == 0.0 {
+            return Err(E::Fir);
+        }
+        for coefficient in fir {
+            *coefficient /= normalization;
+        }
+        Ok(())
+    }
+
+    fn with_owned_reference(
+        &self,
+        reference: Arc<[f32]>,
+    ) -> Result<Self, SccSpatialCarrierDemodulationPlanError> {
+        use SccSpatialCarrierDemodulationPlanError as E;
+        if reference.len() != self.pixel_count() {
+            return Err(E::CalibrationExtent);
+        }
+        if reference.iter().any(|x| !x.is_finite()) {
+            return Err(E::NonFiniteCalibration);
+        }
+        let mut next = self.clone();
+        next.reference_difference = reference;
+        // Preserve the existing replacement's FIR normalization and rounding.
+        Self::normalize(&mut next.fir)?;
+        Ok(next)
+    }
+
     fn replace(
         &self,
         reference: Option<&[f32]>,
@@ -469,7 +493,7 @@ crate::filtergraph_algorithm! {
         inputs {difference:f32 [pixel_count]="difference",schema=crate::schemas::SCC_CHOPPED_IMAGE_DIFFERENCE_V1;difference_validity:bool [pixel_count]="difference-validity",schema=crate::schemas::SCC_CHOPPED_DIFFERENCE_VALIDITY_V1;pair_status:u8 [1]="pair-status",schema=crate::schemas::SCC_CHOPPED_DIFFERENCE_STATUS_V1;}
         outputs {measurements:f32 [measurement_count]="measurements",schema=crate::schemas::SCC_SPATIAL_CARRIER_MEASUREMENTS_V1,metadata_from="difference";weights:f32 [measurement_count]="weights",schema=crate::schemas::SCC_MEASUREMENT_WEIGHTS_V1,metadata_from="difference";measurement_validity:bool [measurement_count]="measurement-validity",schema=crate::schemas::SCC_MEASUREMENT_VALIDITY_V1,metadata_from="difference";valid_fraction:f32 [1]="valid-fraction",schema=crate::schemas::SCC_SPATIAL_CARRIER_VALID_FRACTION_V1,metadata_from="difference";}
         parameters {
-            reference_difference:f32 [pixel_count]="reference-difference",schema=crate::schemas::SCC_REFERENCE_IMAGE_V1,replace|plan,values|{plan.with_reference_difference(values)};
+            reference_difference:f32 [pixel_count]="reference-difference",schema=crate::schemas::SCC_REFERENCE_IMAGE_V1,replace|plan,values,storage|{plan.with_owned_reference(storage.copy(values))};
             static_validity:bool [pixel_count]="static-validity",schema=crate::schemas::CALIBRATED_PIXEL_VALIDITY_V1,replace|plan,values|{plan.with_static_validity(values)};
             carrier_phase:f32 [pixel_count]="carrier-phase",schema=crate::schemas::SCC_CARRIER_PHASE_V1,replace|plan,values|{plan.with_carrier_phase(values)};
             fir:f32 [tap_count]="fir",schema=crate::schemas::SCC_SPATIAL_FIR_V1,replace|plan,values|{plan.with_fir(values)};

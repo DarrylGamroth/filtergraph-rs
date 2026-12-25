@@ -10,6 +10,7 @@ pub mod algorithms;
 pub mod composites;
 mod declaration;
 mod execution;
+mod parameter_storage;
 pub use execution::{ExecutionStrategy, IntermediateStorage};
 mod interface;
 mod scheduled_inputs;
@@ -38,6 +39,7 @@ pub use interface::{
     PropertyType, PropertyUpdate, PropertyValue, property_value_satisfies, property_values_equal,
     validate_property_info, validate_property_schema,
 };
+pub use parameter_storage::{ParameterBuffers, ParameterStorage};
 pub use scheduled_inputs::{
     ArrivalStatus, DeadlineOutcome, DeadlinePolicy, ModalLqgDeadline, ModalLqgDeadlineError,
     ScheduleStatus, ScheduledDecision, ScheduledExposure, ScheduledInputError, ScheduledInputs,
