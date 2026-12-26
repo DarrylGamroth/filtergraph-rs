@@ -467,3 +467,53 @@ fn projection_preparation_distinguishes_empty_sets_bad_direction_and_overflow() 
     );
     assert!(error.to_string().contains("extent overflow"));
 }
+
+#[test]
+fn fixed_zero_partition_places_commands_without_dense_matrices() {
+    use filtergraph_algorithms::{VdmActuatorPartition, VdmActuatorRole::*};
+    let partition =
+        VdmActuatorPartition::new([Fixed, Controlled, Fixed, Controlled, Fixed]).unwrap();
+    let plan = VdmToPdmPlan::<f32>::from_fixed_zero_partition(&partition).unwrap();
+    assert_eq!(plan.correction_roles(), [0, 1, 0, 1, 0]);
+    let mut work = plan.workspace();
+    let mut result = [99.; 5];
+    for values in [[1., -2.], [-5., 4.]] {
+        plan.process(&mut result, &mut work, &values).unwrap();
+        assert_eq!(result, [0., values[0], 0., values[1], 0.]);
+    }
+    let identity = VdmActuatorPartition::new([Controlled; 3]).unwrap();
+    let plan = VdmToPdmPlan::<f32>::from_fixed_zero_partition(&identity).unwrap();
+    assert_eq!(
+        plan.extrapolation_storage(),
+        VdmExtrapolationStorage::Identity
+    );
+    let unsupported = VdmActuatorPartition::new([Controlled, Extrapolated]).unwrap();
+    assert!(VdmToPdmPlan::<f32>::from_fixed_zero_partition(&unsupported).is_err());
+}
+
+#[test]
+fn fixed_zero_runs_validate_before_copy_and_invalidate_on_replacement() {
+    use filtergraph_algorithms::{VdmActuatorPartition, VdmActuatorRole::*};
+    let partition =
+        VdmActuatorPartition::new([Controlled, Controlled, Fixed, Fixed, Controlled]).unwrap();
+    let plan = VdmToPdmPlan::<f32>::from_fixed_zero_partition(&partition).unwrap();
+    let mut work = plan.workspace();
+    let mut result = [99.; 5];
+    assert_eq!(
+        plan.process(&mut result, &mut work, &[1., 2., f32::NAN]),
+        Err(VdmToPdmError::NonFiniteInput)
+    );
+    assert_eq!(result, [99.; 5]);
+    plan.process(&mut result, &mut work, &[1., 2., 3.]).unwrap();
+    assert_eq!(result, [1., 2., 0., 0., 3.]);
+    let replacement = plan
+        .with_active_to_full(Arc::from([
+            0., 0., 1., 0., 1., 0., 1., 0., 0., 0., 0., 0., 0., 0., 0.,
+        ]))
+        .unwrap();
+    let mut work = replacement.workspace();
+    replacement
+        .process(&mut result, &mut work, &[1., 2., 3.])
+        .unwrap();
+    assert_eq!(result, [3., 2., 1., 0., 0.]);
+}

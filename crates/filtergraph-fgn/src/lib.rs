@@ -1353,9 +1353,13 @@ struct OutputSizeGuard {
 
 impl OutputSizeGuard {
     unsafe fn new(inputs: &[abi::Buffer], outputs: &mut [abi::Buffer]) -> Result<Self, i32> {
-        // Input-only plugins still require full descriptor and extent admission.
-        for input in inputs {
-            unsafe { callback_buffer_regions(input, false) }?;
+        // Each connected output admits every input during the overlap check
+        // below. Only input-only or fully disconnected sinks need a separate pass.
+        if outputs.iter().all(|output| output.buffer.is_null()) {
+            for input in inputs {
+                // SAFETY: FGN lends all nested buffer storage for this callback.
+                unsafe { callback_buffer_regions(input, false) }?;
+            }
         }
         for (output_index, output) in outputs.iter().enumerate() {
             // SAFETY: FGN lends all nested buffer storage for this callback.

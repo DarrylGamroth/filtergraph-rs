@@ -27,3 +27,12 @@ pub use incremental_dense_reconstruction::{
 
 mod dense_vector_reconstruction;
 pub use dense_vector_reconstruction::*;
+
+mod compact;
+pub use compact::*;
+
+mod local_filter_bank;
+pub use local_filter_bank::*;
+
+mod piston_correction;
+pub use piston_correction::*;

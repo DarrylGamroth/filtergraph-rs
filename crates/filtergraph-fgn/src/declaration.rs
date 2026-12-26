@@ -258,3 +258,44 @@ unsafe impl<D: PluginDeclaration> PluginInstance for DeclaredPlugin<D> {
         unsafe { self.plans.discard_parameter(prepared) }
     }
 }
+
+/// Export a single declared plugin with the optional synchronous external
+/// input mapping hook. Restricting the DSO to one descriptor ensures every
+/// opaque instance passed by the host has the expected concrete type.
+///
+/// The callback receives the workspace, descriptor port index, mapped base,
+/// byte capacity and add/remove flag. It must finish all device use before
+/// returning from process and release its registration on removal.
+#[macro_export]
+macro_rules! export_mapped_plugin {
+    ($name:expr, $declaration:ty, $callback:path) => {
+        $crate::export_plugin!($name, [$crate::DeclaredPlugin<$declaration>]);
+
+        /// # Safety
+        /// The host supplies this DSO's instance, excludes all other callbacks
+        /// and keeps the mapping live through its paired removal callback.
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn spa_fgn_input_mapping_v1(
+            instance: *mut core::ffi::c_void,
+            port: u32,
+            base: *mut core::ffi::c_void,
+            capacity: u32,
+            added: bool,
+        ) -> i32 {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if base.is_null() || capacity == 0 {
+                    return -$crate::abi::EINVAL;
+                }
+                // SAFETY: single descriptor and quiescence guaranteed by the host.
+                unsafe {
+                    $crate::DeclaredPlugin::<$declaration>::with_quiescent_workspace(
+                        instance,
+                        |workspace| $callback(workspace, port, base, capacity, added),
+                    )
+                }
+                .unwrap_or_else(|error| -error.abs())
+            }))
+            .unwrap_or(-$crate::abi::EFAULT)
+        }
+    };
+}

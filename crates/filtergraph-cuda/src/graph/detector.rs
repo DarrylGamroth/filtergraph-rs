@@ -2,7 +2,7 @@ use super::{CudaGraph, CudaGraphBuilder, CudaPort, byte_extent, operations::Oper
 use crate::Error;
 use filtergraph_algorithms::{
     PYRAMID_PUPIL_COUNT, PixelCalibrationPlan, PixelSelectionPlan, PyramidPupilFluxPlan,
-    RegionExtractionPlan,
+    PyramidWhiteningPlan, RegionExtractionPlan,
 };
 
 impl CudaGraphBuilder {
@@ -19,6 +19,24 @@ impl CudaGraphBuilder {
         }
         self.node(raw, plan.len(), |builder, input, output| {
             Operation::calibrate(&builder.stream, &builder.module, plan, input, output)
+        })
+    }
+
+    /// Subtract the reference and whiten both pyramid difference planes.
+    pub fn pyramid_whitening_u16_f32(
+        &mut self,
+        raw: &CudaPort<u16>,
+        plan: &PyramidWhiteningPlan,
+    ) -> Result<CudaPort<f32>, Error> {
+        let (height, width) = plan.geometry().image_size();
+        let (rows, cols) = plan.geometry().pupil_size();
+        if raw.len != height * width {
+            return Err(Error::Invalid(
+                "raw image extent differs from whitening geometry",
+            ));
+        }
+        self.node(raw, 2 * rows * cols, |builder, input, output| {
+            Operation::whiten(&builder.stream, &builder.module, plan, input, output)
         })
     }
 

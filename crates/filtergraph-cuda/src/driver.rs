@@ -485,3 +485,15 @@ pub(crate) fn capture(
     graph.executable = executable;
     Ok(graph)
 }
+
+/// Reject accidental eager execution of an externally composed stage.
+pub(crate) fn require_capture(stream: &Stream) -> Result<(), Error> {
+    stream.context().bind_to_thread()?;
+    let mut status = cuda::CUstreamCaptureStatus_enum_CU_STREAM_CAPTURE_STATUS_NONE;
+    // SAFETY: The borrowed stream is alive and status is a writable driver enum.
+    unsafe { cuda::cuStreamIsCapturing(stream.cu_stream(), &mut status) }.result()?;
+    if status != cuda::CUstreamCaptureStatus_enum_CU_STREAM_CAPTURE_STATUS_ACTIVE {
+        return Err(Error::Invalid("expected active CUDA stream capture"));
+    }
+    Ok(())
+}

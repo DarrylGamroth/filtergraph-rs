@@ -163,3 +163,60 @@ fn shape_rejection_is_limited_to_the_requested_sample() {
         assert_eq!(gpu(&Failure::from(Error::Vector(reason))), reject);
     }
 }
+
+#[test]
+#[ignore = "requires CUDA"]
+fn correction_nodes_rebind_complete_calibration_and_keep_rejected_output() {
+    let mut guard =
+        Cuda::<NeighbourRegularizationF32>::prepare(NeighbourRegularizationF32Configuration {
+            widths: vec![1, 1],
+            indices: vec![1, 0],
+            increment_schema: "test.increment/1".into(),
+            adopted_schema: "test.adopted/1".into(),
+            calibration_schema: "test.prior/1".into(),
+            initial_calibration: vec![1., 1., 2., 2.],
+        })
+        .unwrap();
+    let mut mode = Cuda::<DifferentialPistonF32>::prepare(DifferentialPistonF32Configuration {
+        actuators: 2,
+        measurements: 1,
+        modes: 1,
+        increment_schema: "test.increment/1".into(),
+        measurement_schema: "test.signal/1".into(),
+        calibration_schema: "test.modes/1".into(),
+        initial_calibration: vec![1., 0.5, -0.5, 1., -1.],
+    })
+    .unwrap();
+    let input = [
+        AlgorithmInput::F32(&[1., -1.]),
+        AlgorithmInput::F32(&[1., -1.]),
+    ];
+    let mut y = [0.; 2];
+    let mut out = [0.; 2];
+    for gain in [1., 2.] {
+        guard
+            .replace_parameters(&[(3, AlgorithmInput::F32(&[1., 1., gain, gain]))])
+            .unwrap();
+        assert!(
+            guard
+                .replace_parameters(&[(3, AlgorithmInput::F32(&[0.; 4]))])
+                .is_err()
+        );
+        guard
+            .process(&input, &mut [AlgorithmOutput::F32(Some(&mut y))])
+            .unwrap();
+        assert_eq!(y, [gain - 3., 3. - gain]);
+        mode.replace_parameters(&[(3, AlgorithmInput::F32(&[gain, 0.5, -0.5, 1., -1.]))])
+            .unwrap();
+        let sensors = [AlgorithmInput::F32(&y), AlgorithmInput::F32(&[3.])];
+        mode.process(&sensors, &mut [AlgorithmOutput::F32(Some(&mut out))])
+            .unwrap();
+        assert_eq!(out, [3. * gain, -3. * gain]);
+        let bad = [AlgorithmInput::F32(&y), AlgorithmInput::F32(&[f32::NAN])];
+        assert!(
+            mode.process(&bad, &mut [AlgorithmOutput::F32(Some(&mut out))])
+                .is_err()
+        );
+        assert_eq!(out, [3. * gain, -3. * gain]);
+    }
+}

@@ -1,3 +1,4 @@
+#![feature(f16)]
 #![no_std]
 #![deny(unsafe_code, unsafe_op_in_unsafe_fn, unfulfilled_lint_expectations)]
 
@@ -10,6 +11,7 @@ mod centroid;
 mod chopped_difference;
 mod command_conditioning;
 mod corrector_allocation;
+mod coupled_surface;
 mod curvature;
 mod detector;
 mod differential_pupils;
@@ -24,12 +26,14 @@ mod modal_correction;
 mod modal_lqg;
 mod optical_gain;
 mod pdm_limits;
+mod piston_correction;
 mod progressive;
 mod pseudo_open_loop;
 mod pyramid;
 mod pyramid_blocks;
 mod pyramid_reconstruction;
 mod reconstruction;
+mod protected_compact;
 mod scc_correction;
 mod scc_pixel_residual;
 mod scc_push_pull;

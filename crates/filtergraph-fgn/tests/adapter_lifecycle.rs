@@ -887,6 +887,12 @@ fn host_rejects_malformed_frames_without_advancing_workspace_history() {
             let chunk = (*data).chunk;
             (*input.buffer).n_datas = 0;
             assert_eq!(instance.process(&[input], &mut [output]), -abi::ENOBUFS);
+            // Disconnected outputs skip the overlap pass, but malformed
+            // input storage must still fail before invoking the plugin.
+            assert_eq!(
+                instance.process(&[input], &mut [DISCONNECTED]),
+                -abi::ENOBUFS
+            );
             (*input.buffer).n_datas = 1;
             (*chunk).offset = 12;
             assert_eq!(instance.process(&[input], &mut [output]), -abi::EMSGSIZE);

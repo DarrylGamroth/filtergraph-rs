@@ -666,3 +666,177 @@ static void test_scc_residual_and_reconstruction(const char *plugin)
 	assert(error[0] == 17 && error[1] == 1 && output.header.seq == 115);
 	assert(spa_fgn_graph_deactivate(graph) == 0); spa_fgn_graph_free(graph);
 }
+
+static void test_whitened_pyramid(const char *plugin)
+{
+	struct spa_fgn_graph *graph = NULL;
+	char config[1400];
+	uint16_t pixels[16] = { 1, 2, 0, 0, 3, 4 };
+	float fit[25] = { [1] = 1, [16] = 1, 1, 1, 1, [24] = 2 };
+	float result[8] = { 0 }, expected[] = { 2, 6, 2, 8, 2, 6, 2, 8 };
+	struct raw_test_buffer input, parameter, output;
+	struct spa_buffer *inputs[] = { &input.buffer, NULL };
+	struct spa_buffer *outputs[] = { &output.buffer };
+	int res = snprintf(config, sizeof(config),
+		"{ nodes = [ { type = ndarray name = sensor plugin = \"%s\""
+		" label = pyramid-whitening-u16-f32 config = { image_size = [ 4 4 ]"
+		" pupil_size = [ 2 2 ] pupil_origins = [ [ 0 0 ] [ 0 2 ] [ 2 0 ] [ 2 2 ] ]"
+		" output_schema = org.example.signal/1 calibration_schema = org.example.fit/1 } } ]"
+		" inputs = [ \"sensor:raw\" \"sensor:whitening\" ] outputs = [ \"sensor:differences\" ] }", plugin);
+	assert(res > 0 && (size_t)res < sizeof(config));
+	assert(spa_fgn_graph_new(config, &graph) == 0);
+	init_raw_buffer(&input, pixels, sizeof(pixels));
+	init_raw_buffer(&output, result, sizeof(result));
+	init_raw_buffer(&parameter, fit, sizeof(fit));
+	input.header.seq = 31;
+	assert(spa_fgn_graph_activate(graph) == 0);
+	assert(spa_fgn_graph_update_parameter(graph, 1, &parameter.buffer) == 0);
+	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == SPA_FGN_PROCESS_RESULT_PROPS_CHANGED);
+	assert(output.header.seq == 31 && memcmp(result, expected, sizeof(expected)) == 0);
+	fit[1] = NAN;
+	assert(spa_fgn_graph_update_parameter(graph, 1, &parameter.buffer) < 0);
+	memset(result, 0, sizeof(result));
+	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == 0);
+	assert(memcmp(result, expected, sizeof(expected)) == 0);
+	assert(spa_fgn_graph_deactivate(graph) == 0);
+	spa_fgn_graph_free(graph);
+}
+
+static void test_fixed_zero(const char *plugin)
+{
+	struct spa_fgn_graph *graph = NULL;
+	char config[1024];
+	float active[] = { 1, -2, 3 }, command[5] = { NAN, NAN, NAN, NAN, NAN };
+	float expected[] = { 1, 0, -2, 0, 3 };
+	struct raw_test_buffer input, output;
+	struct spa_buffer *inputs[] = { &input.buffer };
+	struct spa_buffer *outputs[] = { &output.buffer };
+	int res = snprintf(config, sizeof(config),
+		"{ nodes = [ { type = ndarray name = dm plugin = \"%s\""
+		" label = fixed-zero-vdm-to-pdm-f32 config = { physical_count = 5 fixed_sites = [ 4 2 ]"
+		" input_schema = org.example.active/1 output_schema = org.example.physical/1 } } ]"
+		" inputs = [ \"dm:active\" ] outputs = [ \"dm:demanded\" ] }", plugin);
+	assert(res > 0 && (size_t)res < sizeof(config));
+	assert(spa_fgn_graph_new(config, &graph) == 0);
+	init_raw_buffer(&input, active, sizeof(active));
+	init_raw_buffer(&output, command, sizeof(command));
+	input.header.seq = 32;
+	assert(spa_fgn_graph_activate(graph) == 0);
+	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 1) == 0);
+	assert(output.header.seq == 32 && memcmp(command, expected, sizeof(expected)) == 0);
+	assert(spa_fgn_graph_deactivate(graph) == 0);
+	spa_fgn_graph_free(graph);
+}
+
+static void test_compact_reconstruction(const char *plugin)
+{
+	struct spa_fgn_graph *graph = NULL;
+	char config[1400];
+	float x = 2.0f, y = -1.0f;
+	/* U, V, sparse weight, input offset, L, right factor, grid offset */
+	float fit[] = { 2, 3, -1, 0, 4, 5, 0 };
+	struct raw_test_buffer input, parameter, output;
+	struct spa_buffer *inputs[] = { &input.buffer, NULL };
+	struct spa_buffer *outputs[] = { &output.buffer };
+	int res = snprintf(config, sizeof(config),
+		"{ nodes = [ { type = ndarray name = project plugin = \"%s\""
+		" label = compact-reconstructor-f32 config = { channels = 1 side = 1"
+		" grid = 1 rank = 1 sparse = 1 modes = 1 outputs = 1"
+		" initial_reconstructor = null input_schema = org.example.signal/1"
+		" output_schema = org.example.command/1 reconstructor_schema = org.example.fit/1 } } ]"
+		" inputs = [ \"project:ordered-input\" \"project:reconstructor\" ]"
+		" outputs = [ \"project:output\" ] }", plugin);
+	assert(res > 0 && (size_t)res < sizeof(config));
+	assert(spa_fgn_graph_new(config, &graph) == 0);
+	init_raw_buffer(&input, &x, sizeof(x));
+	init_raw_buffer(&output, &y, sizeof(y));
+	init_raw_buffer(&parameter, fit, sizeof(fit));
+	input.header.seq = 19;
+	assert(spa_fgn_graph_activate(graph) == 0);
+	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == 0 && y == 0.0f);
+	assert(spa_fgn_graph_update_parameter(graph, 1, &parameter.buffer) == 0);
+	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) ==
+		SPA_FGN_PROCESS_RESULT_PROPS_CHANGED);
+	assert(y == 50.0f && output.header.seq == 19);
+	fit[3] = 1;
+	assert(spa_fgn_graph_update_parameter(graph, 1, &parameter.buffer) < 0);
+	x = 1.0f;
+	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == 0 && y == 25.0f);
+	assert(spa_fgn_graph_deactivate(graph) == 0);
+	spa_fgn_graph_free(graph);
+}
+
+static void test_piston_correction(const char *plugin)
+{
+	struct spa_fgn_graph *graph = NULL;
+	char config[2048];
+	float y[] = { 1, 2, -3 }, u[] = { 3, 0, 1 }, x[] = { 2, -1 }, result[3] = { 0 };
+	struct raw_test_buffer increment, adopted, signals, output;
+	struct spa_buffer *inputs[] = {
+		&increment.buffer, &adopted.buffer, NULL, &signals.buffer, NULL
+	};
+	struct spa_buffer *outputs[] = { &output.buffer };
+	int res = snprintf(config, sizeof(config),
+		"{ nodes = [ { type = ndarray name = guard plugin = \"%s\""
+		" label = neighbour-regularization-f32 config = { widths = [ 1 2 1 ]"
+		" indices = [ 1 0 2 1 ] initial_calibration = [ 1 0.25 0.75 1 2 1 2 ]"
+		" increment_schema = org.example.increment/1 adopted_schema = org.example.command/1"
+		" calibration_schema = org.example.weights/1 } }"
+		" { type = ndarray name = modes plugin = \"%s\""
+		" label = differential-piston-f32 config = { actuators = 3 measurements = 2 modes = 2"
+		" increment_schema = org.example.increment/1 measurement_schema = org.example.signal/1"
+		" calibration_schema = org.example.modes/1"
+		" initial_calibration = [ 2 -1 1 3 1 0 0 1 -1 -1 1 0 0 0 1 0 ] } } ]"
+		" links = [ { output = \"guard:output\" input = \"modes:increment\" } ]"
+		" inputs = [ \"guard:increment\" \"guard:adopted\" \"guard:calibration\""
+		" \"modes:measurements\" \"modes:calibration\" ] outputs = [ \"modes:output\" ] }",
+		plugin, plugin);
+	assert(res > 0 && (size_t)res < sizeof(config));
+	assert(spa_fgn_graph_new(config, &graph) == 0);
+	init_raw_buffer(&increment, y, sizeof(y));
+	init_raw_buffer(&adopted, u, sizeof(u));
+	init_raw_buffer(&signals, x, sizeof(x));
+	init_raw_buffer(&output, result, sizeof(result));
+	increment.header.seq = 73;
+	assert(spa_fgn_graph_activate(graph) == 0);
+	assert(spa_fgn_graph_process(graph, inputs, 5, outputs, 1) == 0);
+	assert(result[0] == 2 && result[1] == -6 && result[2] == -1 && output.header.seq == 73);
+	x[1] = NAN;
+	increment.header.seq = 74;
+	assert(spa_fgn_graph_process(graph, inputs, 5, outputs, 1) == SPA_FGN_PROCESS_RESULT_SAMPLE_REJECTED);
+	assert(result[0] == 2 && result[1] == -6 && result[2] == -1 && output.header.seq == 0 && output.chunk.size == 0);
+	x[1] = 0;
+	increment.header.seq = 75;
+	assert(spa_fgn_graph_process(graph, inputs, 5, outputs, 1) == 0);
+	assert(result[0] == 3 && result[1] == -3 && result[2] == -1 && output.header.seq == 75);
+	assert(spa_fgn_graph_deactivate(graph) == 0);
+	spa_fgn_graph_free(graph);
+}
+
+/* Independent prediction of the three target means in test_piston_correction. */
+static void test_neighbour_means(const char *plugin)
+{
+	struct spa_fgn_graph *graph = NULL;
+	char config[1024];
+	float target[] = { 4, 2, -2 }, means[3] = { 0 };
+	struct raw_test_buffer input, output;
+	struct spa_buffer *inputs[] = { &input.buffer, NULL };
+	struct spa_buffer *outputs[] = { &output.buffer };
+	int res = snprintf(config, sizeof(config),
+		"{ nodes = [ { type = ndarray name = mean plugin = \"%s\""
+		" label = local-filter-bank-f32 config = { input_count = 3"
+		" widths = [ 1 2 1 ] ranks = [ 1 1 1 ] indices = [ 1 0 2 1 ]"
+		" initial_coefficients = [ 1 0.25 0.75 1 ] input_schema = org.example.target/1"
+		" output_schema = org.example.prediction/1 coefficient_schema = org.example.weights/1 } } ]"
+		" inputs = [ \"mean:ordered-input\" \"mean:coefficients\" ] outputs = [ \"mean:output\" ] }",
+		plugin);
+	assert(res > 0 && (size_t)res < sizeof(config));
+	assert(spa_fgn_graph_new(config, &graph) == 0);
+	init_raw_buffer(&input, target, sizeof(target));
+	init_raw_buffer(&output, means, sizeof(means));
+	assert(spa_fgn_graph_activate(graph) == 0);
+	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == 0);
+	assert(means[0] == 2 && means[1] == -0.5f && means[2] == 2);
+	assert(spa_fgn_graph_deactivate(graph) == 0);
+	spa_fgn_graph_free(graph);
+}

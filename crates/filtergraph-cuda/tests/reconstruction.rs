@@ -439,3 +439,99 @@ fn controller_feedback_handles_partial_warps_and_holds_the_last_valid_result() {
         assert_eq!(output, vec![0.; rows]);
     }
 }
+
+#[test]
+#[ignore = "requires a CUDA device and cuBLAS"]
+fn progressive_compact_preserves_publication_and_plane_strides() {
+    use filtergraph_algorithms::{CompactPlan, CompactShape};
+    use filtergraph_cuda::CudaProgressiveCompact;
+    let shape = CompactShape {
+        channels: 2,
+        side: 2,
+        grid: 1,
+        rank: 1,
+        sparse: 1,
+        modes: 1,
+        outputs: 1,
+    };
+    // Select x[3] + x[4] from the two separable products, x[0]
+    // from the sparse term and 2*x[7] from the residual.
+    let fit = [
+        0., 1., 1., 0., 0., 1., 1., 0., 1., 0., 2., 0., 0., 0., 0., 0., 0., 0., 1., 0.,
+    ];
+    let plan = CompactPlan::new(shape, &fit).unwrap();
+    assert!(CudaProgressiveCompact::with_batch_size(0, &plan, 1, &[1, 0], true, 2, true).is_err());
+    for (partials, batch, overlap) in [
+        (false, 1, false),
+        (true, 1, false),
+        (true, 2, false),
+        (false, 2, true),
+    ] {
+        let mut p =
+            CudaProgressiveCompact::with_batch_size(0, &plan, 1, &[1, 0], partials, batch, overlap)
+                .unwrap();
+        let hi = [3., 4., 7., 8.];
+        let lo = [1., 2., 5., 6.];
+        let begin = |id| SampleMetadata::new(id, 1);
+        let end = |id| SampleMetadata::new(id, 0).with_terminal(true);
+        assert!(!p.process_block(&hi, begin(1)).unwrap());
+        assert!(p.output_device_address().is_err());
+        assert!(p.process_block(&lo, end(1)).unwrap());
+        let mut result = [0.];
+        p.download_output(&mut result).unwrap();
+        assert_eq!(result, [26.]);
+        let address = p.output_device_address().unwrap();
+        assert!(!p.process_block(&hi, begin(2)).unwrap());
+        assert!(p.process_block(&lo, end(3)).is_err());
+        assert!(!p.process_block(&[f32::NAN; 4], begin(4)).unwrap());
+        assert!(matches!(
+            p.process_block(&lo, end(4)),
+            Err(Error::Reconstruction(GemvError::NonFiniteInput))
+        ));
+        assert_eq!(p.output_device_address().unwrap(), address);
+        assert!(!p.process_block(&hi, begin(5)).unwrap());
+        assert!(p.process_block(&lo, end(5)).unwrap());
+        p.download_output(&mut result).unwrap();
+        assert_eq!(result, [26.]);
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device and cuBLAS"]
+fn progressive_compact_batches_disjoint_rows() {
+    use filtergraph_algorithms::{CompactPlan, CompactShape};
+    use filtergraph_cuda::CudaProgressiveCompact;
+    let shape = CompactShape {
+        channels: 2,
+        side: 4,
+        grid: 1,
+        rank: 1,
+        sparse: 1,
+        modes: 1,
+        outputs: 1,
+    };
+    let mut fit: Vec<f32> = (1..=16).map(|i| i as f32).collect();
+    fit.extend([0., 0., 1.]);
+    fit.extend([1.; 32]);
+    fit.push(0.);
+    let plan = CompactPlan::new(shape, &fit).unwrap();
+    let x: Vec<f32> = (1..=32).map(|i| i as f32).collect();
+    let mut expected = [0.];
+    plan.workspace().apply(&plan, &mut expected, &x).unwrap();
+    for order in [[1, 2, 0, 3], [3, 1, 2, 0]] {
+        for overlap in [false, true] {
+            let mut worker =
+                CudaProgressiveCompact::with_batch_size(0, &plan, 1, &order, false, 2, overlap)
+                    .unwrap();
+            for (i, row) in order.into_iter().enumerate() {
+                let at = 4 * row;
+                let block = [&x[at..at + 4], &x[16 + at..20 + at]].concat();
+                let meta = SampleMetadata::new(1, row as u32).with_terminal(i == 3);
+                assert_eq!(worker.process_block(&block, meta).unwrap(), i == 3);
+            }
+            let mut result = [0.];
+            worker.download_output(&mut result).unwrap();
+            assert_eq!(result, expected);
+        }
+    }
+}
