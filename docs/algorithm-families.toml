@@ -27,6 +27,7 @@ labels = [
     "pyramid-image-f32",
     "pyramid-pupil-image-f32",
     "pyramid-pupil-flux-u16-f64",
+    "pyramid-whitening-u16-f32",
     "pyramid-pixel-row-f32",
     "pyramid-measurement-block-f32",
     "pyramid-readout-measurement-block-f32",
@@ -112,6 +113,7 @@ guide = "Choose a transform by its source and destination coordinates. Forward c
 labels = [
     "controller-to-vdm-f32",
     "vdm-to-pdm-f32",
+    "fixed-zero-vdm-to-pdm-f32",
     "pdm-feedback-to-vdm-f32",
     "vdm-feedback-to-controller-f32",
     "vdm-shape-offset-f32",

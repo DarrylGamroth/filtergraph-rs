@@ -116,6 +116,58 @@ struct Stencil {
 }
 
 impl CompactPlan {
+    // Reserve the parameter extent at graph construction, even before an external
+    // calibration arrives. The unloaded protected basis [I; 0] gives a zero map.
+    fn configured(
+        shape: CompactShape,
+        groups: usize,
+        protected: usize,
+        initial: Option<Vec<f32>>,
+    ) -> Result<Self, Prepare> {
+        let base = shape.words()?;
+        let n = shape.outputs;
+        if protected > 32
+            || protected >= shape.modes
+            || protected > n
+            || (protected != 0 && groups == 0)
+            || (groups != 0 && (shape.channels != 2 || shape.side < 16 || shape.sparse != 64))
+        {
+            return Err(Prepare::MatrixExtent);
+        }
+        let words = if groups == 0 {
+            base
+        } else {
+            groups
+                .checked_mul(512)
+                .and_then(|v| v.checked_add(base + 2 * n + 2 * usize::from(protected != 0)))
+                .filter(|&v| v <= (u32::MAX as usize).min(isize::MAX as usize) / size_of::<f32>())
+                .ok_or(Prepare::ExtentOverflow)?
+        };
+        let data = if let Some(values) = initial {
+            if groups != 0 && values.len() != words {
+                return Err(Prepare::MatrixExtent);
+            }
+            values
+        } else {
+            let mut values = vec![0.; words];
+            if protected != 0 {
+                let first = 2 * shape.channels * shape.rank * shape.grid * shape.side
+                    + 2 * n * shape.sparse;
+                for j in 0..protected {
+                    values[first + j * shape.modes + j] = 1.;
+                }
+                values[words - 2] = -1.;
+                values[words - 1] = protected as f32;
+            }
+            values
+        };
+        let plan = Self::new(shape, &data)?;
+        if plan.protected != protected {
+            return Err(Prepare::MatrixExtent);
+        }
+        Ok(plan)
+    }
+
     /// Validate and unpack one calibration. Offsets must be finite exact integers.
     /// With two planes and 64 exceptions, optionally append row-major
     /// filters [groups,2,16,16], then N origins and N filter IDs (zero-based).
@@ -526,6 +578,10 @@ crate::filtergraph_algorithm! {
             output_schema: String = GraphRebuild;
             /// Identifies the packed parameter coordinates and units.
             reconstructor_schema: String = GraphRebuild;
+            /// Shared stencil groups G. Zero permits inference from an initial fit.
+            stencil_groups: usize = GraphRebuild, default = 0;
+            /// Protected modes D. Nonzero requires a declared stencil.
+            protected_modes: usize = GraphRebuild, default = 0;
             /// Concatenate U[C,R,P,S], V[P,C,S,R], weights[N,K], input offsets[N,K],
             /// L[N,M], right[M,C S²], grid offsets[N]. Offsets are zero-based
             /// exact FP32 integers. For C=2, S≥16 and K=64 the initial map can
@@ -553,7 +609,12 @@ crate::filtergraph_algorithm! {
         }
         parameters {
             reconstructor: f32 [words] = "reconstructor", schema = configuration.reconstructor_schema.as_str(),
-                replace |plan, values| { CompactPlan::new(plan.shape, values) };
+                replace |plan, values| { let next = CompactPlan::new(plan.shape, values)?;
+                    if next.packed_words() != plan.packed_words() || next.protected != plan.protected {
+                        return Err(Prepare::MatrixExtent);
+                    }
+                    Ok(next)
+                };
         }
         parameter_error = Prepare;
         prepare |configuration| {
@@ -566,9 +627,8 @@ crate::filtergraph_algorithm! {
                 modes: configuration.modes,
                 outputs: configuration.outputs,
             };
-            let words = shape.words()?;
-            let data = configuration.initial_reconstructor.unwrap_or_else(|| vec![0.; words]);
-            let plan = CompactPlan::new(shape, &data)?;
+            let plan = CompactPlan::configured(shape, configuration.stencil_groups,
+                configuration.protected_modes, configuration.initial_reconstructor)?;
             let workspace = plan.workspace();
             Ok((plan, workspace))
         }

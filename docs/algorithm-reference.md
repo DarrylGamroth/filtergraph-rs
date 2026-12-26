@@ -46,6 +46,7 @@ Keep I4Q differential signals distinct from normalized pupil pixels. Choose rows
 - [pyramid-image-f32](#pyramid-image-f32)
 - [pyramid-pupil-image-f32](#pyramid-pupil-image-f32)
 - [pyramid-pupil-flux-u16-f64](#pyramid-pupil-flux-u16-f64)
+- [pyramid-whitening-u16-f32](#pyramid-whitening-u16-f32)
 - [pyramid-pixel-row-f32](#pyramid-pixel-row-f32)
 - [pyramid-measurement-block-f32](#pyramid-measurement-block-f32)
 - [pyramid-readout-measurement-block-f32](#pyramid-readout-measurement-block-f32)
@@ -124,6 +125,7 @@ Choose a transform by its source and destination coordinates. Forward command pr
 
 - [controller-to-vdm-f32](#controller-to-vdm-f32)
 - [vdm-to-pdm-f32](#vdm-to-pdm-f32)
+- [fixed-zero-vdm-to-pdm-f32](#fixed-zero-vdm-to-pdm-f32)
 - [pdm-feedback-to-vdm-f32](#pdm-feedback-to-vdm-f32)
 - [vdm-feedback-to-controller-f32](#vdm-feedback-to-controller-f32)
 - [vdm-shape-offset-f32](#vdm-shape-offset-f32)
@@ -415,6 +417,8 @@ Use aperture photometry followed by registration for single exposures. For four 
 | `input_schema` | **required** | rebuild |
 | `output_schema` | **required** | rebuild |
 | `reconstructor_schema` | **required** | rebuild |
+| `stencil_groups` | `0` | rebuild |
+| `protected_modes` | `0` | rebuild |
 | `initial_reconstructor` | **required** | construction |
 
 | Port | Role | Element | Metadata | Conditional |
@@ -694,6 +698,22 @@ Use aperture photometry followed by registration for single exposures. For four 
 |---|---|---|---|---|
 | `input` | input | Float32 | — | no |
 | `mean` | output | Float32 | — | yes |
+
+## fixed-zero-vdm-to-pdm-f32
+
+[`FixedZeroVdmToPdmF32`](../crates/filtergraph-algorithms/src/algorithms/deformable_mirror/fixed_zero.rs) · `FixedZeroVdmToPdmF32Configuration` · Runtime properties — no
+
+| Field | Default | Update |
+|---|---|---|
+| `physical_count` | **required** | rebuild |
+| `fixed_sites` | **required** | rebuild |
+| `input_schema` | **required** | rebuild |
+| `output_schema` | **required** | rebuild |
+
+| Port | Role | Element | Metadata | Conditional |
+|---|---|---|---|---|
+| `active` | input | Float32 | — | no |
+| `demanded` | output | Float32 | active | no |
 
 ## focal-plane-registration-f64
 
@@ -1488,6 +1508,24 @@ Use aperture photometry followed by registration for single exposures. For four 
 | `measurements` | output | Float32 | readout-block | yes |
 | `columns` | output | UInt32 | readout-block | yes |
 | `count` | output | UInt32 | readout-block | yes |
+
+## pyramid-whitening-u16-f32
+
+[`PyramidWhiteningU16F32`](../crates/filtergraph-algorithms/src/algorithms/wavefront_sensor/whitening.rs) · `PyramidWhiteningU16F32Configuration` · Runtime properties — no
+
+| Field | Default | Update |
+|---|---|---|
+| `image_size` | **required** | rebuild |
+| `pupil_size` | **required** | rebuild |
+| `pupil_origins` | **required** | rebuild |
+| `output_schema` | **required** | rebuild |
+| `calibration_schema` | **required** | rebuild |
+
+| Port | Role | Element | Metadata | Conditional |
+|---|---|---|---|---|
+| `raw` | input | UInt16 | — | no |
+| `differences` | output | Float32 | raw | no |
+| `whitening` | parameter input | Float32 | — | no |
 
 ## region-extraction-f32
 

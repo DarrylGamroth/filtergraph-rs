@@ -667,6 +667,67 @@ static void test_scc_residual_and_reconstruction(const char *plugin)
 	assert(spa_fgn_graph_deactivate(graph) == 0); spa_fgn_graph_free(graph);
 }
 
+static void test_whitened_pyramid(const char *plugin)
+{
+	struct spa_fgn_graph *graph = NULL;
+	char config[1400];
+	uint16_t pixels[16] = { 1, 2, 0, 0, 3, 4 };
+	float fit[25] = { [1] = 1, [16] = 1, 1, 1, 1, [24] = 2 };
+	float result[8] = { 0 }, expected[] = { 2, 6, 2, 8, 2, 6, 2, 8 };
+	struct raw_test_buffer input, parameter, output;
+	struct spa_buffer *inputs[] = { &input.buffer, NULL };
+	struct spa_buffer *outputs[] = { &output.buffer };
+	int res = snprintf(config, sizeof(config),
+		"{ nodes = [ { type = ndarray name = sensor plugin = \"%s\""
+		" label = pyramid-whitening-u16-f32 config = { image_size = [ 4 4 ]"
+		" pupil_size = [ 2 2 ] pupil_origins = [ [ 0 0 ] [ 0 2 ] [ 2 0 ] [ 2 2 ] ]"
+		" output_schema = org.example.signal/1 calibration_schema = org.example.fit/1 } } ]"
+		" inputs = [ \"sensor:raw\" \"sensor:whitening\" ] outputs = [ \"sensor:differences\" ] }", plugin);
+	assert(res > 0 && (size_t)res < sizeof(config));
+	assert(spa_fgn_graph_new(config, &graph) == 0);
+	init_raw_buffer(&input, pixels, sizeof(pixels));
+	init_raw_buffer(&output, result, sizeof(result));
+	init_raw_buffer(&parameter, fit, sizeof(fit));
+	input.header.seq = 31;
+	assert(spa_fgn_graph_activate(graph) == 0);
+	assert(spa_fgn_graph_update_parameter(graph, 1, &parameter.buffer) == 0);
+	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == SPA_FGN_PROCESS_RESULT_PROPS_CHANGED);
+	assert(output.header.seq == 31 && memcmp(result, expected, sizeof(expected)) == 0);
+	fit[1] = NAN;
+	assert(spa_fgn_graph_update_parameter(graph, 1, &parameter.buffer) < 0);
+	memset(result, 0, sizeof(result));
+	assert(spa_fgn_graph_process(graph, inputs, 2, outputs, 1) == 0);
+	assert(memcmp(result, expected, sizeof(expected)) == 0);
+	assert(spa_fgn_graph_deactivate(graph) == 0);
+	spa_fgn_graph_free(graph);
+}
+
+static void test_fixed_zero(const char *plugin)
+{
+	struct spa_fgn_graph *graph = NULL;
+	char config[1024];
+	float active[] = { 1, -2, 3 }, command[5] = { NAN, NAN, NAN, NAN, NAN };
+	float expected[] = { 1, 0, -2, 0, 3 };
+	struct raw_test_buffer input, output;
+	struct spa_buffer *inputs[] = { &input.buffer };
+	struct spa_buffer *outputs[] = { &output.buffer };
+	int res = snprintf(config, sizeof(config),
+		"{ nodes = [ { type = ndarray name = dm plugin = \"%s\""
+		" label = fixed-zero-vdm-to-pdm-f32 config = { physical_count = 5 fixed_sites = [ 4 2 ]"
+		" input_schema = org.example.active/1 output_schema = org.example.physical/1 } } ]"
+		" inputs = [ \"dm:active\" ] outputs = [ \"dm:demanded\" ] }", plugin);
+	assert(res > 0 && (size_t)res < sizeof(config));
+	assert(spa_fgn_graph_new(config, &graph) == 0);
+	init_raw_buffer(&input, active, sizeof(active));
+	init_raw_buffer(&output, command, sizeof(command));
+	input.header.seq = 32;
+	assert(spa_fgn_graph_activate(graph) == 0);
+	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 1) == 0);
+	assert(output.header.seq == 32 && memcmp(command, expected, sizeof(expected)) == 0);
+	assert(spa_fgn_graph_deactivate(graph) == 0);
+	spa_fgn_graph_free(graph);
+}
+
 static void test_compact_reconstruction(const char *plugin)
 {
 	struct spa_fgn_graph *graph = NULL;

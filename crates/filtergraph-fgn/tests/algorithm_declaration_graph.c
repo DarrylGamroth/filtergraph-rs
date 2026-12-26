@@ -1429,6 +1429,8 @@ int main(int argc, char *argv[])
 		test_controller_priming(argv[1]);
 		test_acquisition_chopped_declaration(argv[1]);
 		test_ndarray_copy(argv[1]);
+		test_whitened_pyramid(argv[1]);
+		test_fixed_zero(argv[1]);
 		test_compact_reconstruction(argv[1]);
 		test_piston_correction(argv[1]);
 		test_vector_arithmetic(argv[1]);
@@ -1457,6 +1459,8 @@ int main(int argc, char *argv[])
 	test_pwfs_readout_reconstructor(argv[1]);
 	test_pdm_system_flat(argv[1], false);
 	test_ndarray_copy(argv[1]);
+	test_whitened_pyramid(argv[1]);
+	test_fixed_zero(argv[1]);
 	test_compact_reconstruction(argv[1]);
 	test_piston_correction(argv[1]);
 	test_neighbour_means(argv[1]);

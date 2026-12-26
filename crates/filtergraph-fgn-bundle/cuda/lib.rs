@@ -35,6 +35,7 @@ filtergraph_fgn::export_algorithm_declarations!(
         Cuda<SccPixelResidualF32>,
         Cuda<LeakyIntegratorF32>,
         Cuda<PyramidPupilImageF32>,
+        Cuda<PyramidWhiteningU16F32>,
         Cuda<PyramidRowReconstructorF32>,
         Cuda<PyramidReadoutReconstructorF32>,
         Cuda<ShackHartmannRowReconstructorF32>,
@@ -43,6 +44,7 @@ filtergraph_fgn::export_algorithm_declarations!(
         Cuda<ClosedLoopIntegratorF32>,
         Cuda<ControllerToVdmF32>,
         Cuda<VdmToPdmF32>,
+        Cuda<FixedZeroVdmToPdmF32>,
         Cuda<PdmSystemFlatF32>,
         Cuda<PdmEngineeringOffsetF32>,
         Cuda<PdmCommandF32>,
@@ -95,6 +97,17 @@ macro_rules! detector {
         }
     };
 }
+detector!(
+    PyramidWhiteningU16F32,
+    u16,
+    f32,
+    input_u16,
+    p,
+    b,
+    raw,
+    p.geometry().image_size().0 * p.geometry().image_size().1,
+    b.pyramid_whitening_u16_f32(&raw, p)
+);
 detector!(
     PixelCalibrationU16F32,
     u16,
@@ -312,6 +325,13 @@ unary!(
     PdmFeedbackToVdmF32,
     CudaMirrorProjection,
     pdm_feedback_to_vdm,
+    upload_input,
+    download_output
+);
+unary!(
+    FixedZeroVdmToPdmF32,
+    CudaMirrorProjection,
+    vdm_to_pdm,
     upload_input,
     download_output
 );

@@ -38,6 +38,7 @@ use filtergraph_algorithms::{
     ArrayStatisticsF32, PhysicalOffsetReferenceF32, PixelValidityF32,
     ValidityGatedClosedLoopIntegratorF32,
 };
+use filtergraph_algorithms::{FixedZeroVdmToPdmF32, PyramidWhiteningU16F32};
 
 use filtergraph_algorithms::{
     AperturePhotometryF32, AperturePhotometryU16, BiquadCascadeF32, CenterOfGravityF32,
@@ -87,6 +88,8 @@ filtergraph_fgn::export_algorithm_declarations!(
         CurvaturePairedImageF32,
         DenseVectorReconstructorF32,
         CompactReconstructorF32,
+        FixedZeroVdmToPdmF32,
+        PyramidWhiteningU16F32,
         LocalFilterBankF32,
         DifferentialPistonF32,
         NeighbourRegularizationF32,
@@ -206,7 +209,7 @@ mod tests {
 
     #[test]
     fn production_bundle_contains_every_selected_declaration() {
-        assert_eq!(filtergraph_fgn_registered_declaration_count(), 97);
+        assert_eq!(filtergraph_fgn_registered_declaration_count(), 99);
         let plugin =
             spa_filter_graph_ndarray_plugin_get_interface(filtergraph_fgn::abi::ABI_VERSION);
         assert!(!plugin.is_null());
