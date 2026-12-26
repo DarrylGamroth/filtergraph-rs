@@ -884,3 +884,27 @@ centroid processing for the dual controller. External feedback links, separate
 execution groups and runtime property updates are unsupported. An unsupported
 binding fails preparation without an implicit host fallback. Verify device
 execution and numerical parity on the target hardware before deployment.
+
+### Switching two resident parameter plans
+
+A parameter-only instance using `ParameterRuntime` exposes the runtime Long
+property `<node>:switch-parameter-generation`. Its readback counts adopted
+plans, independently of Header sequences. Load A and B through the ordinary
+ndarray port and confirm each adoption. With B active at generation 2, write
+3 to select A and 4 to return to B. Every accepted selection reuses the
+entire predecessor plan, including all its parameters. Treat the generation
+as local to this instance and discard its history across a restart.
+
+Wait for the expected generation and active parameter sequence before the
+next request. A successful Props call queues a request. At the frame boundary
+the host commits it, advancing the requested parameter sequence by one.
+Successful adoption advances the active sequence and generation. Read the
+same snapshot again after a lost acknowledgement. Replaying an old number
+cannot toggle the plan again. Check the output separately for delivery.
+
+The ordinary control owner must serialize writes. A fresh parameter
+preparation reclaims the predecessor, even if the new coefficients later
+fail validation. Finish rollback decisions before starting another upload.
+A discarded selection keeps both plans. Busy, stale, startup, overflow and
+failed-transition requests cannot replace the active plan. The separate
+mixed scalar and parameter runtime does not expose this operation.

@@ -159,6 +159,63 @@ where
         Ok(ptr::from_ref(slot).cast_mut().cast())
     }
 
+    /// Reserve the predecessor in place, without reading, moving or cloning P.
+    /// The serial owner can only claim it after the complete adoption hook.
+    pub(crate) fn prepare_previous(
+        &self,
+        kind: impl FnOnce() -> Result<K, i32>,
+    ) -> Result<*mut c_void, i32> {
+        if self.requested_slot.load(Ordering::Acquire) == SLOT_FAILED {
+            return Err(abi::EFAULT);
+        }
+        let slot = self
+            .slots
+            .iter()
+            .find(|slot| {
+                slot.state
+                    .compare_exchange(
+                        SLOT_RETIRED,
+                        SLOT_WRITING,
+                        Ordering::Acquire,
+                        Ordering::Relaxed,
+                    )
+                    .is_ok()
+            })
+            .ok_or(abi::EBUSY)?;
+        // Validate the generation *after* acquiring the retired slot. A frame
+        // can finish an earlier adoption concurrently with the control call.
+        // A failed transition also retires a slot, but that rejected plan
+        // must never be offered as a rollback target.
+        if self.requested_slot.load(Ordering::Acquire) == SLOT_FAILED {
+            slot.state.store(SLOT_RETIRED, Ordering::Release);
+            return Err(abi::EFAULT);
+        }
+        let tag = match kind() {
+            Ok(tag) => tag,
+            Err(error) => {
+                slot.state.store(SLOT_RETIRED, Ordering::Release);
+                return Err(error);
+            }
+        };
+        // SAFETY: WRITING belongs exclusively to this control call. The old
+        // tag is Copy and the immutable plan is still initialized.
+        unsafe { (*slot.kind.get()).write(tag) };
+        slot.state.store(SLOT_PREPARED, Ordering::Release);
+        Ok(ptr::from_ref(slot).cast_mut().cast())
+    }
+
+    /// Cancel a selection without destroying either resident plan.
+    pub(crate) fn discard_previous(&self, token: *mut c_void) {
+        if let Some(index) = self.slot_index(token) {
+            let _ = self.slots[index].state.compare_exchange(
+                SLOT_PREPARED,
+                SLOT_RETIRED,
+                Ordering::Release,
+                Ordering::Relaxed,
+            );
+        }
+    }
+
     fn slot_index(&self, token: *mut c_void) -> Option<usize> {
         self.slots
             .iter()

@@ -11,6 +11,10 @@ pub const REQUESTED_PARAMETER_SEQUENCE_ID: u32 = u32::MAX - 2;
 /// Read-only property ID for the parameter sequence used by processing.
 pub const ACTIVE_PARAMETER_SEQUENCE_ID: u32 = u32::MAX - 3;
 
+/// Read the number of adopted parameter plans. Write the next number to
+/// select the preceding resident plan through the graph Props transaction.
+pub const SWITCH_PARAMETER_GENERATION_ID: u32 = u32::MAX - 5;
+
 pub(crate) const SEQUENCE_MAX: u64 = i64::MAX as u64;
 
 /// Two-slot plan publication driven by sparse ndarray parameter updates.
@@ -18,6 +22,7 @@ pub struct ParameterRuntime<P> {
     publication: Publication<P, u64>,
     requested_sequence: AtomicU64,
     active_sequence: AtomicU64,
+    generation: AtomicU64,
     revision: AtomicU64,
 }
 
@@ -31,6 +36,7 @@ where
             publication: Publication::new(plan),
             requested_sequence: AtomicU64::new(0),
             active_sequence: AtomicU64::new(0),
+            generation: AtomicU64::new(0),
             revision: AtomicU64::new(0),
         }
     }
@@ -122,6 +128,10 @@ where
             },
             |sequence| {
                 self.active_sequence.store(*sequence, Ordering::Release);
+                // Only the serialized frame owner advances the generation.
+                let generation = self.generation.load(Ordering::Relaxed);
+                self.generation
+                    .store((generation + 1).min(SEQUENCE_MAX), Ordering::Release);
                 self.revision.fetch_add(1, Ordering::Release);
             },
             transition,
@@ -181,6 +191,15 @@ where
     P: Send + Sync,
 {
     fn property_info(&self, index: usize) -> Option<abi::PropertyInfo> {
+        if index == 2 {
+            return Some(abi::PropertyInfo {
+                id: SWITCH_PARAMETER_GENERATION_ID,
+                flags: abi::PROPERTY_RUNTIME,
+                name: c"switch-parameter-generation".as_ptr(),
+                description: c"Active generation. Write the next generation to select the previous resident plan".as_ptr(),
+                ..parameter_sequence_info(0)?
+            });
+        }
         parameter_sequence_info(index)
     }
 
@@ -192,6 +211,9 @@ where
             ACTIVE_PARAMETER_SEQUENCE_ID => {
                 Ok(long_value(self.active_sequence.load(Ordering::Acquire)))
             }
+            SWITCH_PARAMETER_GENERATION_ID => {
+                Ok(long_value(self.generation.load(Ordering::Acquire)))
+            }
             _ => Err(-abi::ENOENT),
         }
     }
@@ -202,16 +224,62 @@ where
 
     unsafe fn prepare(
         &self,
-        _properties: *const abi::Property,
-        _n_properties: u32,
-        _result: *mut *mut c_void,
+        properties: *const abi::Property,
+        n_properties: u32,
+        result: *mut *mut c_void,
     ) -> i32 {
-        -abi::ENOENT
+        if result.is_null() {
+            return -abi::EINVAL;
+        }
+        // SAFETY: FGN lends a writable result for this transaction.
+        unsafe { *result = ptr::null_mut() };
+        if n_properties != 1 || properties.is_null() {
+            return -abi::EINVAL;
+        }
+        // SAFETY: the checked count admits one caller-owned assignment.
+        let property = unsafe { &*properties };
+        if property.id != SWITCH_PARAMETER_GENERATION_ID {
+            return -abi::ENOENT;
+        }
+        if property.value.type_ != abi::TYPE_LONG
+            || property.reserved != 0
+            || property.value.reserved != 0
+        {
+            return -abi::EINVAL;
+        }
+        // SAFETY: the checked tag selects the signed Long member.
+        let target = unsafe { property.value.value.long_integer };
+        let token = self.publication.prepare_previous(|| {
+            let current = self.generation.load(Ordering::Acquire);
+            let sequence = self.active_sequence.load(Ordering::Acquire);
+            if current == SEQUENCE_MAX || sequence == SEQUENCE_MAX {
+                return Err(abi::EOVERFLOW);
+            }
+            // Never roll back into the construction placeholder. Generations
+            // do not depend on potentially repeated external Header sequences.
+            if current < 2 || target <= 0 || target as u64 != current + 1 {
+                return Err(abi::EINVAL);
+            }
+            Ok(sequence + 1)
+        });
+        match token {
+            Ok(token) => {
+                // SAFETY: the caller consumes this prepared selection exactly once.
+                unsafe { *result = token };
+                0
+            }
+            Err(error) => -error,
+        }
     }
 
-    unsafe fn commit(&self, _prepared: *mut c_void) {}
+    unsafe fn commit(&self, prepared: *mut c_void) {
+        // SAFETY: a selection is a prepared slot from the same publication.
+        unsafe { ParameterRuntime::commit(self, prepared) };
+    }
 
-    unsafe fn discard(&self, _prepared: *mut c_void) {}
+    unsafe fn discard(&self, prepared: *mut c_void) {
+        self.publication.discard_previous(prepared);
+    }
 }
 
 pub(crate) fn parameter_sequence_info(index: usize) -> Option<abi::PropertyInfo> {

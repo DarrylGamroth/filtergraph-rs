@@ -37,6 +37,7 @@ pub use declaration::{DeclaredPlugin, ParameterBuffer, PluginDeclaration, Prepar
 pub use exposure_match::ExposureMatchF32;
 pub use parameter::{
     ACTIVE_PARAMETER_SEQUENCE_ID, ParameterRuntime, REQUESTED_PARAMETER_SEQUENCE_ID,
+    SWITCH_PARAMETER_GENERATION_ID,
 };
 pub use ports::{DataInput, DataOutput, ParameterInput};
 pub use properties::{

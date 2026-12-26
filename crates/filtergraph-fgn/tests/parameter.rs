@@ -7,7 +7,7 @@ use std::thread;
 
 use filtergraph_fgn::{
     ACTIVE_PARAMETER_SEQUENCE_ID, FgnProperties, ParameterRuntime, PlanStore,
-    REQUESTED_PARAMETER_SEQUENCE_ID, abi,
+    REQUESTED_PARAMETER_SEQUENCE_ID, SWITCH_PARAMETER_GENERATION_ID, abi,
 };
 
 fn long_property<P: Send + Sync>(runtime: &ParameterRuntime<P>, id: u32) -> i64 {
@@ -32,7 +32,11 @@ fn parameter_plans_publish_with_backpressure_and_process_boundary_adoption() {
         unsafe { CStr::from_ptr(active.name) },
         c"active-parameter-sequence"
     );
-    assert!(runtime.property_info(2).is_none());
+    assert_eq!(
+        runtime.property_info(2).unwrap().id,
+        SWITCH_PARAMETER_GENERATION_ID
+    );
+    assert!(runtime.property_info(3).is_none());
 
     let prepared = runtime
         .prepare_with(7, |_| Ok::<_, ()>(vec![2.0, 4.0]))
@@ -164,4 +168,116 @@ fn headerless_sequences_remain_monotonic_during_concurrent_adoption() {
     }
     control.join().unwrap();
     assert_eq!(*runtime.active_plan(), 10_000);
+}
+
+fn select<P: Send + Sync>(
+    store: &ParameterRuntime<P>,
+    target: i64,
+) -> Result<*mut core::ffi::c_void, i32> {
+    let assignment = abi::Property {
+        id: SWITCH_PARAMETER_GENERATION_ID,
+        reserved: 0,
+        value: abi::Value {
+            type_: abi::TYPE_LONG,
+            reserved: 0,
+            value: abi::ValueBody {
+                long_integer: target,
+            },
+        },
+    };
+    let mut token = core::ptr::null_mut();
+    // SAFETY: one initialized assignment and one writable token pointer.
+    let code = unsafe { FgnProperties::prepare(store, &assignment, 1, &mut token) };
+    if code == 0 {
+        assert!(!token.is_null());
+        Ok(token)
+    } else {
+        assert!(token.is_null());
+        Err(code)
+    }
+}
+
+#[test]
+fn repeated_selection_preserves_both_allocations_and_checks_adoption() {
+    let store = ParameterRuntime::new(vec![0u8]);
+    let mut addresses = Vec::new();
+    assert!(select(&store, 1).is_err());
+    for i in 1..=2 {
+        let coefficients = vec![i; 32];
+        addresses.push(coefficients.as_ptr());
+        let token = store
+            .prepare_with(8, |_| Ok::<_, ()>(coefficients))
+            .unwrap();
+        // SAFETY: newly prepared token consumed once by its owner.
+        unsafe { store.commit(token) };
+        assert!(store.adopt());
+        if i == 1 {
+            assert!(select(&store, 2).is_err());
+        }
+    }
+    let cancelled = select(&store, 3).unwrap();
+    assert_eq!(select(&store, 3), Err(-abi::EBUSY));
+    assert_eq!(
+        store.prepare_next_with(|_| Ok::<_, ()>(vec![9])),
+        Err(abi::EBUSY)
+    );
+    // SAFETY: this is an unpublished Props token of this store.
+    unsafe { FgnProperties::discard(&store, cancelled) };
+    for generation in 3..=102 {
+        assert_eq!(select(&store, generation - 1), Err(-abi::EINVAL));
+        let token = select(&store, generation).unwrap();
+        // SAFETY: matching owner and exactly one Props commit.
+        unsafe { FgnProperties::commit(&store, token) };
+        assert_eq!(
+            long_property(&store, ACTIVE_PARAMETER_SEQUENCE_ID),
+            generation + 5
+        );
+        assert_eq!(
+            long_property(&store, REQUESTED_PARAMETER_SEQUENCE_ID),
+            generation + 6
+        );
+        assert_eq!(select(&store, generation + 1), Err(-abi::EBUSY));
+        assert!(store.adopt_with(|_| assert_eq!(select(&store, generation + 1), Err(-abi::EBUSY))));
+        assert!(!store.adopt());
+        assert_eq!(
+            long_property(&store, SWITCH_PARAMETER_GENERATION_ID),
+            generation
+        );
+        assert_eq!(
+            long_property(&store, ACTIVE_PARAMETER_SEQUENCE_ID),
+            generation + 6
+        );
+        assert_eq!(
+            store.active_plan().as_ptr(),
+            addresses[(generation as usize + 1) % 2]
+        );
+    }
+    let token = store.prepare_next_with(|_| Ok::<_, ()>(vec![3])).unwrap();
+    // SAFETY: newly prepared token consumed once by its owner.
+    unsafe { store.commit(token) };
+    assert!(store.adopt());
+    assert_eq!(store.active_plan(), &[3]);
+}
+
+#[test]
+fn rejected_transition_and_exhausted_sequence_cannot_be_replayed() {
+    let store = ParameterRuntime::new(0);
+    for (i, sequence) in [1, i64::MAX as u64, 3].into_iter().enumerate() {
+        let token = store
+            .prepare_with(sequence, |_| Ok::<_, ()>(i + 1))
+            .unwrap();
+        // SAFETY: each token belongs to this store and is committed exactly once.
+        unsafe { store.commit(token) };
+        assert!(store.adopt());
+        if i == 1 {
+            assert_eq!(select(&store, 3), Err(-abi::EOVERFLOW));
+        }
+    }
+    let token = select(&store, 4).unwrap();
+    // SAFETY: the successful selection returned an unused token from this store.
+    unsafe { FgnProperties::commit(&store, token) };
+    assert_eq!(store.try_adopt_with(|_| false), Err(abi::EFAULT));
+    assert_eq!(select(&store, 4), Err(-abi::EFAULT));
+    assert_eq!(long_property(&store, SWITCH_PARAMETER_GENERATION_ID), 3);
+    assert_eq!(store.active_plan(), &3);
 }
