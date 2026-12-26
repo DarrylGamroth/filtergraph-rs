@@ -535,6 +535,17 @@ pub trait PlanStore: FgnProperties {
     where
         Self: Sized;
 
+    /// Select deployment storage. Only parameter-only runtimes support a third slot.
+    fn with_parameter_buffers(plan: Self::Plan, buffers: usize) -> Result<Self, i32>
+    where
+        Self: Sized,
+    {
+        if buffers != 2 {
+            return Err(abi::EINVAL);
+        }
+        Self::from_plan(plan)
+    }
+
     /// Return the complete plan selected for the current process call.
     fn active_plan(&self) -> &Self::Plan;
 

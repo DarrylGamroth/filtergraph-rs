@@ -908,3 +908,26 @@ fail validation. Finish rollback decisions before starting another upload.
 A discarded selection keeps both plans. Busy, stale, startup, overflow and
 failed-transition requests cannot replace the active plan. The separate
 mixed scalar and parameter runtime does not expose this operation.
+
+### Keeping a rollback plan through another upload
+
+The default is two buffers. Set `parameter_buffers = 3` in the parameter-only
+algorithm's FGN `config` to protect the first uploaded plan across further
+updates. Direct Rust users can construct `ParameterRuntime::triple_buffered`
+and `ParameterStorage::triple_buffered`. Storage-aware algorithms lazily
+cache up to three arrays per participating port. Budget separately for
+startup data, workspace and derived coefficients.
+
+After uploading A and B, prepare C on the serial owner. Frames continue on B.
+A failed or discarded preparation leaves A selectable and does not acknowledge
+C. A successful upload commits as usual at the next graph boundary. Wait for
+its active sequence. With C active, writing generation 4 to
+`switch-parameter-generation` selects A and pins C. Writing 5 switches back.
+Later uploads recycle the unprotected slot. This policy preserves the pinned
+plan across multiple refreshes. It does not select arbitrary buffer indices.
+
+There is still one outstanding transaction per instance. Wait for a busy
+preparation or adoption to finish before requesting rollback. Rejected
+workspace transitions still fault the instance. Deactivation and cleanup
+remain the recovery boundary. A third slot permits preparation during frame
+processing but does not isolate memory bandwidth.

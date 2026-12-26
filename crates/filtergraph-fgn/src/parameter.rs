@@ -17,7 +17,7 @@ pub const SWITCH_PARAMETER_GENERATION_ID: u32 = u32::MAX - 5;
 
 pub(crate) const SEQUENCE_MAX: u64 = i64::MAX as u64;
 
-/// Two-slot plan publication driven by sparse ndarray parameter updates.
+/// Bounded plan publication driven by sparse ndarray parameter updates.
 pub struct ParameterRuntime<P> {
     publication: Publication<P, u64>,
     requested_sequence: AtomicU64,
@@ -39,6 +39,14 @@ where
             generation: AtomicU64::new(0),
             revision: AtomicU64::new(0),
         }
+    }
+
+    /// Keep the first uploaded plan available across further uploads.
+    /// Selecting that plan pins the outgoing plan for reverse selection.
+    pub fn triple_buffered(plan: P) -> Self {
+        let mut runtime = Self::new(plan);
+        runtime.publication = runtime.publication.with_third_slot();
+        runtime
     }
 
     fn active_plan_ref(&self) -> &P {
@@ -148,6 +156,14 @@ where
 
     fn from_plan(plan: Self::Plan) -> Result<Self, i32> {
         Ok(Self::new(plan))
+    }
+
+    fn with_parameter_buffers(plan: P, buffers: usize) -> Result<Self, i32> {
+        match buffers {
+            2 => Ok(Self::new(plan)),
+            3 => Ok(Self::triple_buffered(plan)),
+            _ => Err(abi::EINVAL),
+        }
     }
 
     fn active_plan(&self) -> &Self::Plan {

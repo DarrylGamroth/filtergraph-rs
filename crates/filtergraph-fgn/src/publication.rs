@@ -1,10 +1,10 @@
-//! Shared two-slot publication for immutable FilterGraph plans.
+//! Shared bounded publication for immutable FilterGraph plans.
 
 use core::cell::UnsafeCell;
 use core::ffi::c_void;
 use core::mem::MaybeUninit;
 use core::ptr;
-use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::abi;
@@ -34,6 +34,16 @@ impl<P, K> Slot<P, K> {
     }
 }
 
+// Only a triple-buffered instance needs a separate writer reservation.
+// A free third slot would otherwise admit a second writer during adoption.
+struct ThirdSlot<P, K> {
+    slot: Slot<P, K>,
+    busy: AtomicBool,
+    // None of the construction placeholder's coefficients are rollback data.
+    pinned: AtomicU32,
+}
+const SLOT_STARTUP: u32 = SLOT_NONE - 2;
+
 /// One active plan plus at most one prepared or requested replacement.
 ///
 /// The serial control owner prepares and reclaims slots. The data-loop owner
@@ -44,6 +54,7 @@ impl<P, K> Slot<P, K> {
 /// on its old active slot until instance cleanup.
 pub(crate) struct Publication<P, K> {
     slots: [Slot<P, K>; 2],
+    third: Option<Box<ThirdSlot<P, K>>>,
     active_slot: AtomicU32,
     requested_slot: AtomicU32,
 }
@@ -66,6 +77,7 @@ where
     pub(crate) fn new(plan: P) -> Self {
         let publication = Self {
             slots: [Slot::new(), Slot::new()],
+            third: None,
             active_slot: AtomicU32::new(0),
             requested_slot: AtomicU32::new(SLOT_NONE),
         };
@@ -79,15 +91,65 @@ where
         publication
     }
 
+    pub(crate) fn with_third_slot(mut self) -> Self {
+        self.third = Some(Box::new(ThirdSlot {
+            slot: Slot::new(),
+            busy: AtomicBool::new(false),
+            pinned: AtomicU32::new(SLOT_STARTUP),
+        }));
+        self
+    }
+
+    fn slots(&self) -> impl Iterator<Item = &Slot<P, K>> {
+        self.slots
+            .iter()
+            .chain(self.third.iter().map(|extra| &extra.slot))
+    }
+
+    fn slot(&self, index: usize) -> &Slot<P, K> {
+        if index == 2 {
+            &self.third.as_ref().expect("third slot was reserved").slot
+        } else {
+            &self.slots[index]
+        }
+    }
+
+    fn reserve(
+        &self,
+        prepare: impl FnOnce() -> Result<*mut c_void, i32>,
+    ) -> Result<*mut c_void, i32> {
+        let Some(extra) = &self.third else {
+            return prepare();
+        };
+        if extra.busy.swap(true, Ordering::Acquire) {
+            return Err(abi::EBUSY);
+        }
+        // On success only discard or the end of adoption releases the writer.
+        prepare().inspect_err(|_| self.release_writer())
+    }
+
+    fn release_writer(&self) {
+        if let Some(extra) = &self.third {
+            extra.busy.store(false, Ordering::Release);
+        }
+    }
+
     pub(crate) fn active(&self) -> &P {
         let index = self.active_slot.load(Ordering::Acquire) as usize;
         // SAFETY: active_slot names one initialized ACTIVE slot. A retired slot
         // is not published until after active_slot changes.
-        unsafe { (&*self.slots[index].plan.get()).assume_init_ref() }
+        unsafe { (&*self.slot(index).plan.get()).assume_init_ref() }
     }
 
     fn reclaim_retired(&self) {
-        for slot in &self.slots {
+        let pinned = self
+            .third
+            .as_ref()
+            .map(|extra| extra.pinned.load(Ordering::Relaxed));
+        for (index, slot) in self.slots().enumerate() {
+            if pinned == Some(index as u32) {
+                continue;
+            }
             if slot
                 .state
                 .compare_exchange(
@@ -113,20 +175,26 @@ where
         kind: K,
         prepare: impl FnOnce(&P) -> Result<P, E>,
     ) -> Result<*mut c_void, i32> {
+        self.reserve(|| self.prepare_reserved(kind, prepare))
+    }
+
+    fn prepare_reserved<E>(
+        &self,
+        kind: K,
+        prepare: impl FnOnce(&P) -> Result<P, E>,
+    ) -> Result<*mut c_void, i32> {
         self.reclaim_retired();
         match self.requested_slot.load(Ordering::Acquire) {
             SLOT_NONE => {}
             SLOT_FAILED => return Err(abi::EFAULT),
             _ => return Err(abi::EBUSY),
         }
-        let Some(index) = self
-            .slots
-            .iter()
-            .position(|slot| slot.state.load(Ordering::Acquire) == SLOT_FREE)
+        let Some(slot) = self
+            .slots()
+            .find(|slot| slot.state.load(Ordering::Acquire) == SLOT_FREE)
         else {
             return Err(abi::EBUSY);
         };
-        let slot = &self.slots[index];
         if slot
             .state
             .compare_exchange(
@@ -165,13 +233,24 @@ where
         &self,
         kind: impl FnOnce() -> Result<K, i32>,
     ) -> Result<*mut c_void, i32> {
+        self.reserve(|| self.reserve_previous(kind))
+    }
+
+    fn reserve_previous(&self, kind: impl FnOnce() -> Result<K, i32>) -> Result<*mut c_void, i32> {
         if self.requested_slot.load(Ordering::Acquire) == SLOT_FAILED {
             return Err(abi::EFAULT);
         }
-        let slot = self
-            .slots
-            .iter()
-            .find(|slot| {
+        let pinned = self
+            .third
+            .as_ref()
+            .map(|extra| extra.pinned.load(Ordering::Relaxed));
+        let (_, slot) = self
+            .slots()
+            .enumerate()
+            .find(|(index, slot)| {
+                if pinned.is_some_and(|id| id != *index as u32) {
+                    return false;
+                }
                 slot.state
                     .compare_exchange(
                         SLOT_RETIRED,
@@ -206,19 +285,24 @@ where
 
     /// Cancel a selection without destroying either resident plan.
     pub(crate) fn discard_previous(&self, token: *mut c_void) {
-        if let Some(index) = self.slot_index(token) {
-            let _ = self.slots[index].state.compare_exchange(
-                SLOT_PREPARED,
-                SLOT_RETIRED,
-                Ordering::Release,
-                Ordering::Relaxed,
-            );
+        if let Some(index) = self.slot_index(token)
+            && self
+                .slot(index)
+                .state
+                .compare_exchange(
+                    SLOT_PREPARED,
+                    SLOT_RETIRED,
+                    Ordering::Release,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
+        {
+            self.release_writer();
         }
     }
 
     fn slot_index(&self, token: *mut c_void) -> Option<usize> {
-        self.slots
-            .iter()
+        self.slots()
             .position(|slot| ptr::from_ref(slot).cast::<c_void>() == token.cast_const())
     }
 
@@ -234,7 +318,7 @@ where
         let Some(index) = self.slot_index(token) else {
             return;
         };
-        let slot = &self.slots[index];
+        let slot = self.slot(index);
         if slot
             .state
             .compare_exchange(
@@ -262,7 +346,7 @@ where
         let Some(index) = self.slot_index(token) else {
             return;
         };
-        let slot = &self.slots[index];
+        let slot = self.slot(index);
         if slot
             .state
             .compare_exchange(
@@ -280,6 +364,7 @@ where
             (&mut *slot.plan.get()).assume_init_drop();
         }
         slot.state.store(SLOT_FREE, Ordering::Release);
+        self.release_writer();
     }
 
     /// Adopt one requested replacement immediately before processing.
@@ -311,7 +396,7 @@ where
             Err(_) => return Ok(false),
         }
         let requested = requested as usize;
-        let slot = &self.slots[requested];
+        let slot = self.slot(requested);
         // SAFETY: the acquire load admits the initialized plan and kind. The
         // transition owns the requested slot. Neither slot is free to prepare
         // until it publishes retirement.
@@ -319,6 +404,7 @@ where
         if !transition(candidate) {
             self.requested_slot.store(SLOT_FAILED, Ordering::Release);
             slot.state.store(SLOT_RETIRED, Ordering::Release);
+            self.release_writer();
             return Err(abi::EFAULT);
         }
         // SAFETY: the same request still admits the initialized kind.
@@ -330,16 +416,31 @@ where
         adopted(candidate);
         // Reclamation becomes visible only after the complete observation
         // bracket closes, so no plan is destroyed on this data-loop call.
-        self.slots[previous]
+        self.slot(previous)
             .state
             .store(SLOT_RETIRED, Ordering::Release);
+        if let Some(extra) = &self.third {
+            // Leave A pinned across B -> C. Selecting A pins the outgoing
+            // plan instead. The writer reservation publishes this change.
+            let pinned = extra.pinned.load(Ordering::Relaxed);
+            if pinned == SLOT_STARTUP {
+                extra.pinned.store(SLOT_NONE, Ordering::Relaxed);
+            } else if pinned == SLOT_NONE || pinned == requested as u32 {
+                extra.pinned.store(previous as u32, Ordering::Relaxed);
+            }
+            self.release_writer();
+        }
         Ok(true)
     }
 }
 
 impl<P, K> Drop for Publication<P, K> {
     fn drop(&mut self) {
-        for slot in &mut self.slots {
+        for slot in self
+            .slots
+            .iter_mut()
+            .chain(self.third.iter_mut().map(|extra| &mut extra.slot))
+        {
             if matches!(
                 *slot.state.get_mut(),
                 SLOT_ACTIVE | SLOT_PREPARED | SLOT_REQUESTED | SLOT_RETIRED

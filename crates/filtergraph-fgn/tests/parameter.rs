@@ -281,3 +281,118 @@ fn rejected_transition_and_exhausted_sequence_cannot_be_replayed() {
     assert_eq!(long_property(&store, SWITCH_PARAMETER_GENERATION_ID), 3);
     assert_eq!(store.active_plan(), &3);
 }
+
+#[test]
+fn triple_retains_first_upload_through_rejection_discard_and_repeated_refresh() {
+    use filtergraph_algorithms::ParameterStorage;
+    let store = ParameterRuntime::triple_buffered(Arc::<[f32]>::from([0.0]));
+    let mut storage = ParameterStorage::triple_buffered();
+    let mut addresses = [core::ptr::null(); 3];
+    assert!(select(&store, 1).is_err());
+    for generation in 1..=102 {
+        if generation == 3 {
+            assert_eq!(
+                store.prepare_next_with(|_| {
+                    let failed = storage.port(0).copy(&[f32::NAN; 32]);
+                    addresses[2] = failed.as_ptr();
+                    Err::<Arc<[f32]>, _>(())
+                }),
+                Err(abi::EINVAL)
+            );
+            let discarded = store
+                .prepare_next_with(|_| {
+                    let c = storage.port(0).copy(&[99.0; 32]);
+                    assert_eq!(c.as_ptr(), addresses[2]);
+                    Ok::<_, ()>(c)
+                })
+                .unwrap();
+            // SAFETY: the unpublished candidate belongs to this store.
+            unsafe { store.discard(discarded) };
+            assert!(!store.adopt());
+            let aborted = select(&store, generation).unwrap();
+            // SAFETY: cancel exactly one prepared selection without committing.
+            unsafe { FgnProperties::discard(&store, aborted) };
+            assert_eq!(long_property(&store, REQUESTED_PARAMETER_SEQUENCE_ID), 2);
+            assert_eq!(store.active_plan().as_ptr(), addresses[1]);
+        }
+        let token = store
+            .prepare_next_with(|_| Ok::<_, ()>(storage.port(0).copy(&[generation as f32; 32])))
+            .unwrap();
+        assert_eq!(select(&store, generation), Err(-abi::EBUSY));
+        // SAFETY: newly prepared complete plan committed exactly once.
+        unsafe { store.commit(token) };
+        assert_eq!(
+            long_property(&store, ACTIVE_PARAMETER_SEQUENCE_ID),
+            generation - 1
+        );
+        assert!(store.adopt_with(|_| {
+            assert_eq!(
+                store.prepare_next_with(|_| -> Result<_, ()> { panic!("during adoption") }),
+                Err(abi::EBUSY)
+            );
+            assert_eq!(select(&store, generation + 1), Err(-abi::EBUSY));
+        }));
+        let ptr = store.active_plan().as_ptr();
+        if generation <= 2 {
+            addresses[generation as usize - 1] = ptr;
+        } else {
+            assert_eq!(ptr, addresses[1 + generation as usize % 2]);
+        }
+        assert_eq!(**store.active_plan(), [generation as f32; 32]);
+    }
+    assert!(
+        addresses[0] != addresses[1]
+            && addresses[0] != addresses[2]
+            && addresses[1] != addresses[2]
+    );
+    for (generation, index, value) in [(103, 0, 1.0), (104, 1, 102.0)] {
+        assert_eq!(select(&store, generation - 1), Err(-abi::EINVAL));
+        let token = select(&store, generation).unwrap();
+        // SAFETY: this is the only prepared selection.
+        unsafe { FgnProperties::commit(&store, token) };
+        assert!(store.adopt());
+        assert_eq!(store.active_plan().as_ptr(), addresses[index]);
+        assert_eq!(**store.active_plan(), [value; 32]);
+    }
+}
+
+#[test]
+fn triple_rejects_concurrent_changes_and_can_roll_back_after_failed_prepare() {
+    let store = ParameterRuntime::triple_buffered(0u32);
+    for value in [1, 2] {
+        let token = store.prepare_next_with(|_| Ok::<_, ()>(value)).unwrap();
+        // SAFETY: the only prepared plan belongs to this store.
+        unsafe { store.commit(token) };
+        assert!(store.adopt());
+    }
+    let barrier = Barrier::new(2);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            assert_eq!(
+                store.prepare_next_with(|active| {
+                    assert_eq!(*active, 2);
+                    barrier.wait();
+                    barrier.wait();
+                    Err::<u32, _>(())
+                }),
+                Err(abi::EINVAL)
+            );
+        });
+        barrier.wait();
+        assert!(!store.adopt());
+        assert_eq!(*store.active_plan(), 2);
+        assert_eq!(select(&store, 3), Err(-abi::EBUSY));
+        barrier.wait();
+    });
+    let token = select(&store, 3).unwrap();
+    // SAFETY: one generation-checked prepared selection.
+    unsafe { FgnProperties::commit(&store, token) };
+    assert!(store.adopt());
+    assert_eq!(*store.active_plan(), 1);
+    let token = store.prepare_next_with(|_| Ok::<_, ()>(4)).unwrap();
+    // SAFETY: this token is committed once.
+    unsafe { store.commit(token) };
+    assert_eq!(store.try_adopt_with(|_| false), Err(abi::EFAULT));
+    assert_eq!(*store.active_plan(), 1);
+    assert_eq!(select(&store, 4), Err(-abi::EFAULT));
+}

@@ -273,7 +273,7 @@ fn port_rate(
 
 fn decode_configuration<C>(
     config: &CStr,
-) -> Result<(C, DeploymentFormat, Option<String>, Option<String>), i32>
+) -> Result<(C, DeploymentFormat, Option<String>, Option<String>, usize), i32>
 where
     C: DeserializeOwned,
 {
@@ -299,12 +299,19 @@ where
     if object.remove("profiles").is_some() {
         return Err(abi::EINVAL);
     }
+    let parameter_buffers = object
+        .remove("parameter_buffers")
+        .map(serde_json::from_value::<usize>)
+        .transpose()
+        .map_err(|_| abi::EINVAL)?
+        .unwrap_or(2);
     let configuration = serde_json::from_value(value).map_err(|_| abi::EINVAL)?;
     Ok((
         configuration,
         DeploymentFormat { rate },
         reset_on_acquisition_generation,
         prime_on_input,
+        parameter_buffers,
     ))
 }
 
@@ -2114,8 +2121,13 @@ where
 
     fn instantiate(config: &CStr) -> Result<Self, i32> {
         let produced_sample_metadata = validate_declaration::<D>()?;
-        let (configuration, deployment, reset_on_acquisition_generation, prime_on_input) =
-            decode_configuration(config)?;
+        let (
+            configuration,
+            deployment,
+            reset_on_acquisition_generation,
+            prime_on_input,
+            parameter_buffers,
+        ) = decode_configuration(config)?;
         let prepared = D::prepare(configuration).map_err(|_| abi::EINVAL)?;
         let (plan, mut workspace, portable_formats) = prepared.into_parts();
         let acquisition_reset = reset_on_acquisition_generation
@@ -2209,7 +2221,7 @@ where
             })
             .collect::<Result<Vec<u8>, i32>>()?
             .into_boxed_slice();
-        let plans = DeclarationPlans::<D>::from_plan(plan)?;
+        let plans = DeclarationPlans::<D>::with_parameter_buffers(plan, parameter_buffers)?;
         let priming = prime_on_input
             .map(|name| {
                 // Constraint feedback is independent of measurement validity.
@@ -2267,7 +2279,11 @@ where
             produced_sample_metadata,
             acquisition_reset,
             plans,
-            storage: Default::default(),
+            storage: std::sync::Mutex::new(if parameter_buffers == 3 {
+                filtergraph_algorithms::ParameterStorage::triple_buffered()
+            } else {
+                Default::default()
+            }),
             priming,
             workspace: UnsafeCell::new(MemberWorkspace::Standalone(workspace)),
             portable_formats,
