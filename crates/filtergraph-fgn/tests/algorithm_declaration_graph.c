@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 #include <spa/buffer/meta.h>
 #include <spa/filter-graph/filter-graph-ndarray.h>
@@ -52,11 +53,12 @@ static void init_buffer(struct test_buffer *buffer)
 }
 
 static void init_raw_buffer(struct raw_test_buffer *buffer,
-		void *values, uint32_t bytes)
+		void *values, uint64_t bytes)
 {
 	memset(buffer, 0, sizeof(*buffer));
 	buffer->chunk.size = bytes;
-	buffer->chunk.stride = (int32_t)bytes;
+	assert(bytes <= INT64_MAX);
+	buffer->chunk.stride = (int64_t)bytes;
 	buffer->data.type = SPA_DATA_MemPtr;
 	buffer->data.flags = SPA_DATA_FLAG_READWRITE;
 	buffer->data.fd = -1;

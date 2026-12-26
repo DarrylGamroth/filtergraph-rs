@@ -356,6 +356,17 @@ fn sample_metadata_annotations_are_owned_by_data_inputs() {
     );
 }
 
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn packed_format_preserves_wide_byte_extents_without_allocating_images() {
+    use filtergraph_algorithms::AlgorithmFormat;
+    for bytes in [1 << 31, 1 << 32, (1 << 32) + 4] {
+        let shape = [1, bytes / size_of::<f32>()];
+        let format = AlgorithmFormat::packed::<f32>(&shape, "test/filtergraph/1").unwrap();
+        assert_eq!(format.elements() * format.element_type().size(), bytes);
+    }
+}
+
 #[test]
 fn format_rejects_unrepresentable_extents_and_normalizes_rates() {
     use filtergraph_algorithms::AlgorithmFormat;
@@ -364,6 +375,7 @@ fn format_rejects_unrepresentable_extents_and_normalizes_rates() {
         (&[][..], SCHEMA, FormatError::Rank, "rank"),
         (&[1; 65][..], SCHEMA, FormatError::Rank, "rank"),
         (&[2, 0][..], SCHEMA, FormatError::Dimension, "dimensions"),
+        #[cfg(target_pointer_width = "64")]
         (
             &[usize::MAX][..],
             SCHEMA,
@@ -371,7 +383,7 @@ fn format_rejects_unrepresentable_extents_and_normalizes_rates() {
             "positive u32",
         ),
         (
-            &[u32::MAX as usize, 2][..],
+            &[u32::MAX as usize, u32::MAX as usize][..],
             SCHEMA,
             FormatError::Extent,
             "byte extent",

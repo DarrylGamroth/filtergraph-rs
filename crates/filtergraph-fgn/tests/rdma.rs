@@ -8,6 +8,15 @@ use filtergraph_fgn::{
 use std::{os::fd::AsRawFd, ptr::null_mut};
 
 #[test]
+#[cfg(target_pointer_width = "64")]
+fn oversized_device_format_is_rejected_before_loading_the_driver() {
+    let wide = AlgorithmFormat::packed::<f32>(&[1, 1 << 30], "test.vector/1").unwrap();
+    let formats = std::slice::from_ref(&wide);
+    let result = RdmaPool::new(formats, formats, &[u32::MAX; 2]);
+    assert!(matches!(result, Err(e) if e.kind() == std::io::ErrorKind::InvalidInput));
+}
+
+#[test]
 #[ignore = "requires PipeWireAO rdma-test-driver"]
 fn device_loans() {
     let host = libloading::os::unix::Library::this();
@@ -26,6 +35,7 @@ fn device_loans() {
         size,
         stride: 4,
         flags: 0,
+        reserved: 0,
     });
     let mut planes = chunks.each_mut().map(|chunk| SpaData {
         type_: 3,

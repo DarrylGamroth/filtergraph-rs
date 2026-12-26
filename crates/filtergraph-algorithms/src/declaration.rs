@@ -569,7 +569,7 @@ impl fmt::Display for FormatError {
         match self {
             Self::Rank => formatter.write_str("ndarray rank must be in 1..=64"),
             Self::Dimension => formatter.write_str("ndarray dimensions must fit positive u32"),
-            Self::Extent => formatter.write_str("ndarray byte extent must fit u32"),
+            Self::Extent => formatter.write_str("ndarray byte extent must fit a host slice"),
             Self::Schema => formatter.write_str("invalid scientific schema for ndarray port"),
             Self::Rate => formatter.write_str("port rate ratio must be positive"),
         }
@@ -628,7 +628,7 @@ impl AlgorithmFormat {
         }
         elements
             .checked_mul(T::ELEMENT_TYPE.size())
-            .filter(|&bytes| bytes <= u32::MAX as usize)
+            .filter(|&bytes| bytes <= isize::MAX as usize)
             .ok_or(FormatError::Extent)?;
         Ok(Self {
             element_type: T::ELEMENT_TYPE,

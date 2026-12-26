@@ -135,7 +135,7 @@ fn with_buffer(
     format: &abi::Format,
     header_sequence: Option<u64>,
     callback: impl FnOnce(abi::Buffer),
-) -> (u32, u64) {
+) -> (u64, u64) {
     with_typed_buffer(values, format, header_sequence, callback)
 }
 
@@ -144,13 +144,14 @@ fn with_typed_buffer<T>(
     format: &abi::Format,
     header_sequence: Option<u64>,
     callback: impl FnOnce(abi::Buffer),
-) -> (u32, u64) {
-    let bytes = size_of_val(values) as u32;
+) -> (u64, u64) {
+    let bytes = size_of_val(values) as u64;
     let mut chunk = abi::SpaChunk {
         offset: 0,
         size: bytes,
-        stride: bytes as i32,
+        stride: bytes as i64,
         flags: 0,
+        reserved: 0,
     };
     let mut data = abi::SpaData {
         type_: 0,
@@ -1219,7 +1220,7 @@ fn pupil_reconstructor_dispatches_by_coefficient_storage() {
                     assert_eq!(unsafe { instance.process(&[input, DISCONNECTED], &mut [output]) }, 0);
                 });
             });
-            assert_eq!(size, size_of::<f32>() as u32);
+            assert_eq!(size, size_of::<f32>() as u64);
             assert_eq!(output, [expected]);
             assert_eq!(host.calls.get(), 0);
         }

@@ -1,13 +1,13 @@
 # Third-party notices for FilterGraph
 
-The FGN adapter represents the public PipeWireAO ABI 8 declarations in
+The FGN adapter represents the PipeWireAO 5.x FGN ABI 9 declarations in
 `spa/filter-graph/ndarray-plugin.h` and `spa/filter-graph/ndarray-executor.h`.
 Those headers carry Copyright © 2026 PipeWireAO contributors and are
 licensed under MIT. The upstream license is included in
 [PipeWireAO/COPYING](third-party-licenses/PipeWireAO/COPYING). The Rust adapter
 and its C tests use these interfaces. The bundle does not ship the native host.
 
-[Native ABI header](https://github.com/DarrylGamroth/PipeWireAO/blob/v4.0.11/spa/include/spa/filter-graph/ndarray-plugin.h) · [Executor header](https://github.com/DarrylGamroth/PipeWireAO/blob/v4.0.11/spa/include/spa/filter-graph/ndarray-executor.h)
+Earlier published headers for attribution only · [ABI 8 header](https://github.com/DarrylGamroth/PipeWireAO/blob/v4.0.11/spa/include/spa/filter-graph/ndarray-plugin.h) · [Executor header](https://github.com/DarrylGamroth/PipeWireAO/blob/v4.0.11/spa/include/spa/filter-graph/ndarray-executor.h)
 
 The default shared library statically includes OpenBLAS 0.3.32 and Rust
 libraries. Keep this file and the accompanying `third-party-licenses/` directory

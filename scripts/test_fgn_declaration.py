@@ -15,10 +15,9 @@ from pathlib import Path
 
 
 def fgn_host_abi(fgn_root: Path) -> int:
-    # ABI 8 alone does not distinguish the retired native 3.x metadata layout.
     version = re.search(r"version\s*:\s*['\"](\d+)\.", (fgn_root / "meson.build").read_text())
-    if version is None or int(version.group(1)) != 4:
-        raise ValueError("current buffer metadata requires a native 4.x host")
+    if version is None or int(version.group(1)) != 5:
+        raise ValueError("64-bit buffers require a native 5.x host")
     host_header = fgn_root / "spa/include/spa/filter-graph/ndarray-plugin.h"
     match = re.search(
         r"#define SPA_FGN_PLUGIN_ABI_VERSION (\d+)u", host_header.read_text()
@@ -26,7 +25,7 @@ def fgn_host_abi(fgn_root: Path) -> int:
     if match is None:
         raise ValueError(f"cannot determine FGN host ABI from {host_header}")
     host_abi = int(match.group(1))
-    if host_abi != 8:
+    if host_abi != 9:
         raise ValueError(f"unsupported FGN host ABI {host_abi}")
     if "spa_fgn_descriptor_has_get_port_metadata" not in host_header.read_text():
         raise ValueError("current catalog requires the prepared port metadata query extension")
@@ -128,7 +127,7 @@ def main() -> None:
         if arguments.fgn_build is not None
         else fgn_source / "build"
     )
-    fgn_host_abi(fgn_source)
+    host_abi = fgn_host_abi(fgn_source)
     build_environment = os.environ.copy()
     profile = "debug" if arguments.debug else "release"
     release_flag = [] if arguments.debug else ["--release"]
@@ -203,6 +202,11 @@ def main() -> None:
 
     # Query the actual native artifact, rather than Rust's statically linked test copy.
     loaded = ctypes.CDLL(str(library))
+    entry = loaded.spa_filter_graph_ndarray_plugin_get_interface
+    entry.argtypes = [ctypes.c_uint32]
+    entry.restype = ctypes.c_void_p
+    if not entry(host_abi) or entry(8):
+        raise RuntimeError("the bundle must accept FGN ABI 9 and reject the 32-bit buffer ABI")
     loaded.filtergraph_software_version.restype = ctypes.c_char_p
     identity = json.loads(loaded.filtergraph_software_version())
     version = tomllib.loads((repository / "Cargo.toml").read_text())["workspace"]["package"]["version"]

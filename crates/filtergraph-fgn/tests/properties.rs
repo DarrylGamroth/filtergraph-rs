@@ -153,6 +153,19 @@ fn schema_projection_and_two_property_publication_are_bounded() {
     assert_eq!(long(&runtime, ACTIVE_GENERATION_ID), 2);
 }
 
+#[cfg(target_pointer_width = "64")]
+#[test]
+fn ndarray_formats_accept_wide_buffers_up_to_the_host_slice_limit() {
+    for extent in [1 << 29, 1 << 30, (1 << 30) + 1] {
+        NdarrayFormat::f32(Box::new([extent]), abi::LAYOUT_ROW_MAJOR, None).unwrap();
+    }
+    // Each dimension fits the host format. The f32 payload needs 2^63 bytes.
+    assert!(matches!(
+        NdarrayFormat::f32(Box::new([1 << 30, 1 << 30, 2]), abi::LAYOUT_ROW_MAJOR, None),
+        Err(PropertyAdapterError::InvalidFormat)
+    ));
+}
+
 #[test]
 fn ndarray_formats_are_rejected_before_crossing_the_c_boundary() {
     assert!(matches!(

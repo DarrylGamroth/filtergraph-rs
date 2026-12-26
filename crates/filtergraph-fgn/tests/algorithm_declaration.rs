@@ -167,12 +167,13 @@ fn float_property(id: u32, value: f32) -> abi::Property {
 }
 
 fn spa_data<T>(values: &mut [T], chunk: &mut abi::SpaChunk) -> abi::SpaData {
-    let bytes = u32::try_from(size_of_val(values)).unwrap();
+    let bytes = u64::try_from(size_of_val(values)).unwrap();
     *chunk = abi::SpaChunk {
         offset: 0,
         size: bytes,
-        stride: i32::try_from(bytes).unwrap(),
+        stride: i64::try_from(bytes).unwrap(),
         flags: 0,
+        reserved: 0,
     };
     abi::SpaData {
         type_: 0,
@@ -2182,6 +2183,7 @@ fn pdm_completion_and_command_preserve_optional_sample_metadata() {
                 size: 0,
                 stride: 0,
                 flags: 0,
+                reserved: 0,
             });
             let mut data = core::array::from_fn::<_, 3, _>(|i| spa_data(&mut values[i], &mut chunks[i]));
             let mut buffers = core::array::from_fn::<_, 3, _>(|i| abi::SpaBuffer {
@@ -2480,6 +2482,7 @@ fn generated_exposure_mean_processes_conditional_calls_without_allocating() {
             size: 0,
             stride: 0,
             flags: 0,
+            reserved: 0,
         }
     }; 2];
     let mut headers = [const {
@@ -2754,7 +2757,7 @@ fn generated_incremental_reconstructor_defers_output_and_projects_sample_metadat
                 dts_offset: 0,
                 seq: 91,
             };
-            (*input_data.chunk).size = size_of_val(&measurements) as u32;
+            (*input_data.chunk).size = size_of_val(&measurements) as u64;
             assert_eq!(
                 allocations(|| {
                     assert_eq!(
@@ -2802,7 +2805,7 @@ fn generated_incremental_reconstructor_defers_output_and_projects_sample_metadat
             dts_offset: 0,
             seq: 92,
         };
-        (*input_data.chunk).size = size_of_val(&measurements) as u32;
+        (*input_data.chunk).size = size_of_val(&measurements) as u64;
         assert_eq!(
             process(
                 instance,
@@ -3230,7 +3233,7 @@ fn generated_pyramid_row_reconstructor_uses_workers_before_terminal_publication(
                 header.seq = sequence;
                 header.offset = first_row as u32;
                 header.flags = if last { abi::META_HEADER_MARKER } else { 0 };
-                (*input_data.chunk).size = size_of_val(&row_block) as u32;
+                (*input_data.chunk).size = size_of_val(&row_block) as u64;
                 assert_eq!(
                     process(
                         instance,
@@ -3268,7 +3271,7 @@ fn generated_pyramid_row_reconstructor_uses_workers_before_terminal_publication(
                     dts_offset: 0,
                     seq: sequence as u64,
                 };
-                (*input_data.chunk).size = size_of_val(&row_block) as u32;
+                (*input_data.chunk).size = size_of_val(&row_block) as u64;
                 assert_eq!(
                     allocations(|| {
                         assert_eq!(
@@ -3380,9 +3383,9 @@ fn generated_ndarray_copy_preserves_schema_rate_bits_and_realtime_boundary() {
         let mut output_chunk = core::mem::zeroed();
         let mut input_data = spa_data(&mut input, &mut input_chunk);
         let mut output_data = spa_data(&mut output, &mut output_chunk);
-        input_chunk.offset = size_of::<f32>() as u32;
-        input_chunk.size = 2 * size_of::<f32>() as u32;
-        output_chunk.offset = size_of::<f32>() as u32;
+        input_chunk.offset = size_of::<f32>() as u64;
+        input_chunk.size = 2 * size_of::<f32>() as u64;
+        output_chunk.offset = size_of::<f32>() as u64;
         let mut input_header = abi::SpaMetaHeader {
             flags: 7,
             offset: 3,
@@ -3503,10 +3506,10 @@ fn generated_ndarray_copy_preserves_schema_rate_bits_and_realtime_boundary() {
             (0, 0)
         );
         assert_eq!(output.map(f32::to_bits), input.map(f32::to_bits));
-        assert_eq!(input_chunk.offset, size_of::<f32>() as u32);
-        assert_eq!(input_chunk.size, 2 * size_of::<f32>() as u32);
-        assert_eq!(output_chunk.offset, size_of::<f32>() as u32);
-        assert_eq!(output_chunk.size, 2 * size_of::<f32>() as u32);
+        assert_eq!(input_chunk.offset, size_of::<f32>() as u64);
+        assert_eq!(input_chunk.size, 2 * size_of::<f32>() as u64);
+        assert_eq!(output_chunk.offset, size_of::<f32>() as u64);
+        assert_eq!(output_chunk.size, 2 * size_of::<f32>() as u64);
         assert_eq!(
             (
                 output_header.flags,

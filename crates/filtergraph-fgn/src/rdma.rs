@@ -82,14 +82,22 @@ impl RdmaPool {
         let ports: Vec<_> = inputs
             .iter()
             .chain(outputs)
-            .map(|f| Port {
-                buffer: ptr::null_mut(),
-                bytes: (f.elements() * f.element_type().size()) as u32,
-                alignment: f.element_type().size() as u32,
-                address: 0,
-                stream: 0,
+            .map(|f| {
+                // The separate device API still takes a u32 byte count.
+                let bytes = f
+                    .elements()
+                    .checked_mul(f.element_type().size())
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or(io::ErrorKind::InvalidInput)?;
+                Ok(Port {
+                    buffer: ptr::null_mut(),
+                    bytes,
+                    alignment: f.element_type().size() as u32,
+                    address: 0,
+                    stream: 0,
+                })
             })
-            .collect();
+            .collect::<io::Result<_>>()?;
         let mut pool = Self {
             api: Api::load()?,
             handle: ptr::null_mut(),

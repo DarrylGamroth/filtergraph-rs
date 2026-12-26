@@ -12,7 +12,7 @@
 use core::ffi::{c_char, c_void};
 
 /// FGN ABI revision emitted by this build.
-pub const ABI_VERSION: u32 = 8;
+pub const ABI_VERSION: u32 = 9;
 pub const EXECUTOR_VERSION: u32 = 1;
 pub const LOCAL_NAME_MAX: usize = 255;
 pub const MAX_PARAMETER_TRANSACTION_ASSIGNMENTS: usize = 4096;
@@ -149,10 +149,11 @@ pub const EMSGSIZE: i32 = 90;
 
 #[repr(C)]
 pub struct SpaChunk {
-    pub offset: u32,
-    pub size: u32,
-    pub stride: i32,
+    pub offset: u64,
+    pub size: u64,
+    pub stride: i64,
     pub flags: i32,
+    pub reserved: u32,
 }
 
 #[repr(C)]
@@ -160,8 +161,8 @@ pub struct SpaData {
     pub type_: u32,
     pub flags: u32,
     pub fd: i64,
-    pub mapoffset: u32,
-    pub maxsize: u32,
+    pub mapoffset: u64,
+    pub maxsize: u64,
     pub data: *mut c_void,
     pub chunk: *mut SpaChunk,
 }
@@ -182,7 +183,7 @@ pub struct SpaMetaHeader {
     pub seq: u64,
 }
 
-/// Native 4.x independent acquisition identity.
+/// Native independent acquisition identity.
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct SpaMetaAcquisitionIdentity {
@@ -469,7 +470,7 @@ pub struct Descriptor {
     pub prepare_process_thread: Option<Lifecycle>,
     /// Optional preparation-time instance metadata requirements.
     pub get_port_metadata: Option<GetPortMetadata>,
-    /// Optional ABI-v8 process capabilities, absent in older descriptors.
+    /// Optional process capabilities, absent in shorter descriptors.
     pub process_flags: u32,
     /// Optional notification when an upstream rejection prevents processing.
     pub sample_rejected: Option<SampleRejected>,

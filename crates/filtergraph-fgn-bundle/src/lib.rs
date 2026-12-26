@@ -11,7 +11,7 @@ mod pixels;
 /// Prepare synchronous member callbacks for a private detector prefix.
 ///
 /// # Safety
-/// The host lends live, distinct, quiescent ABI 8 instances and their
+/// The host lends live, distinct, quiescent ABI 9 instances and their
 /// initialized route arrays for the duration of this admission call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn spa_fgn_prepare_group(

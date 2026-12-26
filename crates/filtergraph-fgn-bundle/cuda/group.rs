@@ -1654,6 +1654,7 @@ mod tests {
                 size: 8,
                 stride: 4,
                 flags: 0,
+                reserved: 0,
             });
             let mut data = Box::new(abi::SpaData {
                 type_: 0,

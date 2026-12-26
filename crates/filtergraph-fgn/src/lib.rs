@@ -177,7 +177,7 @@ impl NdarrayFormat {
         });
         if elements
             .and_then(|elements| elements.checked_mul(size_of::<T>() as u64))
-            .is_none_or(|bytes| bytes > u64::from(u32::MAX))
+            .is_none_or(|bytes| bytes > isize::MAX as u64)
         {
             return Err(PropertyAdapterError::InvalidFormat);
         }
@@ -1719,6 +1719,12 @@ unsafe fn callback_buffer_regions(
     }
     // SAFETY: the chunk is non-null and belongs to this data descriptor.
     let chunk = unsafe { &*data.chunk };
+    if data.maxsize > isize::MAX as u64
+        || chunk.size > isize::MAX as u64
+        || chunk.offset > isize::MAX as u64
+    {
+        return Err(abi::EOVERFLOW);
+    }
     let offset = chunk.offset as usize;
     if offset > data.maxsize as usize {
         return Err(if mutable_output {
@@ -1840,6 +1846,12 @@ unsafe fn typed_buffer_view<T: NdarrayElement>(
     }
     // SAFETY: chunk is non-null and belongs to data.
     let chunk = unsafe { &*data.chunk };
+    if data.maxsize > isize::MAX as u64
+        || chunk.size > isize::MAX as u64
+        || chunk.offset > isize::MAX as u64
+    {
+        return Err(abi::EOVERFLOW);
+    }
     let bytes = elements.checked_mul(size_of::<T>()).ok_or(abi::EOVERFLOW)?;
     let end = (chunk.offset as usize)
         .checked_add(bytes)
@@ -1962,7 +1974,7 @@ unsafe fn finish_typed_output<T: NdarrayElement>(
             .chunk
             .as_mut()
             .expect("validated output chunk")
-            .size = view.bytes as u32;
+            .size = view.bytes as u64;
     }
     Ok(())
 }

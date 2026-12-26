@@ -12,7 +12,7 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 LIBRARY = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve() / "release/examples/libfiltergraph_fgn_panic_fixture.so"
-ABI_VERSION = 8
+ABI_VERSION = 9
 EXECUTOR_VERSION = 1
 EFAULT = 14
 

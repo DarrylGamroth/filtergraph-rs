@@ -3019,17 +3019,18 @@ mod tests {
         let expected: [bool; LEN] = core::array::from_fn(|i| i % 2 == 0);
         let check = |storage: &mut [u8], offset: usize| {
             let mut chunk = abi::SpaChunk {
-                offset: offset as u32,
-                size: LEN as u32,
+                offset: offset as u64,
+                size: LEN as u64,
                 stride: 1,
                 flags: 0,
+                reserved: 0,
             };
             let mut data = abi::SpaData {
                 type_: 0,
                 flags: 0,
                 fd: -1,
                 mapoffset: 0,
-                maxsize: storage.len() as u32,
+                maxsize: storage.len() as u64,
                 data: storage.as_mut_ptr().cast(),
                 chunk: &mut chunk,
             };
