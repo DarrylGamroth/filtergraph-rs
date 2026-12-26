@@ -359,3 +359,94 @@ crate::filtergraph_algorithm! {
         sample_rejection |error| { matches!(error, GemvError::NonFiniteInput) }
     }
 }
+
+fn tracking_sum(v: &mut [f32]) -> f32 {
+    fn reduce(warp: &mut [f32]) -> f32 {
+        for d in [16, 8, 4, 2, 1] {
+            for i in 0..d {
+                warp[i] += warp[i + d];
+            }
+        }
+        warp[0]
+    }
+    for i in 0..8 {
+        v[i] = reduce(&mut v[32 * i..32 * i + 32]);
+    }
+    v[8..32].fill(0.);
+    reduce(&mut v[..32])
+}
+
+impl DifferentialPistonPlan<f32> {
+    /// Project measurements, increment and adopted demand into three contiguous
+    /// sets of modes. The tracking tree has two 256-way reduction levels, with
+    /// separately rounded products. Supply 512 + 3*m workspace entries.
+    /// Errors preserve the previously published output.
+    pub fn tracking_projections(
+        &self,
+        out: &mut [f32],
+        work: &mut [f32],
+        x: &[f32],
+        y: &[f32],
+        u: &[f32],
+    ) -> Result<(), GemvError> {
+        let (n, k, m) = self.shape();
+        if n.max(k) > 65536 || x.len() != k || y.len() != n || u.len() != n {
+            return Err(GemvError::InputExtent);
+        }
+        if out.len() != 3 * m || work.len() != 512 + 3 * m {
+            return Err(GemvError::OutputExtent);
+        }
+        if !x.iter().chain(y).chain(u).all(|v| v.is_finite()) {
+            return Err(GemvError::NonFiniteInput);
+        }
+        let (e, l, _) = self.coefficients();
+        let (terms, rest) = work.split_at_mut(256);
+        let (parts, candidate) = rest.split_at_mut(256);
+        for (dest, (a, v)) in candidate.chunks_exact_mut(m).zip([(e, x), (l, y), (l, u)]) {
+            for (mode, value) in dest.iter_mut().enumerate() {
+                parts.fill(0.);
+                for (block, chunk) in v.chunks(256).enumerate() {
+                    terms.fill(0.);
+                    for (i, &sample) in chunk.iter().enumerate() {
+                        terms[i] = a[(block * 256 + i) * m + mode] * sample;
+                    }
+                    parts[block] = tracking_sum(terms);
+                }
+                *value = tracking_sum(parts);
+                if !value.is_finite() {
+                    return Err(GemvError::NonFiniteOutput);
+                }
+            }
+        }
+        out.copy_from_slice(candidate);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tracking_tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_and_failure_atomicity() {
+        let plan = DifferentialPistonPlan::new(2, 3, 1, &[1., 1., 1., 1., 0., 1., 0.]).unwrap();
+        let mut output = [0.; 3];
+        let mut work = [0.; 515];
+        let y = [2., 3.];
+        let u = [-5., 4.];
+        plan.tracking_projections(&mut output, &mut work, &[16777216., 1., -16777216.], &y, &u)
+            .unwrap();
+        assert_eq!(output, [1., 2., -5.]);
+        for (x, error) in [
+            (&[0., 0.][..], GemvError::InputExtent),
+            (&[f32::NAN, 0., 0.], GemvError::NonFiniteInput),
+            (&[f32::MAX; 3], GemvError::NonFiniteOutput),
+        ] {
+            assert_eq!(
+                plan.tracking_projections(&mut output, &mut work, x, &y, &u),
+                Err(error)
+            );
+            assert_eq!(output, [1., 2., -5.]);
+        }
+    }
+}

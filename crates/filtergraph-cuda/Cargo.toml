@@ -49,3 +49,7 @@ required-features = ["cuda"]
 [[example]]
 name = "piston_replay"
 required-features = ["cuda"]
+
+[[example]]
+name = "surface_replay"
+required-features = ["cuda"]

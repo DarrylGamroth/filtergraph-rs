@@ -80,6 +80,72 @@ use crate::{
     graph::{byte_extent, operations::THREADS},
 };
 
+// A strip owns its staging area until the resident stream drains. The
+// sequence guard prevents reuse during an exposure.
+struct ResidentStrip {
+    device: Option<Graph>,
+    upload: Graph,
+    staging: PinnedHostBuffer<f32>,
+}
+
+impl ResidentStrip {
+    fn capture(
+        input: &DeviceBuffer<f32>,
+        plane: usize,
+        start: usize,
+        size: usize,
+        enqueue: Option<impl FnOnce() -> Result<(), Error>>,
+    ) -> Result<Self, Error> {
+        if plane == 0
+            || !input.len().is_multiple_of(plane)
+            || start >= plane
+            || size == 0
+            || size > plane - start
+        {
+            return Err(Error::Invalid("invalid resident input strip"));
+        }
+        let stream = input.stream();
+        let channels = input.len() / plane;
+        let staging = pinned::<f32>(stream.context(), size * channels)?;
+        let upload = capture(stream, || {
+            for c in 0..channels {
+                let at = c * plane + start;
+                // SAFETY: checked disjoint plane ranges. Transfer lengths are
+                // in f32 elements, device addresses in bytes.
+                unsafe {
+                    memcpy_htod_async(
+                        input.cu_deviceptr() + (at * size_of::<f32>()) as u64,
+                        staging.as_ptr().add(c * size),
+                        size,
+                        stream,
+                    )?;
+                }
+            }
+            Ok(())
+        })?;
+        let device = enqueue.map(|submit| capture(stream, submit)).transpose()?;
+        Ok(Self {
+            device,
+            upload,
+            staging,
+        })
+    }
+
+    fn launch(&self, upload: bool) -> Result<(), DriverError> {
+        // SAFETY: the private resident owner retains both graphs, pinned
+        // source and device buffers and drains on abort, completion or drop.
+        unsafe {
+            if upload {
+                self.upload.launch()?;
+            }
+            if let Some(graph) = &self.device {
+                graph.launch()?;
+            }
+            Ok(())
+        }
+    }
+}
+
 pub(crate) struct PublishedParameter<T> {
     adopted: T,
     previous: Option<T>,

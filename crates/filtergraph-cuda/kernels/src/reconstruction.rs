@@ -171,6 +171,92 @@ pub fn compact_stencil_f32(
     if row >= output.len() {
         return;
     }
+    let sum = stencil_lane(input, weights, indices, bank, bases, groups, side, index);
+    let sum = finish_stencil(sum, left, low, row, index % 32);
+    if let Some(i) = thread::warp_index() {
+        *output.get_mut(i).unwrap() = sum;
+    }
+}
+
+/// Preserve the ordered stencil and exception FMAs before R*x is available.
+/// Each thread writes one unreduced FP32 value. No warp can publish here.
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+pub fn compact_stencil_lanes_f32(
+    input: &[f32],
+    weights: &[f32],
+    indices: &[u16],
+    bank: &[f32],
+    bases: &[u32],
+    groups: &[u32],
+    mut lanes: DisjointSlice<f32>,
+    side: u32,
+) {
+    let i = thread::index_1d();
+    let index = i.get();
+    if let Some(value) = lanes.get_mut(i) {
+        *value = stencil_lane(input, weights, indices, bank, bases, groups, side, index);
+    }
+}
+
+/// One release per eight-output group. Inactive blocks exit before
+/// touching unreleased input. The original lane index stays disjoint.
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+pub fn compact_ready_lanes_f32(
+    input: &[f32],
+    weights: &[f32],
+    indices: &[u16],
+    bank: &[f32],
+    bases: &[u32],
+    groups: &[u32],
+    mut lanes: DisjointSlice<f32>,
+    releases: &[u32],
+    side: u32,
+    slot: u32,
+) {
+    let i = thread::index_1d();
+    let index = i.get();
+    if releases[index / 256] != slot {
+        return;
+    }
+    if let Some(value) = lanes.get_mut(i) {
+        *value = stencil_lane(input, weights, indices, bank, bases, groups, side, index);
+    }
+}
+
+/// Resume the original FMA chain before the only warp reduction.
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+pub fn compact_finish_stencil_f32(
+    lanes: &[f32],
+    left: &[f32],
+    low: &[f32],
+    mut output: DisjointSlice<f32, thread::WarpIndex>,
+) {
+    let index = thread::index_1d().get();
+    let row = index / 32;
+    if row >= output.len() {
+        return;
+    }
+    let sum = finish_stencil(lanes[index], left, low, row, index % 32);
+    if let Some(i) = thread::warp_index() {
+        *output.get_mut(i).unwrap() = sum;
+    }
+}
+
+#[inline(always)]
+fn stencil_lane(
+    input: &[f32],
+    weights: &[f32],
+    indices: &[u16],
+    bank: &[f32],
+    bases: &[u32],
+    groups: &[u32],
+    side: u32,
+    index: usize,
+) -> f32 {
+    let row = index / 32;
     let lane = index % 32;
     let side = side as usize;
     let origin = bases[row] as usize + lane / 16 * side + lane % 16;
@@ -216,6 +302,11 @@ pub fn compact_stencil_f32(
         sum = fma_rn_f32(*weights.get_unchecked(t), x0, sum);
         sum = fma_rn_f32(*weights.get_unchecked(t + 32), x1, sum);
     }
+    sum
+}
+
+#[inline(always)]
+fn finish_stencil(mut sum: f32, left: &[f32], low: &[f32], row: usize, lane: usize) -> f32 {
     let mut j = lane;
     while j < low.len() {
         sum = fma_rn_f32(left[row * low.len() + j], low[j], sum);
@@ -224,9 +315,7 @@ pub fn compact_stencil_f32(
     for stride in [16, 8, 4, 2, 1] {
         sum = add_rn_f32(sum, warp::shuffle_down_f32(sum, stride));
     }
-    if let Some(i) = thread::warp_index() {
-        *output.get_mut(i).unwrap() = sum;
-    }
+    sum
 }
 
 /// Finish the projection after the grid and correction branches join.

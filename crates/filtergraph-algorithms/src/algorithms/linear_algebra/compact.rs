@@ -5,6 +5,9 @@ use alloc::{string::String, sync::Arc, vec, vec::Vec};
 use half::f16;
 use num_traits::Float;
 
+mod progressive;
+pub use progressive::{CompactBlockError, CompactReadout, ProgressiveCompact};
+
 /// Geometry of a compact projection. Each channel and the output grid are square.
 #[derive(Debug, Clone, Copy)]
 pub struct CompactShape {
@@ -287,6 +290,26 @@ impl CompactPlan {
     pub fn coefficients(&self) -> &CompactCoefficients {
         &self.coefficients
     }
+    fn sparse_lanes(&self, x: &[f32], i: usize) -> [f32; 32] {
+        let k = self.shape.sparse;
+        let f = self.coefficients();
+        let mut lanes = [0f32; 32];
+        if let Some(st) = &self.stencil {
+            let base = st.bases[i] as usize;
+            let group = st.groups[i] as usize * 512;
+            let side = self.shape.side;
+            for j in 0..512 {
+                let column = base + j / 256 * side * side + j / 16 % 16 * side + j % 16;
+                lanes[j % 32] = Float::mul_add(st.bank[group + j], x[column], lanes[j % 32]);
+            }
+        }
+        for j in 0..k {
+            let t = i * k + j;
+            lanes[j % 32] = Float::mul_add(f.weights[t], x[f.indices[t] as usize], lanes[j % 32]);
+        }
+        lanes
+    }
+
     /// Allocate scratch and select a CPU implementation once.
     pub fn workspace(&self) -> CompactWorkspace {
         let d = self.shape;
@@ -309,6 +332,15 @@ impl CompactPlan {
     }
 }
 
+fn lane_sum(mut lanes: [f32; 32]) -> f32 {
+    for stride in [16, 8, 4, 2, 1] {
+        for j in 0..stride {
+            lanes[j] += lanes[j + stride];
+        }
+    }
+    lanes[0]
+}
+
 impl CompactWorkspace {
     /// Whether AVX-512 is selected for sufficiently wide contractions.
     pub fn avx512(&self) -> bool {
@@ -324,6 +356,27 @@ impl CompactWorkspace {
             self.vector = None;
         }
     }
+
+    fn product(&self) -> impl Fn(&[f32], &[f32], &mut [f32], usize) + use<> {
+        #[cfg(all(feature = "blas", target_arch = "x86_64"))]
+        let vector = self.vector;
+        move |a: &[f32], b: &[f32], dst: &mut [f32], width: usize| {
+            #[cfg(all(feature = "blas", target_arch = "x86_64"))]
+            if vector.is_some_and(|v| v.multiply(a, b, dst, width)) {
+                return;
+            }
+            let inner = b.len() / width;
+            for (row, output) in a.chunks_exact(inner).zip(dst.chunks_exact_mut(width)) {
+                output.fill(0.);
+                for (&v, other) in row.iter().zip(b.chunks_exact(width)) {
+                    for (y, &w) in output.iter_mut().zip(other) {
+                        *y = Float::mul_add(v, w, *y);
+                    }
+                }
+            }
+        }
+    }
+
     /// Compute into scratch before publishing a finite complete vector.
     pub fn apply(
         &mut self,
@@ -336,12 +389,11 @@ impl CompactWorkspace {
             side: s,
             grid: p,
             rank: r,
-            sparse: k,
+            sparse: _,
             modes: m,
             outputs: n,
         } = plan.shape;
         validate_vectors(n, c * s * s, out, x)?;
-        let f = plan.coefficients();
         if self.mid.len() != c * s * r * p
             || self.grid.len() != p * p
             || self.low.len() != m
@@ -349,21 +401,7 @@ impl CompactWorkspace {
         {
             return Err(GemvError::OutputExtent);
         }
-        let product = |a: &[f32], b: &[f32], dst: &mut [f32], width: usize| {
-            #[cfg(all(feature = "blas", target_arch = "x86_64"))]
-            if self.vector.is_some_and(|v| v.multiply(a, b, dst, width)) {
-                return;
-            }
-            let inner = b.len() / width;
-            for (row, output) in a.chunks_exact(inner).zip(dst.chunks_exact_mut(width)) {
-                output.fill(0.);
-                for (&v, other) in row.iter().zip(b.chunks_exact(width)) {
-                    for (y, &w) in output.iter_mut().zip(other) {
-                        *y = Float::mul_add(v, w, *y);
-                    }
-                }
-            }
-        };
+        let product = self.product();
         let block = s * r * p;
         let h = plan.protected;
         let planes = if h == 0 {
@@ -392,39 +430,43 @@ impl CompactWorkspace {
                 *a = f16::from_f32(*a).to_f32();
             }
         }
-        product(&f.vertical, &self.mid, &mut self.grid, p);
-        for (v, row) in self.low.iter_mut().zip(f.right.chunks_exact(x.len())) {
-            *v = row
-                .iter()
-                .zip(x)
-                .fold(0., |sum, (&a, &b)| Float::mul_add(a, b, sum));
+        self.finish(plan, out, x, None, None)
+    }
+
+    fn finish(
+        &mut self,
+        plan: &CompactPlan,
+        out: &mut [f32],
+        x: &[f32],
+        partials: Option<&[f32]>,
+        prefix: Option<&[[f32; 32]]>,
+    ) -> Result<(), GemvError> {
+        let CompactShape {
+            grid: p, modes: m, ..
+        } = plan.shape;
+        let h = plan.protected;
+        let f = plan.coefficients();
+        self.product()(&f.vertical, &self.mid, &mut self.grid, p);
+        if let Some(rows) = partials {
+            progressive::reduce(rows, &mut self.low);
+        } else {
+            for (v, row) in self.low.iter_mut().zip(f.right.chunks_exact(x.len())) {
+                *v = row
+                    .iter()
+                    .zip(x)
+                    .fold(0., |sum, (&a, &b)| Float::mul_add(a, b, sum));
+            }
         }
         for (i, y) in self.result.iter_mut().enumerate() {
-            let mut lanes = [0f32; 32];
-            if let Some(st) = &plan.stencil {
-                let base = st.bases[i] as usize;
-                let group = st.groups[i] as usize * 512;
-                let side = plan.shape.side;
-                for j in 0..512 {
-                    let column = base + j / 256 * side * side + j / 16 % 16 * side + j % 16;
-                    lanes[j % 32] = Float::mul_add(st.bank[group + j], x[column], lanes[j % 32]);
-                }
-            }
-            for j in 0..k {
-                let t = i * k + j;
-                lanes[j % 32] =
-                    Float::mul_add(f.weights[t], x[f.indices[t] as usize], lanes[j % 32]);
-            }
+            let mut lanes = match prefix {
+                Some(values) => values[i],
+                None => plan.sparse_lanes(x, i),
+            };
             for j in h..m {
                 let lane = (j - h) % 32;
                 lanes[lane] = Float::mul_add(f.left[i * m + j], self.low[j], lanes[lane]);
             }
-            for stride in [16, 8, 4, 2, 1] {
-                for j in 0..stride {
-                    lanes[j] += lanes[j + stride];
-                }
-            }
-            *y = self.grid[f.rows[i] as usize] + lanes[0];
+            *y = self.grid[f.rows[i] as usize] + lane_sum(lanes);
         }
         if h > 0 {
             for j in 0..h {

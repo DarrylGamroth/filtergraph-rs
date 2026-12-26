@@ -11,6 +11,7 @@ mod centroid;
 mod chopped_difference;
 mod command_conditioning;
 mod corrector_allocation;
+mod coupled_surface;
 mod curvature;
 mod detector;
 mod differential_pupils;

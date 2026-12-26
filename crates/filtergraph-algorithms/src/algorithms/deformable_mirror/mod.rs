@@ -19,6 +19,11 @@ fn declared_f32_matrix_extent(rows: usize, columns: usize) -> Option<usize> {
     (bytes <= u32::MAX as usize).then_some(elements)
 }
 
+mod coupled_surface;
+pub use coupled_surface::{
+    CoupledSurfacePlan, SurfaceCalibration, SurfaceError, SurfaceLimits, SurfaceOutcome,
+    SurfaceWorkspace,
+};
 mod controller_projection;
 mod controller_to_vdm;
 mod inter_actuator_stroke_limit;

@@ -52,3 +52,45 @@ fn two_inputs_uneven_rows_and_recovery() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn tracking_readout_tail_rejection_and_retry() {
+    use filtergraph_cuda::CudaTrackingProjections;
+    for (n, k, m) in [(1, 1, 1), (257, 513, 3), (11212, 32768, 5), (65536, 256, 1)] {
+        let values = |size| {
+            (0..size)
+                .map(|i| ((i * 17 % 37) as f32 - 14.) / 13.)
+                .collect::<Vec<_>>()
+        };
+        let plan = DifferentialPistonPlan::new(n, k, m, &values((k + 2 * n) * m)).unwrap();
+        let mut gpu = CudaTrackingProjections::new(0, &plan).unwrap();
+        let mut x = values(k);
+        let y = values(n);
+        let mut u = values(n);
+        u.reverse();
+        let mut expected = vec![0.; 3 * m];
+        let mut actual = expected.clone();
+        let mut work = vec![0.; 512 + 3 * m];
+        for _ in 0..2 {
+            plan.tracking_projections(&mut expected, &mut work, &x, &y, &u)
+                .unwrap();
+            gpu.upload_inputs(&x, &y, &u).unwrap();
+            gpu.process().unwrap();
+            gpu.download_output(&mut actual).unwrap();
+            assert!(
+                actual
+                    .iter()
+                    .zip(&expected)
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+            );
+            let saved = x[0];
+            x[0] = f32::NAN;
+            gpu.upload_inputs(&x, &y, &u).unwrap();
+            assert!(gpu.process().is_err());
+            gpu.download_output(&mut actual).unwrap();
+            assert_eq!(actual, expected);
+            x[0] = saved + 1.;
+        }
+    }
+}

@@ -33,7 +33,38 @@ struct Full {
     mid: DeviceBuffer<f32>,
 }
 
+mod progressive;
+pub use progressive::CudaProgressiveCompact;
+
+struct PartialProducts {
+    values: DeviceBuffer<f32>,
+    rows: Function,
+    reduce: Function,
+}
+
+struct StencilSlots {
+    slots: DeviceBuffer<u32>,
+    active: Vec<bool>,
+}
+
+impl SplitStencil {
+    fn active(&self, slot: usize) -> bool {
+        self.early.as_ref().is_some_and(|s| s.active[slot])
+    }
+}
+
+struct SplitStencil {
+    early: Option<StencilSlots>,
+    lanes: DeviceBuffer<f32>,
+    gather: Function,
+    finish: Function,
+}
+
 struct Buffers {
+    split: Option<SplitStencil>,
+    products: Vec<Option<progressive::Product>>,
+    final_slot: Option<usize>,
+    partials: Option<PartialProducts>,
     full: Option<Full>,
     mixed: Option<Protected>,
     stencil: Option<Stencil>,
@@ -139,6 +170,66 @@ impl Buffers {
         args.launch(&self.gather, self.gather_blocks, self.blas.stream())
     }
 
+    fn gather_lanes(&self, slot: usize, split: &SplitStencil) -> Result<(), Error> {
+        let st = self
+            .stencil
+            .as_ref()
+            .ok_or(Error::Invalid("missing stencil"))?;
+        let mut args = Arguments {
+            slices: vec![
+                slice(&self.input),
+                slice(&self.weights),
+                slice(&self.indices),
+                slice(&st.bank),
+                slice(&st.bases),
+                slice(&st.groups),
+                slice(&split.lanes),
+            ],
+            scalars: vec![self.shape.side as u32],
+        };
+        if let Some(early) = &split.early {
+            args.slices.push(slice(&early.slots));
+            args.scalars.push(slot as u32);
+        }
+        args.launch(&split.gather, self.gather_blocks, self.blas.stream())
+    }
+
+    fn split_stencil(&self, slot: usize, split: &SplitStencil) -> Result<(), Error> {
+        let stream = self.blas.stream();
+        let grid = || {
+            self.horizontal_batch(slot)?;
+            self.vertical()
+        };
+        let gather = || self.gather_lanes(slot, split);
+        let correction = || {
+            if split.early.is_some() && !split.active(slot) {
+                self.residual()?;
+            } else if self.residual_blas.is_some() {
+                crate::group::capture_independent(stream, || self.residual(), gather)?;
+            } else {
+                self.residual()?;
+                gather()?;
+            }
+            Arguments {
+                slices: vec![
+                    slice(&split.lanes),
+                    slice(&self.left),
+                    slice(&self.low),
+                    slice(&self.correction),
+                ],
+                scalars: vec![],
+            }
+            .launch(&split.finish, self.gather_blocks, stream)
+        };
+        // Only the final grid selection needs both completed chains.
+        if self.residual_blas.is_some() {
+            crate::group::capture_independent(stream, grid, correction)
+        } else {
+            grid()?;
+            correction()
+        }
+    }
+
     fn capture(&self, status: &DeviceBuffer<u32>) -> Result<(), Error> {
         Arguments {
             slices: if let Some(h) = &self.mixed {
@@ -155,6 +246,44 @@ impl Buffers {
         )?;
         // One validation root also keeps the same launch order when captured
         // without an upstream measurement. Neither product modifies the input.
+        if !self.products.is_empty() {
+            if let Some(partials) = &self.partials {
+                Arguments {
+                    slices: vec![slice(&partials.values), slice(&self.low)],
+                    scalars: vec![],
+                }
+                .launch(
+                    &partials.reduce,
+                    self.shape.modes.div_ceil(8) as u32,
+                    self.blas.stream(),
+                )?;
+            } else if let Some(slot) = self.final_slot {
+                if let Some(split) = &self.split {
+                    return self.split_stencil(slot, split);
+                }
+                if self.residual_blas.is_some() {
+                    crate::group::capture_independent(
+                        self.blas.stream(),
+                        || self.horizontal_batch(slot),
+                        || self.residual(),
+                    )?;
+                } else {
+                    self.horizontal_batch(slot)?;
+                    self.residual()?;
+                }
+            } else {
+                self.residual()?;
+            }
+            if self.residual_blas.is_some() {
+                return crate::group::capture_independent(
+                    self.blas.stream(),
+                    || self.vertical(),
+                    || self.correct(),
+                );
+            }
+            self.vertical()?;
+            return self.correct();
+        }
         if self.residual_blas.is_none() {
             self.horizontal()?;
             self.vertical()?;
@@ -194,6 +323,9 @@ impl Bindings for Buffers {
 
     fn warmup(&self, _: &DeviceBuffer<f32>) -> Result<(), Error> {
         self.horizontal()?;
+        for slot in 0..self.products.len() {
+            self.horizontal_batch(slot)?;
+        }
         self.vertical()?;
         self.residual()
     }
@@ -268,6 +400,14 @@ pub struct CudaCompactReconstructor {
 impl CudaCompactReconstructor {
     /// Upload a validated fit once and capture every intermediate on the same stream.
     pub fn new(device: usize, plan: &CompactPlan) -> Result<Self, Error> {
+        Self::prepare(device, plan, None)
+    }
+
+    fn prepare(
+        device: usize,
+        plan: &CompactPlan,
+        progressive: Option<progressive::Schedule>,
+    ) -> Result<Self, Error> {
         let d = plan.shape();
         let f = plan.coefficients();
         let columns = d.channels * d.side * d.side;
@@ -326,7 +466,50 @@ impl CudaCompactReconstructor {
                         "compact_validate_f32",
                     )
                 };
-                Ok(Buffers {
+                let mut buffers = Buffers {
+                    split: if progressive.as_ref().is_some_and(|s| s.split_stencil) {
+                        if gather_blocks > u32::MAX / THREADS {
+                            return Err(Error::Invalid("compact stencil launch overflow"));
+                        }
+                        let early = if let Some(schedule) = &progressive
+                            && let Some(slots) = &schedule.slots
+                        {
+                            let mut active = vec![false; schedule.batches.len()];
+                            for &slot in slots {
+                                active[slot as usize] = true;
+                            }
+                            Some(StencilSlots {
+                                slots: parameter_buffer(stream, slots)?,
+                                active,
+                            })
+                        } else {
+                            None
+                        };
+                        let kernel = if early.is_some() {
+                            "compact_ready_lanes_f32"
+                        } else {
+                            "compact_stencil_lanes_f32"
+                        };
+                        Some(SplitStencil {
+                            early,
+                            lanes: DeviceBuffer::zeroed(stream, d.outputs * 32)?,
+                            gather: module.load_function(kernel)?,
+                            finish: module.load_function("compact_finish_stencil_f32")?,
+                        })
+                    } else {
+                        None
+                    },
+                    products: Vec::new(),
+                    final_slot: None,
+                    partials: if progressive.as_ref().is_some_and(|s| s.partials) {
+                        Some(PartialProducts {
+                            values: DeviceBuffer::zeroed(stream, d.modes * d.channels * d.side)?,
+                            rows: module.load_function("compact_row_partials")?,
+                            reduce: module.load_function("compact_row_reduce")?,
+                        })
+                    } else {
+                        None
+                    },
                     mixed,
                     stencil,
                     validate: module.load_function(validate)?,
@@ -361,7 +544,11 @@ impl CudaCompactReconstructor {
 
                     grid: DeviceBuffer::zeroed(stream, d.grid * d.grid)?,
                     low: DeviceBuffer::zeroed(stream, d.modes)?,
-                })
+                };
+                if let Some(schedule) = progressive {
+                    buffers.prepare_products(schedule)?;
+                }
+                Ok(buffers)
             },
         )?;
         Ok(Self { replay })

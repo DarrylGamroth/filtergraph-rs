@@ -238,6 +238,27 @@ fn shared_stencil_selects_both_planes_and_adds_exceptions() {
     cuda.process().unwrap();
     cuda.download_output(&mut y).unwrap();
     assert_eq!(y, [3. * 19. - 578. + 2.]);
+    use filtergraph_algorithms::SampleMetadata;
+    use filtergraph_cuda::CudaProgressiveCompact;
+    let mut split = CudaProgressiveCompact::with_split_stencil(0, &plan, 17, &[0], 1).unwrap();
+    let end = |id| SampleMetadata::new(id, 0).with_terminal(true);
+    assert!(split.process_block(&x, end(1)).unwrap());
+    let mut actual = [0.];
+    split.download_output(&mut actual).unwrap();
+    assert_eq!(actual, y);
+    for (id, value, reason) in [
+        (2, f32::MAX, GemvError::NonFiniteOutput),
+        (3, f32::NAN, GemvError::NonFiniteInput),
+    ] {
+        assert!(matches!(split.process_block(&[value; 578], end(id)),
+            Err(Error::Reconstruction(e)) if e == reason));
+        split.download_output(&mut actual).unwrap();
+        assert_eq!(actual, y);
+    }
+    split.reset().unwrap();
+    assert!(split.process_block(&[0.; 578], end(1)).unwrap());
+    split.download_output(&mut actual).unwrap();
+    assert_eq!(actual, [0.]);
 }
 
 #[test]
@@ -371,4 +392,44 @@ fn protected_modes_cross_warp_groups_and_projection_chunks() {
             assert_eq!(&y[n - p..], &x[1..=p]);
         }
     }
+}
+
+#[test]
+#[ignore = "requires a CUDA device and cuBLAS 13"]
+fn early_stencil_defers_the_tail_exception_and_recovers() {
+    use filtergraph_algorithms::{CompactReadout, SampleMetadata};
+    let shape = CompactShape {
+        channels: 2,
+        side: 32,
+        grid: 1,
+        rank: 1,
+        sparse: 64,
+        modes: 1,
+        outputs: 9,
+    };
+    let start = shape.words().unwrap();
+    let mut data = vec![0.; start + 512 + 18];
+    data[start] = 3.;
+    data[128 + 8 * 64] = 2.;
+    data[128 + 9 * 64 + 8 * 64] = 2047.;
+    let plan = CompactPlan::new(shape, &data).unwrap();
+    let guard = CompactReadout::new(32, 16, &[0, 16]).unwrap();
+    assert_eq!(guard.stencil_slots(&plan, 1).unwrap(), [0, 1]);
+    assert_eq!(guard.stencil_slots(&plan, 2).unwrap(), [1, 1]);
+    assert!(guard.stencil_slots(&plan, 3).is_err());
+    let first = |id| SampleMetadata::new(id, 0);
+    let last = |id| SampleMetadata::new(id, 16).with_terminal(true);
+    let mut y = [-1.; 9];
+    use filtergraph_cuda::CudaProgressiveCompact;
+    let mut op = CudaProgressiveCompact::with_early_stencil(0, &plan, 16, &[0, 16], 2, 1).unwrap();
+    assert!(!op.process_block(&[7.; 1024], first(1)).unwrap());
+    assert!(op.process_block(&[0.; 1024], first(1)).is_err());
+    assert!(!op.process_block(&[2.; 1024], first(2)).unwrap());
+    assert!(op.process_block(&[5.; 1024], last(2)).unwrap());
+    op.download_output(&mut y).unwrap();
+    assert!(!op.process_block(&[1.; 1024], first(3)).unwrap());
+    assert!(op.process_block(&[f32::NAN; 1024], last(3)).is_err());
+    op.download_output(&mut y).unwrap();
+    assert_eq!(&y[..8], &[6.; 8]);
+    assert_eq!(y[8], 16.);
 }

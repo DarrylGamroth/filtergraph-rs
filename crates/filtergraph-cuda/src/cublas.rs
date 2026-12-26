@@ -1,6 +1,6 @@
 use crate::{
     Error,
-    driver::{DeviceBuffer, Stream},
+    driver::{DeviceBuffer, Stream, parameter_buffer},
 };
 use libloading::Library;
 use std::{
@@ -55,7 +55,37 @@ type StridedGemm = unsafe extern "system" fn(
     c_int,
 ) -> c_int;
 
+type BatchedGemm = unsafe extern "system" fn(
+    Handle,
+    c_int,
+    c_int,
+    c_int,
+    c_int,
+    c_int,
+    *const f32,
+    *const *const f32,
+    c_int,
+    *const *const f32,
+    c_int,
+    *const f32,
+    *const *mut f32,
+    c_int,
+    c_int,
+) -> c_int;
+
+/// Private, immutable address tables for disjoint strips of a fixed product.
+/// Revalidate the live operands before each submission or capture.
+pub(crate) struct RowBatch {
+    dims: [usize; 4],
+    rows: usize,
+    bases: [u64; 3],
+    weights: DeviceBuffer<u64>,
+    input: DeviceBuffer<u64>,
+    output: DeviceBuffer<u64>,
+}
+
 pub(crate) struct Blas {
+    batched: BatchedGemm,
     gemm: StridedGemm,
     handle: Handle,
     destroy: Destroy,
@@ -119,6 +149,7 @@ impl Blas {
             let destroy = symbol(&library, b"cublasDestroy_v2")?;
             let gemv = symbol(&library, b"cublasSgemv_v2")?;
             let gemm = symbol(&library, b"cublasSgemmStridedBatched")?;
+            let batched = symbol(&library, b"cublasSgemmBatched")?;
             let set_stream: unsafe extern "system" fn(Handle, *mut c_void) -> c_int =
                 symbol(&library, b"cublasSetStream_v2")?;
             let set_workspace: unsafe extern "system" fn(Handle, *mut c_void, usize) -> c_int =
@@ -134,6 +165,7 @@ impl Blas {
                 destroy,
                 gemv,
                 gemm,
+                batched,
                 stream: stream.clone(),
                 _workspace: workspace,
                 _library: library,
@@ -151,11 +183,19 @@ impl Blas {
     /// Row-major batched C = A B or A Bᵀ. All matrices are tightly packed.
     pub(crate) fn product(
         &self,
-        [batch, m, n, k]: [usize; 4],
+        dims: [usize; 4],
         transpose_b: bool,
         a: &DeviceBuffer<f32>,
         b: &DeviceBuffer<f32>,
         out: &DeviceBuffer<f32>,
+    ) -> Result<(), Error> {
+        self.product_rows(dims, transpose_b, a, b, out, 0..dims[1])
+    }
+
+    fn validate_product(
+        &self,
+        [batch, m, n, k]: [usize; 4],
+        [a, b, out]: [&DeviceBuffer<f32>; 3],
     ) -> Result<(), Error> {
         for (buffer, rows, cols) in [(a, m, k), (b, k, n), (out, m, n)] {
             if !Arc::ptr_eq(buffer.stream(), &self.stream)
@@ -168,6 +208,23 @@ impl Blas {
         }
         assert_ne!(out.cu_deviceptr(), a.cu_deviceptr());
         assert_ne!(out.cu_deviceptr(), b.cu_deviceptr());
+        Ok(())
+    }
+
+    // Keep the full plane strides while selecting the same rows in each batch.
+    pub(crate) fn product_rows(
+        &self,
+        [batch, m, n, k]: [usize; 4],
+        transpose_b: bool,
+        a: &DeviceBuffer<f32>,
+        b: &DeviceBuffer<f32>,
+        out: &DeviceBuffer<f32>,
+        strip: std::ops::Range<usize>,
+    ) -> Result<(), Error> {
+        if strip.is_empty() || strip.end > m {
+            return Err(Error::Invalid("invalid product rows"));
+        }
+        self.validate_product([batch, m, n, k], [a, b, out])?;
         self.stream.context().bind_to_thread()?;
         // SAFETY: the complete, disjoint output and both operands have validated
         // strides and share the retained graph stream. Host scalars are consumed
@@ -182,20 +239,100 @@ impl Blas {
                 },
                 CUBLAS_OP_N,
                 n as i32,
-                m as i32,
+                strip.len() as i32,
                 k as i32,
                 &1.,
                 b.cu_deviceptr() as *const f32,
                 if transpose_b { k } else { n } as i32,
                 (k * n) as i64,
-                a.cu_deviceptr() as *const f32,
+                (a.cu_deviceptr() as *const f32).wrapping_add(strip.start * k),
                 k as i32,
                 (m * k) as i64,
                 &0.,
-                out.cu_deviceptr() as *mut f32,
+                (out.cu_deviceptr() as *mut f32).wrapping_add(strip.start * n),
                 n as i32,
                 (m * n) as i64,
                 batch as i32,
+            ))
+        }
+    }
+
+    /// Build tables for row-major X Uᵀ. Sorted offsets must denote complete
+    /// nonoverlapping strips in every plane.
+    pub(crate) fn prepare_row_batch(
+        &self,
+        dims: [usize; 4],
+        operands: [&DeviceBuffer<f32>; 3],
+        rows: usize,
+        offsets: &[usize],
+    ) -> Result<RowBatch, Error> {
+        self.validate_product(dims, operands)?;
+        let [channels, height, width, side] = dims;
+        let [x, u, y] = operands;
+        if rows == 0
+            || rows > height
+            || offsets.is_empty()
+            || offsets.iter().any(|&offset| offset > height - rows)
+            || offsets.windows(2).any(|pair| pair[0] + rows > pair[1])
+        {
+            return Err(Error::Invalid("invalid GEMM strip batch"));
+        }
+        let table = |buffer: &DeviceBuffer<f32>, stride: usize, step: usize| {
+            let mut addresses = Vec::with_capacity(offsets.len() * channels);
+            for c in 0..channels {
+                for &offset in offsets {
+                    let start = c * stride + offset * step;
+                    addresses.push(buffer.cu_deviceptr() + (start * size_of::<f32>()) as u64);
+                }
+            }
+            parameter_buffer(&self.stream, &addresses)
+        };
+        Ok(RowBatch {
+            dims,
+            rows,
+            bases: operands.map(DeviceBuffer::cu_deviceptr),
+            weights: table(u, side * width, 0)?,
+            input: table(x, height * side, side)?,
+            output: table(y, height * width, width)?,
+        })
+    }
+
+    pub(crate) fn product_table(
+        &self,
+        batch: &RowBatch,
+        operands: [&DeviceBuffer<f32>; 3],
+    ) -> Result<(), Error> {
+        self.validate_product(batch.dims, operands)?;
+        if operands.map(DeviceBuffer::cu_deviceptr) != batch.bases
+            || !Arc::ptr_eq(batch.weights.stream(), &self.stream)
+        {
+            return Err(Error::Invalid("GEMM batch operands changed"));
+        }
+        let [_, _, width, side] = batch.dims;
+        let rows = batch.rows;
+        let count = batch.weights.len();
+        self.stream.context().bind_to_thread()?;
+        // SAFETY: each immutable table was prepared with in-bounds rows,
+        // disjoint output and positive i32 matrix extents. Its length is
+        // bounded by the input length. Operand addresses, extents and stream
+        // still match. The graph owner retains the tables and all buffers.
+        unsafe {
+            check((self.batched)(
+                self.handle,
+                CUBLAS_OP_T,
+                CUBLAS_OP_N,
+                width as i32,
+                rows as i32,
+                side as i32,
+                &1.,
+                batch.weights.cu_deviceptr() as *const *const f32,
+                side as i32,
+                batch.input.cu_deviceptr() as *const *const f32,
+                side as i32,
+                &0.,
+                batch.output.cu_deviceptr() as *const *mut f32,
+                width as i32,
+                count as i32,
             ))
         }
     }

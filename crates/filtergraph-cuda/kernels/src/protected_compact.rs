@@ -24,37 +24,138 @@ fn warp_sum(mut x: f32) -> f32 {
     x
 }
 
-// One block per (mode, chunk), in mode-major order. Do not use atomic adds:
-// the fixed reduction tree is part of the precision contract.
-#[launch_contract(domain = 1, block = (256, 1, 1))]
-#[kernel]
+// All threads in the block follow one FP32 tree, including zero-padded
+// tails. Only lane zero consumes the result.
+#[inline(always)]
 #[expect(unsafe_code, reason = "block-local warp sums")]
-pub fn compact_project(q: &[f32], y: &[f32], partial: &[DeviceAtomicF32]) {
+fn block_sum(value: f32) -> f32 {
     let t = thread::threadIdx_x() as usize;
-    let b = thread::blockIdx_x() as usize;
-    let mut i = (b % 32) * 256 + t;
-    let mut v = 0.0;
-    while i < y.len() {
-        v = fma_rn_f32(q[b / 32 * y.len() + i], y[i], v);
-        i += 8192;
-    }
-    v = warp_sum(v);
+    let v = warp_sum(value);
     static mut SUMS: SharedArray<f32, 8> = SharedArray::UNINIT;
-    // SAFETY: warp leaders write distinct slots, all reads follow the barrier.
+    // SAFETY: eight warp leaders write distinct slots before the barrier.
     let s = unsafe { SharedArray::as_raw_mut_ptr(&raw mut SUMS) };
     if t % 32 == 0 {
         unsafe { s.add(t / 32).write(v) };
     }
     thread::sync_threads();
     if t < 32 {
-        let a = warp_sum(if t < 8 {
+        warp_sum(if t < 8 {
             unsafe { s.add(t).read() }
         } else {
-            0.0
-        });
-        if t == 0 {
-            partial[b].store(a, AtomicOrdering::Relaxed);
+            0.
+        })
+    } else {
+        0.
+    }
+}
+
+#[inline(always)]
+fn project_chunk(q: &[f32], y: &[f32], partial: &[DeviceAtomicF32], b: usize) {
+    let t = thread::threadIdx_x() as usize;
+    let mut i = (b % 32) * 256 + t;
+    let mut v = 0.0;
+    while i < y.len() {
+        v = fma_rn_f32(q[b / 32 * y.len() + i], y[i], v);
+        i += 8192;
+    }
+    let a = block_sum(v);
+    if t == 0 {
+        partial[b].store(a, AtomicOrdering::Relaxed);
+    }
+}
+
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+pub fn compact_project(q: &[f32], y: &[f32], partial: &[DeviceAtomicF32]) {
+    project_chunk(q, y, partial, thread::blockIdx_x() as usize);
+}
+
+// E*x and L*y share a grid but retain the same chunk boundaries and FMAs.
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+pub fn piston_project_pair(
+    e: &[f32],
+    x: &[f32],
+    target: &[DeviceAtomicF32],
+    l: &[f32],
+    y: &[f32],
+    measured: &[DeviceAtomicF32],
+) {
+    let b = thread::blockIdx_x() as usize;
+    if b < target.len() {
+        project_chunk(e, x, target, b);
+    } else {
+        project_chunk(l, y, measured, b - target.len());
+    }
+}
+
+// Tracking uses two levels of 256-way pairwise reduction. It has a
+// different rounding contract from the 32-chunk differential piston step.
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+pub fn tracking_parts(
+    e: &[f32],
+    l: &[f32],
+    x: &[f32],
+    y: &[f32],
+    u: &[f32],
+    partial: &[DeviceAtomicF32],
+    status: &[DeviceAtomicU32],
+    nx: u32,
+    ny: u32,
+) {
+    let b = thread::blockIdx_x() as usize;
+    let (nx, ny) = (nx as usize, ny as usize);
+    let m = b / (nx + 2 * ny);
+    let chunk = b % (nx + 2 * ny);
+    let (matrix, source, index) = if chunk < nx {
+        (e, x, chunk)
+    } else if chunk < nx + ny {
+        (l, y, chunk - nx)
+    } else {
+        (l, u, chunk - nx - ny)
+    };
+    let i = index * 256 + thread::threadIdx_x() as usize;
+    let term = if i < source.len() {
+        let v = source[i];
+        if !v.is_finite() {
+            status[0].fetch_min(1, AtomicOrdering::Relaxed);
         }
+        matrix[m * source.len() + i] * v
+    } else {
+        0.
+    };
+    let sum = block_sum(term);
+    if thread::threadIdx_x() == 0 {
+        partial[b].store(sum, AtomicOrdering::Relaxed);
+    }
+}
+
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+pub fn tracking_finish(
+    partial: &[f32],
+    output: &[DeviceAtomicF32],
+    status: &[DeviceAtomicU32],
+    nx: u32,
+    ny: u32,
+) {
+    let b = thread::blockIdx_x() as usize;
+    let t = thread::threadIdx_x() as usize;
+    let (nx, ny) = (nx as usize, ny as usize);
+    let modes = output.len() / 3;
+    let (offset, count) = match b / modes {
+        0 => (0, nx),
+        1 => (nx, ny),
+        _ => (nx + ny, ny),
+    };
+    let start = (b % modes) * (nx + 2 * ny) + offset;
+    let sum = block_sum(if t < count { partial[start + t] } else { 0. });
+    if t == 0 {
+        if !sum.is_finite() {
+            status[0].fetch_min(2, AtomicOrdering::Relaxed);
+        }
+        output[b].store(sum, AtomicOrdering::Relaxed);
     }
 }
 
@@ -122,6 +223,63 @@ pub fn compact_restore(
         *slot = add_rn_f32(*slot, v);
         if !slot.is_finite() {
             status[0].fetch_min(2, AtomicOrdering::Relaxed);
+        }
+    }
+}
+
+// One warp owns one (mode, plane row). The host passes contiguous complete
+// rows of one plane and the corresponding global offset into the exposure.
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+pub fn compact_row_partials(
+    input: &[f32],
+    right: &[f32],
+    partials: &[DeviceAtomicF32],
+    side: u32,
+    start: u32,
+    count: u32,
+) {
+    let tid = thread::index_1d().get();
+    let lane = tid % 32;
+    let row = start as usize + (tid / 32) % count as usize;
+    let mode = tid / 32 / count as usize;
+    let rows = input.len() / side as usize;
+    let index = mode * rows + row;
+    if index < partials.len() {
+        let mut sum = 0.;
+        let mut col = lane;
+        while col < side as usize {
+            sum = fma_rn_f32(
+                right[index * side as usize + col],
+                input[row * side as usize + col],
+                sum,
+            );
+            col += 32;
+        }
+        let total = warp_sum(sum);
+        if lane == 0 {
+            partials[index].store(total, AtomicOrdering::Relaxed);
+        }
+    }
+}
+
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+pub fn compact_row_reduce(partials: &[f32], low: &[DeviceAtomicF32]) {
+    let tid = thread::index_1d().get();
+    let lane = tid % 32;
+    let mode = tid / 32;
+    if mode < low.len() {
+        let rows = partials.len() / low.len();
+        let mut i = lane;
+        let mut sum = 0.;
+        while i < rows {
+            sum = add_rn_f32(sum, partials[mode * rows + i]);
+            i += 32;
+        }
+        let total = warp_sum(sum);
+        if lane == 0 {
+            low[mode].store(total, AtomicOrdering::Relaxed);
         }
     }
 }

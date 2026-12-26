@@ -19,7 +19,7 @@ use crate::{
     PdmStrokeOptimizationWorkspace, ScalarOrVector, ScalarOrVectorExtentError,
 };
 
-mod slew;
+pub(super) mod slew;
 
 /// Invalid prepared PDM command configuration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
