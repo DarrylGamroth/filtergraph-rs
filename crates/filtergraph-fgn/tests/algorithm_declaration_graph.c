@@ -744,9 +744,16 @@ static void test_raw_row_front_end(const char *plugin)
 					reconstructed_values[2] == -7.0f);
 		}
 
+		/* Keep one packed frame mapped. The byte range moves, while the
+		 * header offset remains a row index and the payload stays two rows. */
+		uint16_t mapped_frame[36];
+		raw_buffer.data.data = mapped_frame;
+		raw_buffer.data.maxsize = sizeof(mapped_frame);
+		raw_buffer.chunk.stride = 6 * sizeof(uint16_t);
 		for (uint32_t first_row = 0; first_row < 6; first_row += 2) {
 			for (uint32_t local = 0; local < 12; local++)
-				raw_values[local] = 100u + first_row * 6u + local;
+				mapped_frame[first_row * 6u + local] = 100u + first_row * 6u + local;
+			raw_buffer.chunk.offset = first_row * 6u * sizeof(uint16_t);
 			raw_buffer.header.seq = 122;
 			raw_buffer.header.offset = first_row;
 			raw_buffer.header.pts = first_row == 4 ? 987654 :
@@ -757,7 +764,7 @@ static void test_raw_row_front_end(const char *plugin)
 					outputs, 2) == 0);
 			for (uint32_t local = 0; local < 12; local++)
 				assert(calibrated_values[local] ==
-						2.0f * (float)raw_values[local]);
+						2.0f * (float)mapped_frame[first_row * 6u + local]);
 			if (first_row < 4)
 				assert(reconstructed_buffer.chunk.size == 0);
 		}
