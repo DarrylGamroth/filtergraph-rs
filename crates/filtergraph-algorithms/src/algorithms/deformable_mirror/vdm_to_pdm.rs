@@ -474,6 +474,9 @@ impl core::error::Error for VdmToPdmError {}
 /// Prepared active-to-full VDM mapping and fixed VDM-to-PDM projections.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VdmToPdmPlan<T> {
+    // Valid only for a canonical partition followed by one identity PDM.
+    // Replacing either transform invalidates this shortcut.
+    fixed_sites: Option<Arc<[usize]>>,
     active_vdm_size: usize,
     full_vdm_size: usize,
     physical_actuator_extent: usize,
@@ -487,6 +490,51 @@ impl<T> VdmToPdmPlan<T>
 where
     T: MatrixElement,
 {
+    /// Prepare a single physical-order mirror with fixed sites held at zero.
+    /// Input coordinates follow the partition's controlled indices. Extrapolated
+    /// sites require an explicit completion matrix. Build the CSR representation
+    /// directly so large mirrors never materialize a dense selection matrix.
+    pub fn from_fixed_zero_partition(
+        partition: &super::VdmActuatorPartition,
+    ) -> Result<Self, PdmProjectionError> {
+        if !partition.extrapolated_indices().is_empty() {
+            return Err(PdmProjectionError::ProjectionExtent);
+        }
+        let full = partition.full_vdm_size();
+        let active = partition.controlled_indices().len();
+        let pdms = Arc::from([VdmToPdmProjection::identity(full)]);
+        validate_vdm_to_pdm_projections(active, full, &pdms)?;
+        let mut roles = vec![0u8; full];
+        for &index in partition.controlled_indices() {
+            roles[index] = 1;
+        }
+        let active_to_full = if active == full {
+            VdmExtrapolation::Identity
+        } else {
+            let mut offsets = Vec::with_capacity(full + 1);
+            offsets.push(0usize);
+            for &role in &roles {
+                offsets.push(offsets.last().unwrap() + usize::from(role));
+            }
+            VdmExtrapolation::CompressedSparseRow {
+                row_offsets: offsets.into(),
+                column_indices: (0..active).collect::<Vec<_>>().into(),
+                coefficients: vec![T::one(); active].into(),
+            }
+        };
+        let roles = Arc::<[u8]>::from(roles);
+        Ok(Self {
+            fixed_sites: Some(partition.fixed_indices().into()),
+            active_vdm_size: active,
+            full_vdm_size: full,
+            physical_actuator_extent: full,
+            active_to_full,
+            pdms,
+            full_correction_roles: roles.clone(),
+            correction_roles: roles,
+        })
+    }
+
     /// Prepares active-to-full extrapolation and every VDM-to-PDM projection.
     ///
     /// Identity extrapolation is retained without coefficients. Other
@@ -526,6 +574,7 @@ where
         let correction_roles = physical_correction_roles(&full_correction_roles, &pdms);
         let active_to_full = active_to_full_execution;
         Ok(Self {
+            fixed_sites: None,
             active_vdm_size,
             full_vdm_size,
             physical_actuator_extent,
@@ -601,6 +650,7 @@ where
         let correction_roles = physical_correction_roles(&full_correction_roles, &self.pdms);
         let active_to_full = execution;
         Ok(Self {
+            fixed_sites: None,
             active_vdm_size: self.active_vdm_size,
             full_vdm_size: self.full_vdm_size,
             physical_actuator_extent: self.physical_actuator_extent,
@@ -623,6 +673,7 @@ where
             return Err(PdmProjectionError::ProjectionExtent);
         }
         Ok(Self {
+            fixed_sites: None,
             active_vdm_size: self.active_vdm_size,
             full_vdm_size: self.full_vdm_size,
             physical_actuator_extent,
@@ -678,6 +729,27 @@ where
         }
         if !self.workspace_is_compatible(workspace) {
             return Err(VdmToPdmError::WorkspaceExtent);
+        }
+        if let Some(fixed) = &self.fixed_sites {
+            // A reduction allows SIMD validation before any public writes.
+            let finite = vdm_command
+                .iter()
+                .fold(true, |valid, value| valid & value.is_finite());
+            if !finite {
+                return Err(VdmToPdmError::NonFiniteInput);
+            }
+            let mut start = 0;
+            let mut remaining = vdm_command;
+            for &site in fixed.iter() {
+                let (run, rest) = remaining.split_at(site - start);
+                output[start..site].copy_from_slice(run);
+                output[site] = T::zero();
+                remaining = rest;
+                start = site + 1;
+            }
+            output[start..].copy_from_slice(remaining);
+            // Only finite inputs and exact zero were copied.
+            return Ok(());
         }
         if vdm_command.iter().any(|value| !value.is_finite()) {
             return Err(VdmToPdmError::NonFiniteInput);

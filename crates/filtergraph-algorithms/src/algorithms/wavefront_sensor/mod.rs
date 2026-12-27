@@ -24,6 +24,8 @@ pub use shack_hartmann::{
     ShackHartmannError, ShackHartmannOutput, ShackHartmannOutputError, ShackHartmannPlan,
 };
 
+mod whitening;
+pub use whitening::*;
 mod pyramid_image;
 pub use pyramid_image::*;
 

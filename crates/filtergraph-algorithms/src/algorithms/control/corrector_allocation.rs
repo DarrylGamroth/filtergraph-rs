@@ -17,8 +17,6 @@ use crate::{
 };
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::fmt;
-#[cfg(not(feature = "blas"))]
-use num_traits::Float as _;
 
 /// Invalid allocation dimensions, projections, periods, filters, or bounds.
 #[derive(Debug)]

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use cuda_core::launch_kernel_on_stream;
 use filtergraph_algorithms::{
     PYRAMID_PUPIL_COUNT, PixelCalibrationPlan, PixelSelectionPlan, PyramidPupilFluxPlan,
-    RegionExtractionPlan,
+    PyramidWhiteningPlan, RegionExtractionPlan,
 };
 
 use crate::{
@@ -28,6 +28,17 @@ pub(super) enum Operation {
         input: u64,
         output: u64,
         len: u64,
+    },
+    Whiten {
+        function: Function,
+        input: u64,
+        input_len: u64,
+        output: u64,
+        calibration: DeviceBuffer<f32>,
+        origins: DeviceBuffer<u32>,
+        width: u32,
+        rows: u32,
+        cols: u32,
     },
     PupilFlux {
         function: Function,
@@ -118,6 +129,33 @@ impl Operation {
             input,
             output,
             len,
+        })
+    }
+
+    pub(super) fn whiten(
+        stream: &Arc<Stream>,
+        module: &Arc<Module>,
+        plan: &PyramidWhiteningPlan,
+        input: u64,
+        output: u64,
+    ) -> Result<Self, Error> {
+        let (height, width) = plan.geometry().image_size();
+        let (rows, cols) = plan.geometry().pupil_size();
+        // The packed calibration (including the reference) fits in u32 bytes.
+        let origins = plan
+            .geometry()
+            .pupil_origins()
+            .map(|[r, c]| (r * width + c) as u32);
+        Ok(Self::Whiten {
+            function: module.load_function("whiten_pyramid")?,
+            input,
+            input_len: (height * width) as u64,
+            output,
+            calibration: parameter_buffer(stream, plan.calibration())?,
+            origins: parameter_buffer(stream, &origins)?,
+            width: width as u32,
+            rows: rows as u32,
+            cols: cols as u32,
         })
     }
 
@@ -341,6 +379,39 @@ impl Operation {
                         0,
                         stream,
                         args.as_flattened_mut(),
+                    )?;
+                }
+                Self::Whiten {
+                    function,
+                    input,
+                    input_len,
+                    output,
+                    calibration,
+                    origins,
+                    width,
+                    rows,
+                    cols,
+                } => {
+                    let n = 2 * u64::from(*rows) * u64::from(*cols);
+                    let slices = [
+                        kernel_slice::<u16>(*input, *input_len),
+                        kernel_slice::<f32>(calibration.cu_deviceptr(), *input_len + n + 1),
+                        kernel_slice::<u32>(origins.cu_deviceptr(), 4),
+                        kernel_slice::<f32>(*output, n),
+                    ];
+                    let mut args: Vec<_> = slices
+                        .iter()
+                        .flatten()
+                        .map(kernel_arg)
+                        .chain([kernel_arg(width), kernel_arg(rows), kernel_arg(cols)])
+                        .collect();
+                    launch_kernel_on_stream(
+                        function,
+                        grid(n),
+                        (THREADS, 1, 1),
+                        0,
+                        stream,
+                        &mut args,
                     )?;
                 }
                 Self::PupilFlux {

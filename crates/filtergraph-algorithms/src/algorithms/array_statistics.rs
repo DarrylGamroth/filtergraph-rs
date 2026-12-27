@@ -2,8 +2,6 @@
 use crate::AlgorithmPlan;
 use alloc::{string::String, vec, vec::Vec};
 use core::fmt;
-#[cfg(not(feature = "blas"))]
-use num_traits::Float as _;
 
 /// Invalid statistics configuration, shape, or rejected numerical result.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

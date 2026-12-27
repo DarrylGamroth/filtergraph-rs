@@ -166,3 +166,52 @@ pub fn pyramid_pupil_flux(
         flux[pupil].fetch_add(total as f64, AtomicOrdering::Relaxed);
     }
 }
+
+// Output planes use column-major order. The detector reference and both
+// weight maps use the same row-major convention as the CPU declaration.
+#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[kernel]
+pub fn whiten_pyramid(
+    raw: &[u16],
+    calibration: &[f32],
+    origins: &[u32],
+    mut differences: DisjointSlice<f32>,
+    width: u32,
+    rows: u32,
+    cols: u32,
+) {
+    let index = thread::index_1d();
+    let i = index.get();
+    let Some(output) = differences.get_mut(index) else {
+        return;
+    };
+    let rows = rows as usize;
+    let cols = cols as usize;
+    let n = rows * cols;
+    if n == 0 || origins.len() != 4 || calibration.len() != raw.len() + 2 * n + 1 {
+        return;
+    }
+    let r = i % rows;
+    let c = (i % n) / rows;
+    let scale = calibration[raw.len() + 2 * n];
+    let offset = r * width as usize + c;
+    let mut pixels = [0.0f32; 4];
+    for k in 0..4 {
+        let p = origins[k] as usize + offset;
+        if p >= raw.len() {
+            return;
+        }
+        pixels[k] = (raw[p] as f32 - calibration[p]) * scale;
+    }
+    let [w, x, y, z] = pixels;
+    let dx = w - y + x - z;
+    let dy = w - x + y - z;
+    let j = raw.len() + r * cols + c;
+    let a = calibration[j];
+    let b = calibration[j + n];
+    *output = if i < n {
+        a * dx + b * dy
+    } else {
+        b * dx + a * dy
+    };
+}

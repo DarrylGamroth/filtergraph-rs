@@ -12,7 +12,7 @@ use std::ptr;
 #[repr(C)]
 struct Port {
     buffer: *mut SpaBuffer,
-    bytes: u32,
+    bytes: u64,
     alignment: u32,
     address: u64,
     stream: u64,
@@ -21,7 +21,7 @@ struct Port {
 // Resolve the existing host once on the preparation thread. A CPU-only
 // plugin can still be built and loaded without a native RDMA SDK.
 struct Api {
-    new: unsafe extern "C" fn(*const u32, u32, *mut *mut c_void) -> i32,
+    new: unsafe extern "C" fn(*const u64, u32, *mut *mut c_void) -> i32,
     export: unsafe extern "C" fn(*mut c_void, u32) -> i32,
     begin: unsafe extern "C" fn(*mut c_void, *mut Port, u32, u32, bool) -> i32,
     finish: unsafe extern "C" fn(*mut c_void, bool) -> i32,
@@ -70,7 +70,7 @@ impl RdmaPool {
     pub fn new(
         inputs: &[AlgorithmFormat],
         outputs: &[AlgorithmFormat],
-        capacities: &[u32],
+        capacities: &[u64],
     ) -> io::Result<Self> {
         if inputs.is_empty()
             || outputs.is_empty()
@@ -83,11 +83,10 @@ impl RdmaPool {
             .iter()
             .chain(outputs)
             .map(|f| {
-                // The separate device API still takes a u32 byte count.
                 let bytes = f
                     .elements()
                     .checked_mul(f.element_type().size())
-                    .and_then(|n| u32::try_from(n).ok())
+                    .and_then(|n| u64::try_from(n).ok())
                     .ok_or(io::ErrorKind::InvalidInput)?;
                 Ok(Port {
                     buffer: ptr::null_mut(),
@@ -98,6 +97,12 @@ impl RdmaPool {
                 })
             })
             .collect::<io::Result<_>>()?;
+        // Loans select slots by descriptor. The native host checks the actual
+        // pairing at frame admission, so do not assume a fixed slot order.
+        let largest = capacities.iter().copied().max().unwrap_or(0);
+        if ports.iter().any(|port| port.bytes > largest) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let mut pool = Self {
             api: Api::load()?,
             handle: ptr::null_mut(),

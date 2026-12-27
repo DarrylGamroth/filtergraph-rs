@@ -158,6 +158,15 @@ impl<T> VdmToPdmProjection<T>
 where
     T: MatrixElement,
 {
+    /// A full-VDM command already in physical actuator order.
+    pub(super) fn identity(size: usize) -> Self {
+        Self {
+            pdm_size: size,
+            full_vdm_size: size,
+            vdm_to_pdm: Projection::Identity,
+        }
+    }
+
     /// Prepare one row-major PDM-by-full-VDM command projection.
     pub fn new(pdm_size: usize, vdm_to_pdm: Arc<[T]>) -> Result<Self, PdmProjectionError> {
         let full_vdm_size = validate_direction(pdm_size, &vdm_to_pdm)?;

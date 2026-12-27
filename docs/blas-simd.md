@@ -263,3 +263,28 @@ validation and separate arithmetic operations. Rejected output remains
 unpublished; scratch contents have no mathematical history. Leaky integration,
 UInt16 pixel calibration and AXPY already emit packed SIMD. Float32 image
 calibration retains its logical-coordinate rejection precedence.
+
+## Compact reconstruction
+
+The native CPU plan checks AVX-512F and OS support at workspace preparation.
+On x86-64 with the default BLAS feature, the two row-major contractions use
+16-column FP32 FMA groups when supported and floating-point exceptions are
+masked. Each output follows the scalar inner-coordinate order. Short rows,
+tails and other targets use scalar FMA. No global target flag is required.
+Use `CompactWorkspace::use_scalar` for an independent dispatch check.
+The CUDA plan uses cuBLAS in pedantic mode for the two contractions and
+residual projection. Its reductions can round differently from CPU execution.
+
+For a larger resident CUDA graph, begin capture on the stream borrowed from
+`CudaCompactReconstructor::stream_handle` with its CUDA context current.
+Write the entire input at `input_device_address` in stream order, call
+`capture_projection` once during capture and consume its scratch output
+in the same graph. Keep the owner exclusively available until replay has
+synchronized and every derived graph has been destroyed.
+
+Initialize the returned device status word to `u32::MAX` before the first
+launch in each batch. A nonfinite input lowers it to 1 and a nonfinite
+output lowers it to 2. Check after synchronization and reject the whole
+batch on failure. Downstream scratch state must be disposable until that
+check. This path leaves the standalone publication unchanged. Use `process`
+when a caller needs validation and publication on every frame.

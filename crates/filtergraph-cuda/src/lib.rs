@@ -5,6 +5,8 @@
 mod block_input;
 #[forbid(unsafe_code)]
 mod command_conditioning;
+mod coupled_surface;
+pub use coupled_surface::CudaCoupledSurface;
 mod cublas;
 mod device_frame;
 pub use device_frame::{DeviceFrame, DeviceSensor};
@@ -56,6 +58,7 @@ pub use resident_vector::centroid::{
     CudaShackHartmannWeightedCentroid, CudaWeightedCenterOfGravity,
 };
 pub use resident_vector::chopped_difference::{CudaChoppedImageDifference, CudaSccChoppedResidual};
+pub use resident_vector::compact::{CudaCompactReconstructor, CudaProgressiveCompact};
 pub use resident_vector::corrector_allocation::CudaCorrectorAllocation;
 pub use resident_vector::curvature::CudaCurvature;
 pub use resident_vector::differential_pupils::{CudaBiOEdgeImage, CudaPyramidImage};
@@ -69,6 +72,7 @@ pub use resident_vector::optical_gain::{
     CudaOpticalGainDither, CudaOpticalGainEstimator, CudaOpticalGainUpdate,
 };
 pub use resident_vector::pdm_limits::CudaPdmLimit;
+pub use resident_vector::piston_correction::{CudaPistonCorrection, CudaTrackingProjections};
 pub use resident_vector::pseudo_open_loop::CudaPseudoOpenLoopReconstruction;
 pub use resident_vector::pyramid_reconstruction::CudaPyramidReconstructor;
 pub use resident_vector::reconstruction::{CudaDenseVectorReconstructor, FeedbackKernel};

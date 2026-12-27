@@ -35,6 +35,7 @@ filtergraph_fgn::export_algorithm_declarations!(
         Cuda<SccPixelResidualF32>,
         Cuda<LeakyIntegratorF32>,
         Cuda<PyramidPupilImageF32>,
+        Cuda<PyramidWhiteningU16F32>,
         Cuda<PyramidRowReconstructorF32>,
         Cuda<PyramidReadoutReconstructorF32>,
         Cuda<ShackHartmannRowReconstructorF32>,
@@ -43,6 +44,7 @@ filtergraph_fgn::export_algorithm_declarations!(
         Cuda<ClosedLoopIntegratorF32>,
         Cuda<ControllerToVdmF32>,
         Cuda<VdmToPdmF32>,
+        Cuda<FixedZeroVdmToPdmF32>,
         Cuda<PdmSystemFlatF32>,
         Cuda<PdmEngineeringOffsetF32>,
         Cuda<PdmCommandF32>,
@@ -53,6 +55,9 @@ filtergraph_fgn::export_algorithm_declarations!(
         Cuda<ShackHartmannImageF32>,
         Cuda<VdmShapeOffsetF32>,
         Cuda<DenseVectorReconstructorF32>,
+        Cuda<CompactReconstructorF32>,
+        Cuda<NeighbourRegularizationF32>,
+        Cuda<DifferentialPistonF32>,
         Cuda<VectorOffsetF32>,
         Cuda<VectorLinearCombinationF32>,
         Cuda<BiquadCascadeF32>,
@@ -92,6 +97,17 @@ macro_rules! detector {
         }
     };
 }
+detector!(
+    PyramidWhiteningU16F32,
+    u16,
+    f32,
+    input_u16,
+    p,
+    b,
+    raw,
+    p.geometry().image_size().0 * p.geometry().image_size().1,
+    b.pyramid_whitening_u16_f32(&raw, p)
+);
 detector!(
     PixelCalibrationU16F32,
     u16,
@@ -278,6 +294,13 @@ impl Execution for DenseVectorReconstructorF32 {
     }
 }
 unary!(
+    CompactReconstructorF32,
+    CudaCompactReconstructor,
+    new,
+    upload_input,
+    download_output
+);
+unary!(
     BiquadCascadeF32,
     CudaBiquadCascade,
     new,
@@ -302,6 +325,13 @@ unary!(
     PdmFeedbackToVdmF32,
     CudaMirrorProjection,
     pdm_feedback_to_vdm,
+    upload_input,
+    download_output
+);
+unary!(
+    FixedZeroVdmToPdmF32,
+    CudaMirrorProjection,
+    vdm_to_pdm,
     upload_input,
     download_output
 );
@@ -672,3 +702,36 @@ fn residual_failure(error: Error) -> Failure {
         error => error.into(),
     }
 }
+
+macro_rules! correction {
+    ($node:ty, $prepare:ident) => {
+        impl Execution for $node {
+            type Device = CudaPistonCorrection;
+
+            fn capture(
+                plan: &Self::Plan,
+                _: Option<Self::Configuration>,
+            ) -> Result<Self::Device, Error> {
+                CudaPistonCorrection::$prepare(DEVICE, plan)
+            }
+
+            fn execute(
+                device: &mut Self::Device,
+                mut inputs: AlgorithmInputs<'_, '_>,
+                mut outputs: AlgorithmOutputs<'_, '_>,
+            ) -> Result<AlgorithmProcessResult, Failure> {
+                let y = inputs.take()?;
+                let x = inputs.take()?;
+                let output = outputs.take()?;
+                inputs.finish()?;
+                outputs.finish()?;
+                device.upload_inputs(y, x)?;
+                let result = device.process()?;
+                device.download_output(output)?;
+                Ok(result)
+            }
+        }
+    };
+}
+correction!(NeighbourRegularizationF32, neighbours);
+correction!(DifferentialPistonF32, differential);

@@ -22,7 +22,11 @@ pub(super) fn clamp<T: MatrixElement>(value: T, lower: T, upper: T) -> T {
     }
 }
 
-pub(super) fn move_toward<T: MatrixElement>(current: T, target: T, limit: T) -> T {
+pub(in crate::algorithms::deformable_mirror) fn move_toward<T: MatrixElement>(
+    current: T,
+    target: T,
+    limit: T,
+) -> T {
     let current_key = order(current);
     let target_key = order(target);
     let limit_key = order(limit);
