@@ -167,12 +167,13 @@ fn float_property(id: u32, value: f32) -> abi::Property {
 }
 
 fn spa_data<T>(values: &mut [T], chunk: &mut abi::SpaChunk) -> abi::SpaData {
-    let bytes = u32::try_from(size_of_val(values)).unwrap();
+    let bytes = u64::try_from(size_of_val(values)).unwrap();
     *chunk = abi::SpaChunk {
         offset: 0,
         size: bytes,
-        stride: i32::try_from(bytes).unwrap(),
+        stride: i64::try_from(bytes).unwrap(),
         flags: 0,
+        reserved: 0,
     };
     abi::SpaData {
         type_: 0,
@@ -2182,6 +2183,7 @@ fn pdm_completion_and_command_preserve_optional_sample_metadata() {
                 size: 0,
                 stride: 0,
                 flags: 0,
+                reserved: 0,
             });
             let mut data = core::array::from_fn::<_, 3, _>(|i| spa_data(&mut values[i], &mut chunks[i]));
             let mut buffers = core::array::from_fn::<_, 3, _>(|i| abi::SpaBuffer {
@@ -2480,6 +2482,7 @@ fn generated_exposure_mean_processes_conditional_calls_without_allocating() {
             size: 0,
             stride: 0,
             flags: 0,
+            reserved: 0,
         }
     }; 2];
     let mut headers = [const {
@@ -2754,7 +2757,7 @@ fn generated_incremental_reconstructor_defers_output_and_projects_sample_metadat
                 dts_offset: 0,
                 seq: 91,
             };
-            (*input_data.chunk).size = size_of_val(&measurements) as u32;
+            (*input_data.chunk).size = size_of_val(&measurements) as u64;
             assert_eq!(
                 allocations(|| {
                     assert_eq!(
@@ -2802,7 +2805,7 @@ fn generated_incremental_reconstructor_defers_output_and_projects_sample_metadat
             dts_offset: 0,
             seq: 92,
         };
-        (*input_data.chunk).size = size_of_val(&measurements) as u32;
+        (*input_data.chunk).size = size_of_val(&measurements) as u64;
         assert_eq!(
             process(
                 instance,
@@ -3230,7 +3233,7 @@ fn generated_pyramid_row_reconstructor_uses_workers_before_terminal_publication(
                 header.seq = sequence;
                 header.offset = first_row as u32;
                 header.flags = if last { abi::META_HEADER_MARKER } else { 0 };
-                (*input_data.chunk).size = size_of_val(&row_block) as u32;
+                (*input_data.chunk).size = size_of_val(&row_block) as u64;
                 assert_eq!(
                     process(
                         instance,
@@ -3268,7 +3271,7 @@ fn generated_pyramid_row_reconstructor_uses_workers_before_terminal_publication(
                     dts_offset: 0,
                     seq: sequence as u64,
                 };
-                (*input_data.chunk).size = size_of_val(&row_block) as u32;
+                (*input_data.chunk).size = size_of_val(&row_block) as u64;
                 assert_eq!(
                     allocations(|| {
                         assert_eq!(
@@ -3380,9 +3383,9 @@ fn generated_ndarray_copy_preserves_schema_rate_bits_and_realtime_boundary() {
         let mut output_chunk = core::mem::zeroed();
         let mut input_data = spa_data(&mut input, &mut input_chunk);
         let mut output_data = spa_data(&mut output, &mut output_chunk);
-        input_chunk.offset = size_of::<f32>() as u32;
-        input_chunk.size = 2 * size_of::<f32>() as u32;
-        output_chunk.offset = size_of::<f32>() as u32;
+        input_chunk.offset = size_of::<f32>() as u64;
+        input_chunk.size = 2 * size_of::<f32>() as u64;
+        output_chunk.offset = size_of::<f32>() as u64;
         let mut input_header = abi::SpaMetaHeader {
             flags: 7,
             offset: 3,
@@ -3503,10 +3506,10 @@ fn generated_ndarray_copy_preserves_schema_rate_bits_and_realtime_boundary() {
             (0, 0)
         );
         assert_eq!(output.map(f32::to_bits), input.map(f32::to_bits));
-        assert_eq!(input_chunk.offset, size_of::<f32>() as u32);
-        assert_eq!(input_chunk.size, 2 * size_of::<f32>() as u32);
-        assert_eq!(output_chunk.offset, size_of::<f32>() as u32);
-        assert_eq!(output_chunk.size, 2 * size_of::<f32>() as u32);
+        assert_eq!(input_chunk.offset, size_of::<f32>() as u64);
+        assert_eq!(input_chunk.size, 2 * size_of::<f32>() as u64);
+        assert_eq!(output_chunk.offset, size_of::<f32>() as u64);
+        assert_eq!(output_chunk.size, 2 * size_of::<f32>() as u64);
         assert_eq!(
             (
                 output_header.flags,
@@ -3823,4 +3826,137 @@ fn invalid_port_topologies_are_rejected_before_export() {
         Some(abi::EINVAL),
     );
     assert!(AlgorithmDescriptor::new::<Declaration<10>>().is_ok());
+}
+
+#[test]
+fn pixel_parameters_reuse_after_discard_and_graph_adoption() {
+    use filtergraph_algorithms::PixelCalibrationU16F32;
+    use filtergraph_fgn::AlgorithmInstance;
+
+    let owner = AlgorithmDescriptor::new::<PixelCalibrationU16F32>().unwrap();
+    let descriptor = owner.as_abi();
+    let mut instance = core::ptr::null_mut();
+    // SAFETY: the descriptor and executor outlive this instance. Preparation
+    // borrows live arrays only for the callback. Tokens are consumed once.
+    // All inspections run quiescently after adoption, before any process call.
+    unsafe {
+        assert_eq!(
+            (descriptor.instantiate.unwrap())(
+                descriptor,
+                c"{\"image_size\":[2,3],\"initial_flat\":null,\"initial_background\":null}"
+                    .as_ptr(),
+                &TEST_EXECUTOR.0,
+                &mut instance,
+            ),
+            0
+        );
+        let mut formats = [core::ptr::null(); 2];
+        for (i, format) in formats.iter_mut().enumerate() {
+            assert_eq!(
+                (descriptor.get_port_format.unwrap())(instance, i as u32 + 2, format),
+                0
+            );
+        }
+        let mut slots = [[0; 2]; 2];
+        for step in 0..5 {
+            let expected = [1., 2., 3., -4., 5., 6.].map(|v| v * (step + 1) as f32);
+            let mut flat = expected;
+            let mut bg = [6.0f32, 5., 4., 3., 2., 1.];
+            let mut chunk = core::mem::zeroed();
+            let mut bg_chunk = core::mem::zeroed();
+            let mut a = spa_data(&mut flat, &mut chunk);
+            let mut b = spa_data(&mut bg, &mut bg_chunk);
+            let mut raw = abi::SpaBuffer {
+                n_metas: 0,
+                n_datas: 1,
+                metas: core::ptr::null_mut(),
+                datas: &mut a,
+            };
+            let mut other = abi::SpaBuffer {
+                n_metas: 0,
+                n_datas: 1,
+                metas: core::ptr::null_mut(),
+                datas: &mut b,
+            };
+            let batch = [
+                abi::Parameter {
+                    port: 2,
+                    reserved: 0,
+                    buffer: abi::Buffer {
+                        buffer: &mut raw,
+                        format: formats[0],
+                    },
+                },
+                abi::Parameter {
+                    port: 3,
+                    reserved: 0,
+                    buffer: abi::Buffer {
+                        buffer: &mut other,
+                        format: formats[1],
+                    },
+                },
+            ];
+            let mut token = core::ptr::null_mut();
+            if step == 0 {
+                assert_eq!(
+                    (descriptor.prepare_parameter.unwrap())(
+                        instance,
+                        2,
+                        &batch[0].buffer,
+                        &mut token
+                    ),
+                    0
+                );
+                (descriptor.discard_parameter.unwrap())(instance, token);
+                assert_eq!(
+                    long_property(descriptor, instance, REQUESTED_PARAMETER_SEQUENCE_ID),
+                    0
+                );
+            }
+            let prepare = descriptor.prepare_parameters.unwrap();
+            bg[5] = f32::NAN;
+            assert_eq!(
+                prepare(instance, batch.as_ptr(), 2, &mut token),
+                -abi::EINVAL
+            );
+            assert_eq!(
+                long_property(descriptor, instance, REQUESTED_PARAMETER_SEQUENCE_ID),
+                step as i64
+            );
+            bg[5] = 1.;
+            assert_eq!(prepare(instance, batch.as_ptr(), 2, &mut token), 0);
+            flat.fill(0.);
+            bg.fill(0.);
+            (descriptor.commit_parameter.unwrap())(instance, token);
+            assert_eq!(
+                long_property(descriptor, instance, ACTIVE_PARAMETER_SEQUENCE_ID),
+                step as i64
+            );
+            (descriptor.adopt_parameters.unwrap())(instance);
+            assert_eq!(
+                long_property(descriptor, instance, ACTIVE_PARAMETER_SEQUENCE_ID),
+                (step + 1) as i64
+            );
+            let addresses = AlgorithmInstance::<PixelCalibrationU16F32>::with_quiescent_state(
+                instance,
+                |plan, _| {
+                    assert_eq!(plan.flat(), expected);
+                    assert_eq!(plan.background(), [6., 5., 4., 3., 2., 1.]);
+                    [
+                        plan.flat().as_ptr().addr(),
+                        plan.background().as_ptr().addr(),
+                    ]
+                },
+            )
+            .unwrap();
+            if step < 2 {
+                slots[step] = addresses;
+            } else {
+                assert_eq!(addresses, slots[step % 2]);
+            }
+        }
+        assert_ne!(slots[0][0], slots[1][0]);
+        assert_ne!(slots[0][1], slots[1][1]);
+        (descriptor.cleanup.unwrap())(instance);
+    }
 }

@@ -214,12 +214,13 @@ struct Packet<T> {
 impl<T> Packet<T> {
     fn new(values: Vec<T>, extras: &[u32]) -> Self {
         let mut payload = values.into_boxed_slice();
-        let bytes = size_of_val(&*payload) as u32;
+        let bytes = size_of_val(&*payload) as u64;
         let mut chunk = Box::new(abi::SpaChunk {
             offset: 0,
             size: bytes,
-            stride: size_of::<T>() as i32,
+            stride: size_of::<T>() as i64,
             flags: 0,
+            reserved: 0,
         });
         let mut header = Box::new(abi::SpaMetaHeader {
             flags: 0,
@@ -1070,7 +1071,7 @@ fn padded_metadata_budget_precedes_duplicate_and_overlap_checks() {
     assert_eq!(process(&mut frames, &mut records), -abi::EINVAL); // Distinct records overlap.
 
     // Failed buffer admission leaves even the output chunk untouched.
-    assert_eq!(frames.difference.chunk.size, 2 * size_of::<f32>() as u32);
+    assert_eq!(frames.difference.chunk.size, 2 * size_of::<f32>() as u64);
     assert_eq!(&*frames.difference.payload, &[71.0, 71.0]);
     records[2].data = last;
     assert_eq!(process(&mut frames, &mut records), 0);

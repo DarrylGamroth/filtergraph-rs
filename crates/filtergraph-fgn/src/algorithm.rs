@@ -273,7 +273,7 @@ fn port_rate(
 
 fn decode_configuration<C>(
     config: &CStr,
-) -> Result<(C, DeploymentFormat, Option<String>, Option<String>), i32>
+) -> Result<(C, DeploymentFormat, Option<String>, Option<String>, usize), i32>
 where
     C: DeserializeOwned,
 {
@@ -299,12 +299,19 @@ where
     if object.remove("profiles").is_some() {
         return Err(abi::EINVAL);
     }
+    let parameter_buffers = object
+        .remove("parameter_buffers")
+        .map(serde_json::from_value::<usize>)
+        .transpose()
+        .map_err(|_| abi::EINVAL)?
+        .unwrap_or(2);
     let configuration = serde_json::from_value(value).map_err(|_| abi::EINVAL)?;
     Ok((
         configuration,
         DeploymentFormat { rate },
         reset_on_acquisition_generation,
         prime_on_input,
+        parameter_buffers,
     ))
 }
 
@@ -1677,6 +1684,9 @@ where
     D::ScalarProperties: FgnDeclarationProperties<D::Plan, D::Parameters>,
 {
     plans: DeclarationPlans<D>,
+    // Only the serial preparation callback touches this cache. Adoption,
+    // processing and discard never lock it or mutate published coefficients.
+    storage: std::sync::Mutex<filtergraph_algorithms::ParameterStorage>,
     workspace: UnsafeCell<MemberWorkspace<D::Workspace>>,
     portable_formats: Box<[AlgorithmFormat]>,
     fgn_formats: Box<[NdarrayFormat]>,
@@ -2111,8 +2121,13 @@ where
 
     fn instantiate(config: &CStr) -> Result<Self, i32> {
         let produced_sample_metadata = validate_declaration::<D>()?;
-        let (configuration, deployment, reset_on_acquisition_generation, prime_on_input) =
-            decode_configuration(config)?;
+        let (
+            configuration,
+            deployment,
+            reset_on_acquisition_generation,
+            prime_on_input,
+            parameter_buffers,
+        ) = decode_configuration(config)?;
         let prepared = D::prepare(configuration).map_err(|_| abi::EINVAL)?;
         let (plan, mut workspace, portable_formats) = prepared.into_parts();
         let acquisition_reset = reset_on_acquisition_generation
@@ -2206,7 +2221,7 @@ where
             })
             .collect::<Result<Vec<u8>, i32>>()?
             .into_boxed_slice();
-        let plans = DeclarationPlans::<D>::from_plan(plan)?;
+        let plans = DeclarationPlans::<D>::with_parameter_buffers(plan, parameter_buffers)?;
         let priming = prime_on_input
             .map(|name| {
                 // Constraint feedback is independent of measurement validity.
@@ -2264,6 +2279,11 @@ where
             produced_sample_metadata,
             acquisition_reset,
             plans,
+            storage: std::sync::Mutex::new(if parameter_buffers == 3 {
+                filtergraph_algorithms::ParameterStorage::triple_buffered()
+            } else {
+                Default::default()
+            }),
             priming,
             workspace: UnsafeCell::new(MemberWorkspace::Standalone(workspace)),
             portable_formats,
@@ -2381,7 +2401,8 @@ where
         // SAFETY: the same callback borrow covers the optional Header metadata.
         let sequence = unsafe { crate::header_sequence(buffer.buffer) }?;
         self.plans.prepare_parameter_with(sequence, |plan| {
-            D::prepare_parameter(plan, port, parameter)
+            let mut storage = self.storage.lock().map_err(|_| ())?;
+            D::prepare_parameter_with_storage(plan, port, parameter, &mut storage)
                 .ok_or(())?
                 .map_err(|_| ())
         })
@@ -2435,7 +2456,8 @@ where
         }
 
         self.plans.prepare_parameter_with(sequence, |plan| {
-            D::prepare_parameters(plan, assignments.as_slice()).map_err(|_| ())
+            let mut storage = self.storage.lock().map_err(|_| ())?;
+            D::prepare_parameters_with_storage(plan, &assignments, &mut storage).map_err(|_| ())
         })
     }
 
@@ -3013,17 +3035,18 @@ mod tests {
         let expected: [bool; LEN] = core::array::from_fn(|i| i % 2 == 0);
         let check = |storage: &mut [u8], offset: usize| {
             let mut chunk = abi::SpaChunk {
-                offset: offset as u32,
-                size: LEN as u32,
+                offset: offset as u64,
+                size: LEN as u64,
                 stride: 1,
                 flags: 0,
+                reserved: 0,
             };
             let mut data = abi::SpaData {
                 type_: 0,
                 flags: 0,
                 fd: -1,
                 mapoffset: 0,
-                maxsize: storage.len() as u32,
+                maxsize: storage.len() as u64,
                 data: storage.as_mut_ptr().cast(),
                 chunk: &mut chunk,
             };

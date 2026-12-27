@@ -363,6 +363,20 @@ where
         &self.y_coordinates
     }
 
+    pub(crate) fn with_owned_references(
+        &self,
+        references: Arc<[T]>,
+    ) -> Result<Self, ShackHartmannError> {
+        Self::new(
+            self.x_coordinates.clone(),
+            self.y_coordinates.clone(),
+            references,
+            self.pixel_thresholds.clone(),
+            self.flux_thresholds.clone(),
+            self.active.clone(),
+        )
+    }
+
     /// Returns pair-interleaved reference slopes.
     pub fn reference_slopes(&self) -> &[T] {
         &self.reference_slopes

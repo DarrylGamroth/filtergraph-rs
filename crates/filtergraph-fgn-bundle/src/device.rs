@@ -3,7 +3,7 @@ use filtergraph_fgn::abi::{self, GroupNode};
 use std::{ffi::c_void, panic::catch_unwind};
 
 type Port = [u64; 2]; // device address and byte extent
-type CopyDevice = unsafe extern "C" fn(u64, u64, u64, u32) -> i32;
+type CopyDevice = unsafe extern "C" fn(u64, u64, u64, u64) -> i32;
 type Submit = unsafe extern "C" fn(
     *mut c_void,
     u64,
@@ -40,7 +40,8 @@ unsafe extern "C" fn copy(
     let ([src, bytes], [dst, len]) = unsafe { (*inputs, *outputs) };
     if bytes != len
         || bytes == 0
-        || bytes > u32::MAX as u64
+        || src.checked_add(bytes).is_none()
+        || dst.checked_add(bytes).is_none()
         || bytes % 4 != 0
         || src == 0
         || dst == 0
@@ -48,7 +49,7 @@ unsafe extern "C" fn copy(
         return -abi::EINVAL;
     }
     // SAFETY: the host admits disjoint ranges and retains them until completion.
-    unsafe { transfer(stream, dst, src, bytes as u32) }
+    unsafe { transfer(stream, dst, src, bytes) }
 }
 
 #[cfg(feature = "cuda")]

@@ -1,18 +1,18 @@
 # FGN shared-library deployment
 
 The production bundle is a shared library of scientific declarations for the
-published PipeWireAO 4.0.1 or later
-`libpipewire-module-ndarray-filter-chain` host (FGN ABI 8).
-Rust supplies prepared numerical
-operations and the FGN adapter. PipeWire supplies the graph executor. No Rust
-graph compiler, scheduler, result provenance, or configuration provenance layer
-is required to load this library.
+PipeWireAO 5.x `libpipewire-module-ndarray-filter-chain` host (FGN ABI 9).
+Rust supplies prepared numerical operations and the FGN adapter. PipeWire
+supplies the graph executor. No Rust graph compiler, scheduler, result
+provenance, or configuration provenance layer is required to load this library.
 
-PipeWireAO_jll 4.0.1+0 supplies the released native host, modules and tools.
-The prepared metadata requirements extension is included in that release; no
-manual host patch or local source build is required. Native 3.x also reports
-ABI 8 and is incompatible. PipeWireAO 4.0.0 lacks the extension required by
-configuration-dependent scientific metadata requirements.
+The host and all plugins must use the same PipeWireAO 5.x SDK. ABI 9
+uses 64-bit SPA buffer capacities, offsets, chunk lengths and signed strides.
+Rebuild ABI 8 plugins before loading them. Dimensions and metadata sizes
+remain 32-bit. A host format must fit a Rust slice. Individual algorithms
+can impose tighter limits on dimensions, workspace or coefficient storage.
+Device operations with 32-bit transfer sizes reject larger payloads before
+invoking the driver.
 
 Build with `cargo build --release --locked -p filtergraph-fgn-bundle`.
 Use the absolute resulting library path in each filter-chain node:
@@ -69,6 +69,14 @@ are not software identity or scientific result provenance. Metadata, reset,
 commit, failure, and numerical behavior continue to follow the existing
 [declaration contract](algorithm-declaration-contract.md) and
 [property contract](scalar-property-contract.md).
+
+For ungrouped CPU declarations the serial parameter writer prepares a new
+plan in the inactive slot. Only that writer takes the storage mutex, for
+single updates and batches alike. Processing and adoption use the active
+plan and atomic slot states. The writer reclaims retired plans and can
+reuse coefficient arrays once no other plan owns them. A pending update
+can leave the writer without a free slot, in which case it returns
+`-EBUSY`. Preparation can allocate and copy data. Keep it off the data loop.
 
 To carry acquisition identity, exposure timing and reference timestamps through
 a chain, build the plugin with `--features filtergraph-fgn/preserve-acquisition-metadata`.
@@ -364,8 +372,8 @@ unconditionally publish the last command when the result is `None`.
 
 Each branch retains its correction. Duplicate, stale and corrupt arrivals
 are ignored. For buffers admitted by the host, the plugin also skips
-media gaps and empty or corrupt chunks independently per input. The stock
-PipeWireAO 4.0.13 module withdraws zero-length inputs. Its graph validator
+media gaps and empty or corrupt chunks independently per input. The
+PipeWireAO module withdraws zero-length inputs. Its graph validator
 can still reject a short nonempty payload or missing required metadata
 before the plugin sees the flags. Supply valid layout and metadata even
 on flagged buffers, or withdraw the port for that cycle.
@@ -470,7 +478,7 @@ execution-groups = true
 ```
 
 Leave the option out on released hosts that lack this extension. The
-ordinary ABI 8 entry point still works. The host runs ordinary callbacks
+ordinary ABI 9 entry point still works. The host runs ordinary callbacks
 when a plugin declines a candidate or exports no group hook.
 
 At first activation the host adopts startup changes and offers consecutive,
@@ -683,22 +691,22 @@ invalid layouts remain process errors. Direct Rust callers continue to
 receive the original `GemvError`.
 
 With `minimum_mean_pupil_intensity` configured, `pyramid-pupil-image-f32`
-rejects a mean at or below the floor. PipeWireAO 4.0.11 or later can
+rejects a mean at or below the floor. The host can
 withdraw every output for that cycle and retain the previous feedback.
 The next usable exposure uses the last accepted gain. Non-finite input,
 overflow and layout errors retain their process failure behavior. A rejected
 sample does not renew the receiver's command lease.
 
 `scc-pixel-residual-f32` rejects the graph sample when `pair-status` is
-priming or unrecognized, or when too few selected pixels are valid. In
-PipeWireAO 4.0.11, the graph withdraws every output from that cycle and
+priming or unrecognized, or when too few selected pixels are valid. The
+graph withdraws every output from that cycle and
 reports `SPA_FGN_PROCESS_RESULT_SAMPLE_REJECTED`. A later usable
 pair can publish normally. Buffer layout and storage failures still return
 negative errors. An invalid calibration fails preparation and leaves the
 active calibration in place.
 
 The descriptor sets `SPA_FGN_PROCESS_FLAG_SAMPLE_REJECTION` in the optional
-ABI 8 `process_flags` field. The callback returns `SPA_FGN_SAMPLE_REJECTED`
+ABI 9 `process_flags` field. The callback returns `SPA_FGN_SAMPLE_REJECTED`
 (`-ENODATA`) with zero output chunk sizes. Hosts that predate this extension
 treat that status as a process failure. Direct Rust calls retain the typed
 SCC errors and, for a complete pair with insufficient valid pixels, the
@@ -759,7 +767,7 @@ It is an optional control-path query, independent of plugin instances and
 processing. Example:
 
 ```json
-{"version":"0.3.4","git_commit":"<40-digit Git commit>","git_dirty":true}
+{"version":"0.4.0","git_commit":"<40-digit Git commit>","git_dirty":true}
 ```
 
 `version` is Cargo's package version. `git_commit` and `git_dirty` are captured
@@ -794,16 +802,23 @@ all declarations through the real C graph host. The C test uses synthetic inputs
 
 ## Verify against the native host
 
-Use a configured build of the public PipeWireAO 4.x sources, version 4.0.1
-or later. Run the declaration, metadata, shared-library identity, and
-installation checks from the repository root:
+Use matching PipeWireAO 5.x sources and a configured Meson build with SPA
+plugins enabled. The test checks the SDK major version, the header ABI and
+the shared library entry point. It also exercises wide offsets and lengths
+with sparse mappings in the native graph. The graph copies two floats at a
+time. Run these checks from the repository root.
 
 ```sh
 python3 scripts/test_fgn_declaration.py \
     --fgn-source /absolute/path/to/PipeWireAO \
     --fgn-build /absolute/path/to/PipeWireAO/build
 python3 scripts/test_fgn_release_panic.py
+python3 scripts/test_fgn_release_panic.py --blas
 ```
+
+Repeat the declaration command with `--no-default-features` to check the
+portable CPU backend. The release checks also verify the staged library
+and the embedded source identity.
 
 On a GPU host add `--cuda` to the declaration command to exercise the second
 shared library against the same C host. A host with
@@ -922,3 +937,50 @@ centroid processing for the dual controller. External feedback links, separate
 execution groups and runtime property updates are unsupported. An unsupported
 binding fails preparation without an implicit host fallback. Verify device
 execution and numerical parity on the target hardware before deployment.
+
+### Switching two resident parameter plans
+
+A parameter-only instance using `ParameterRuntime` exposes the runtime Long
+property `<node>:switch-parameter-generation`. Its readback counts adopted
+plans, independently of Header sequences. Load A and B through the ordinary
+ndarray port and confirm each adoption. With B active at generation 2, write
+3 to select A and 4 to return to B. Every accepted selection reuses the
+entire predecessor plan, including all its parameters. Treat the generation
+as local to this instance and discard its history across a restart.
+
+Wait for the expected generation and active parameter sequence before the
+next request. A successful Props call queues a request. At the frame boundary
+the host commits it, advancing the requested parameter sequence by one.
+Successful adoption advances the active sequence and generation. Read the
+same snapshot again after a lost acknowledgement. Replaying an old number
+cannot toggle the plan again. Check the output separately for delivery.
+
+The ordinary control owner must serialize writes. A fresh parameter
+preparation reclaims the predecessor, even if the new coefficients later
+fail validation. Finish rollback decisions before starting another upload.
+A discarded selection keeps both plans. Busy, stale, startup, overflow and
+failed-transition requests cannot replace the active plan. The separate
+mixed scalar and parameter runtime does not expose this operation.
+
+### Keeping a rollback plan through another upload
+
+The default is two buffers. Set `parameter_buffers = 3` in the parameter-only
+algorithm's FGN `config` to protect the first uploaded plan across further
+updates. Direct Rust users can construct `ParameterRuntime::triple_buffered`
+and `ParameterStorage::triple_buffered`. Storage-aware algorithms lazily
+cache up to three arrays per participating port. Budget separately for
+startup data, workspace and derived coefficients.
+
+After uploading A and B, prepare C on the serial owner. Frames continue on B.
+A failed or discarded preparation leaves A selectable and does not acknowledge
+C. A successful upload commits as usual at the next graph boundary. Wait for
+its active sequence. With C active, writing generation 4 to
+`switch-parameter-generation` selects A and pins C. Writing 5 switches back.
+Later uploads recycle the unprotected slot. This policy preserves the pinned
+plan across multiple refreshes. It does not select arbitrary buffer indices.
+
+There is still one outstanding transaction per instance. Wait for a busy
+preparation or adoption to finish before requesting rollback. Rejected
+workspace transitions still fault the instance. Deactivation and cleanup
+remain the recovery boundary. A third slot permits preparation during frame
+processing but does not isolate memory bandwidth.

@@ -1,6 +1,47 @@
 /* SPDX-License-Identifier: MIT */
 
 /* Included by the C graph-host test after its shared buffer helpers. */
+/* Only touch the low and high pages of each sparse mapping. */
+static void test_wide_copy_buffers(struct spa_fgn_graph *graph)
+{
+	const float values[] = { 3.0f, -7.0f };
+	const float guard[] = { 13.0f, 17.0f };
+	const uint64_t offset = (UINT64_C(1) << 32) + sizeof(guard);
+	const size_t capacity = offset + sizeof(values);
+	struct raw_test_buffer input, output;
+	struct spa_buffer *inputs[] = { &input.buffer };
+	struct spa_buffer *outputs[] = { &output.buffer };
+	unsigned char *src = mmap(NULL, capacity, PROT_READ | PROT_WRITE,
+			MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	unsigned char *dst = mmap(NULL, capacity, PROT_READ | PROT_WRITE,
+			MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+	assert(src != MAP_FAILED && dst != MAP_FAILED);
+	memcpy(src + offset, values, sizeof(values));
+	memcpy(dst + sizeof(guard), guard, sizeof(guard));
+	init_raw_buffer(&input, src, sizeof(values));
+	init_raw_buffer(&output, dst, sizeof(values));
+	input.data.maxsize = output.data.maxsize = capacity;
+	input.chunk.offset = output.chunk.offset = offset;
+	input.header.seq = 18;
+	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 1) == 0);
+	assert(output.header.seq == 18 && output.chunk.offset == offset);
+	assert(output.chunk.size == sizeof(values));
+	assert(memcmp(dst + offset, values, sizeof(values)) == 0);
+	assert(memcmp(dst + sizeof(guard), guard, sizeof(guard)) == 0);
+
+	/* A truncated input length would advertise only one of the two floats. */
+	memcpy(src, guard, sizeof(guard));
+	input.chunk.offset = 0;
+	input.chunk.size = (UINT64_C(1) << 32) + sizeof(float);
+	input.header.seq = 19;
+	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 1) == 0);
+	assert(output.header.seq == 19 && output.chunk.offset == offset);
+	assert(output.chunk.size == sizeof(guard));
+	assert(memcmp(dst + offset, guard, sizeof(guard)) == 0);
+	assert(munmap(dst, capacity) == 0);
+	assert(munmap(src, capacity) == 0);
+}
+
 static void test_ndarray_copy(const char *plugin)
 {
 	struct spa_fgn_graph *graph = NULL;
@@ -23,6 +64,7 @@ static void test_ndarray_copy(const char *plugin)
 	assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 1) == 0);
 	assert(memcmp(values, copied, sizeof(values)) == 0);
 	assert(output.header.seq == 17 && output.header.offset == 3);
+	test_wide_copy_buffers(graph);
 	assert(spa_fgn_graph_deactivate(graph) == 0);
 	spa_fgn_graph_free(graph);
 }

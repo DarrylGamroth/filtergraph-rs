@@ -146,8 +146,15 @@ impl ShackHartmannWeightedCentroidPlan {
         &self,
         values: &[f32],
     ) -> Result<Self, ShackHartmannWeightedCentroidError> {
+        self.with_owned_references(values.into())
+    }
+
+    pub(crate) fn with_owned_references(
+        &self,
+        values: alloc::sync::Arc<[f32]>,
+    ) -> Result<Self, ShackHartmannWeightedCentroidError> {
         Self::new(
-            self.sensing.with_reference_slopes(values)?,
+            self.sensing.with_owned_references(values)?,
             self.weight_bank(),
         )
     }
@@ -307,7 +314,7 @@ crate::filtergraph_algorithm! {
         parameters{
             subaperture_origins:u32[subaperture_count,2]="subaperture-origins",schema=crate::schemas::REGION_ORIGINS_V1,replace|plan,values|{plan.with_u32_subaperture_origins(values)};
             coordinates:f32[pixel_count,2]="coordinates",schema=crate::schemas::SHACK_HARTMANN_COORDINATES_V1,replace|plan,values|{plan.with_pair_interleaved_coordinates(values)};
-            reference_slopes:f32[subaperture_count,2]="reference-slopes",schema=crate::schemas::SHACK_HARTMANN_REFERENCE_SLOPES_V1,replace|plan,values|{plan.with_reference_slopes(values)};
+            reference_slopes:f32[subaperture_count,2]="reference-slopes",schema=crate::schemas::SHACK_HARTMANN_REFERENCE_SLOPES_V1,replace |plan, values, storage| { plan.with_owned_references(storage.copy(values)) };
             thresholds:f32[subaperture_count,2]="thresholds",schema=crate::schemas::SHACK_HARTMANN_THRESHOLDS_V1,replace|plan,values|{plan.with_pair_interleaved_thresholds(values)};
             active:bool[subaperture_count]="active",schema=crate::schemas::SHACK_HARTMANN_ACTIVE_V1,replace|plan,values|{plan.with_active(values)};
             weights:f32[subaperture_count,pixel_count]="weights",schema=crate::schemas::SHACK_HARTMANN_WEIGHTS_V1,replace|plan,values|{plan.with_weights(values)};

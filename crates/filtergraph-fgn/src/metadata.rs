@@ -1,4 +1,4 @@
-//! Native 4.x SPA record validation and transport-neutral scientific values.
+//! Native SPA record validation and transport-neutral scientific values.
 //!
 //! Names and layouts follow spa/buffer/meta.h. Descriptor storage belongs to the
 //! host; this module only reads descriptors and updates owned payload bytes.
@@ -499,6 +499,16 @@ mod tests {
 
     #[test]
     fn current_native_layouts_are_exact() {
+        assert_eq!(size_of::<abi::SpaChunk>(), 32);
+        assert_eq!(offset_of!(abi::SpaChunk, size), 8);
+        assert_eq!(offset_of!(abi::SpaChunk, stride), 16);
+        assert_eq!(offset_of!(abi::SpaChunk, flags), 24);
+        assert_eq!(offset_of!(abi::SpaChunk, reserved), 28);
+        assert_eq!(size_of::<abi::SpaData>(), 48);
+        assert_eq!(offset_of!(abi::SpaData, mapoffset), 16);
+        assert_eq!(offset_of!(abi::SpaData, maxsize), 24);
+        assert_eq!(offset_of!(abi::SpaData, data), 32);
+        assert_eq!(offset_of!(abi::SpaData, chunk), 40);
         assert_eq!(size_of::<abi::Format>(), 40);
         assert_eq!(size_of::<abi::SpaMetaAcquisitionIdentity>(), 40);
         assert_eq!(offset_of!(abi::SpaMetaAcquisitionIdentity, generation), 24);

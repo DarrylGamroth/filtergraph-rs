@@ -198,8 +198,15 @@ impl<T: MatrixElement> ShackHartmannRowReconstructionPlan<T> {
         &self,
         values: &[T],
     ) -> Result<Self, ShackHartmannRowReconstructionPreparationError> {
+        self.with_owned_references(values.into())
+    }
+
+    pub(crate) fn with_owned_references(
+        &self,
+        values: alloc::sync::Arc<[T]>,
+    ) -> Result<Self, ShackHartmannRowReconstructionPreparationError> {
         Self::new(
-            self.sensing.with_reference_slopes(values)?,
+            self.sensing.with_owned_references(values)?,
             self.reconstructor.clone(),
             self.block_rows,
         )
@@ -525,7 +532,7 @@ crate::filtergraph_algorithm! {
                 replace |plan, values| { plan.with_pair_interleaved_coordinates(values) };
             reference_slopes: f32 [subaperture_count, 2] = "reference-slopes",
                 schema = crate::schemas::SHACK_HARTMANN_REFERENCE_SLOPES_V1,
-                replace |plan, values| { plan.with_reference_slopes(values) };
+                replace |plan, values, storage| { plan.with_owned_references(storage.copy(values)) };
             thresholds: f32 [subaperture_count, 2] = "thresholds",
                 schema = crate::schemas::SHACK_HARTMANN_THRESHOLDS_V1,
                 replace |plan, values| { plan.with_pair_interleaved_thresholds(values) };

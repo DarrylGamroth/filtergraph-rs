@@ -180,7 +180,9 @@ fn detector_rejects_unrepresentable_geometry_before_allocating_image_history() {
         (0, 3),
         (2, 0),
         (usize::MAX, 2),
-        (1, u32::MAX as usize / 4 + 1),
+        // A packed f32 image of exactly 2^63 bytes exceeds a Rust slice.
+        (1 << 31, 1 << 30),
+        (u32::MAX as usize, u32::MAX as usize),
     ] {
         assert!(
             ChoppedDetectorDifferenceF32::prepare(ChoppedDetectorDifferenceF32Configuration {

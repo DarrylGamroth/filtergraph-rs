@@ -41,6 +41,36 @@ for the particular algorithm and configuration.
 | Julia | `welch-psd-f32` | Only Julia implements the streaming Welch spectrum. Its `pipewireao/welch-psd-f64/1` output carries Float64 values and cannot bind to a Rust Float32 port. |
 | Julia | `frame-delay-f32:metadata_mode` | Julia offers an opt-in `source-exposure` mode. Omit `metadata_mode` in shared graph configurations to use tick-aligned metadata on both backends. |
 
+### Reusable coefficient storage
+
+A parameter declaration requests private storage with an optional third
+argument in `replace |plan, values, storage|`. Use `storage.copy(values)`
+to acquire an owned FP32 array, then run the normal scientific validation
+and rebuild derived data. A detector readout can gather directly into
+acquisition order using its validated indices. Two-argument declarations
+keep their existing construction path. This changes no descriptor,
+format, sequence or host ABI.
+
+The native `PreparedAlgorithm` and the CPU FGN instance each keep one
+cache per instance. The first two replacements can provision two arrays
+per participating port. After that, `Arc::get_mut` allows a write only
+when the cache is the exclusive owner. Active, pending and retained
+clones stay immutable. If both cached arrays have other owners, the
+native caller receives a detached allocation. The cache stays bounded.
+Failure or discard releases the candidate. A batch prepares each port
+independently and publishes one complete plan. The FGN data loop never
+locks the cache. Its existing adoption and sequencing rules still apply.
+
+Eligible declarations include ordinary FP32 dense vector reconstruction,
+flat and background calibration for full images, rows and detector readout,
+SCC reference images and differences, Shack–Hartmann reference slopes,
+pyramid and Bi-O-edge reference signals, curvature references and Zernike
+reference pupil images. Compact, scaled and specialized reconstructor
+layouts keep their own constructors. Input loans end with preparation.
+Account for the retained startup plan and any derived data separately.
+A retained Rust plan clone protects its arrays. The FGN interface has no
+new rollback command.
+
 ### Complete-frame reconstruction
 
 Use `dense-vector-reconstructor-f32` for pyramid I4Q and SCC projections.

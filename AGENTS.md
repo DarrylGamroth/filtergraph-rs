@@ -1,7 +1,7 @@
 # Contributor guidance
 
 Keep numerical plans and workspaces transport-independent. The FGN adapter
-maps them to PipeWireAO ABI 8. The native host owns graph execution. Keep
+maps them to PipeWireAO 5.x FGN ABI 9. The native host owns graph execution. Keep
 instrument configurations, calibrations, and hardware qualification in the
 downstream deployment that owns them.
 

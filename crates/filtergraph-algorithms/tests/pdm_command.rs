@@ -316,13 +316,6 @@ fn slew_preserves_subnormal_commands_under_ftz_and_daz() {
         if mask == 0 { 0xffbf } else { mask }
     }
 
-    struct RestoreMxcsr(u32);
-    impl Drop for RestoreMxcsr {
-        fn drop(&mut self) {
-            set_mxcsr(self.0);
-        }
-    }
-
     macro_rules! check {
         ($float:ty, $mode:expr) => {{
             let tiny = <$float>::from_bits(1);
@@ -423,13 +416,13 @@ fn slew_preserves_subnormal_commands_under_ftz_and_daz() {
 
     const FTZ: u32 = 1 << 15;
     const DAZ: u32 = 1 << 6;
-    let original = RestoreMxcsr(mxcsr());
+    let original = std::mem::DropGuard::new(mxcsr(), set_mxcsr);
     let supported = mxcsr_mask();
     for mode in [0, FTZ, DAZ, FTZ | DAZ]
         .into_iter()
         .filter(|mode| mode & !supported == 0)
     {
-        set_mxcsr((original.0 & !(FTZ | DAZ)) | mode);
+        set_mxcsr((*original & !(FTZ | DAZ)) | mode);
         check!(f32, mode);
         check!(f64, mode);
         assert_eq!(mxcsr() & (FTZ | DAZ), mode);

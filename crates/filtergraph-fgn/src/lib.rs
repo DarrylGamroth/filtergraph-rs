@@ -37,6 +37,7 @@ pub use declaration::{DeclaredPlugin, ParameterBuffer, PluginDeclaration, Prepar
 pub use exposure_match::ExposureMatchF32;
 pub use parameter::{
     ACTIVE_PARAMETER_SEQUENCE_ID, ParameterRuntime, REQUESTED_PARAMETER_SEQUENCE_ID,
+    SWITCH_PARAMETER_GENERATION_ID,
 };
 pub use ports::{DataInput, DataOutput, ParameterInput};
 pub use properties::{
@@ -177,7 +178,7 @@ impl NdarrayFormat {
         });
         if elements
             .and_then(|elements| elements.checked_mul(size_of::<T>() as u64))
-            .is_none_or(|bytes| bytes > u64::from(u32::MAX))
+            .is_none_or(|bytes| bytes > isize::MAX as u64)
         {
             return Err(PropertyAdapterError::InvalidFormat);
         }
@@ -533,6 +534,17 @@ pub trait PlanStore: FgnProperties {
     fn from_plan(plan: Self::Plan) -> Result<Self, i32>
     where
         Self: Sized;
+
+    /// Select deployment storage. Only parameter-only runtimes support a third slot.
+    fn with_parameter_buffers(plan: Self::Plan, buffers: usize) -> Result<Self, i32>
+    where
+        Self: Sized,
+    {
+        if buffers != 2 {
+            return Err(abi::EINVAL);
+        }
+        Self::from_plan(plan)
+    }
 
     /// Return the complete plan selected for the current process call.
     fn active_plan(&self) -> &Self::Plan;
@@ -1723,6 +1735,12 @@ unsafe fn callback_buffer_regions(
     }
     // SAFETY: the chunk is non-null and belongs to this data descriptor.
     let chunk = unsafe { &*data.chunk };
+    if data.maxsize > isize::MAX as u64
+        || chunk.size > isize::MAX as u64
+        || chunk.offset > isize::MAX as u64
+    {
+        return Err(abi::EOVERFLOW);
+    }
     let offset = chunk.offset as usize;
     if offset > data.maxsize as usize {
         return Err(if mutable_output {
@@ -1844,6 +1862,12 @@ unsafe fn typed_buffer_view<T: NdarrayElement>(
     }
     // SAFETY: chunk is non-null and belongs to data.
     let chunk = unsafe { &*data.chunk };
+    if data.maxsize > isize::MAX as u64
+        || chunk.size > isize::MAX as u64
+        || chunk.offset > isize::MAX as u64
+    {
+        return Err(abi::EOVERFLOW);
+    }
     let bytes = elements.checked_mul(size_of::<T>()).ok_or(abi::EOVERFLOW)?;
     let end = (chunk.offset as usize)
         .checked_add(bytes)
@@ -1966,7 +1990,7 @@ unsafe fn finish_typed_output<T: NdarrayElement>(
             .chunk
             .as_mut()
             .expect("validated output chunk")
-            .size = view.bytes as u32;
+            .size = view.bytes as u64;
     }
     Ok(())
 }

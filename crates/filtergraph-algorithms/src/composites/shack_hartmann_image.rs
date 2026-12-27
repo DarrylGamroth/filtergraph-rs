@@ -307,14 +307,14 @@ where
         &self,
         reference_slopes: &[T],
     ) -> Result<Self, ShackHartmannImagePreparationError> {
-        self.with_measurement(ShackHartmannPlan::new(
-            self.measurement.x_coordinates().to_vec(),
-            self.measurement.y_coordinates().to_vec(),
-            reference_slopes.to_vec(),
-            self.measurement.pixel_thresholds().to_vec(),
-            self.measurement.flux_thresholds().to_vec(),
-            self.measurement.active().to_vec(),
-        )?)
+        self.with_owned_references(reference_slopes.into())
+    }
+
+    pub(crate) fn with_owned_references(
+        &self,
+        references: alloc::sync::Arc<[T]>,
+    ) -> Result<Self, ShackHartmannImagePreparationError> {
+        self.with_measurement(self.measurement.with_owned_references(references)?)
     }
 
     /// Replaces pair-interleaved pixel and flux thresholds.
@@ -624,8 +624,8 @@ crate::filtergraph_algorithm! {
                 };
             reference_slopes: f32 [subaperture_count, 2] = "reference-slopes",
                 schema = crate::schemas::SHACK_HARTMANN_REFERENCE_SLOPES_V1,
-                replace |plan, values| {
-                    plan.with_reference_slopes(values)
+                replace |plan, values, storage| {
+                    plan.with_owned_references(storage.copy(values))
                 };
             thresholds: f32 [subaperture_count, 2] = "thresholds",
                 schema = crate::schemas::SHACK_HARTMANN_THRESHOLDS_V1,

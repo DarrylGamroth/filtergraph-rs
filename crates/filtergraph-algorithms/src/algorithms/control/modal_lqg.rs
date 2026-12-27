@@ -136,7 +136,8 @@ impl ModalLqgPlan {
         }
         // The declaration's packed parameter is row-major [mode, coefficient].
         let mut coefficients = vec![0.0; values.len()];
-        for (mode, row) in values.chunks_exact(COEFFICIENT_COUNT).enumerate() {
+        let (rows, _) = values.as_chunks::<COEFFICIENT_COUNT>();
+        for (mode, row) in rows.iter().enumerate() {
             for (column, &value) in row.iter().enumerate() {
                 coefficients[column * self.mode_count + mode] = value;
             }

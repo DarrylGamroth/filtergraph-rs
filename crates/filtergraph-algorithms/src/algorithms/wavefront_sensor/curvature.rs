@@ -99,11 +99,14 @@ impl CurvatureCalibration {
     }
     /// Replace the finite row-major reference.
     pub fn with_reference(&self, v: &[f32]) -> Result<Self, CurvaturePairedSignalError> {
-        if v.len() != self.reference_signal.len() || !finite(v) {
+        self.with_owned_reference(v.into())
+    }
+    fn with_owned_reference(&self, v: Arc<[f32]>) -> Result<Self, CurvaturePairedSignalError> {
+        if v.len() != self.reference_signal.len() || !finite(&v) {
             return Err(CurvaturePairedSignalError::Configuration);
         }
         let mut c = self.clone();
-        c.reference_signal = v.into();
+        c.reference_signal = v;
         Ok(c)
     }
     /// Replace the finite positive branch scales.
@@ -486,7 +489,11 @@ crate::filtergraph_algorithm! {
         outputs{signal:f32[count]="signal",schema=crate::schemas::CURVATURE_PAIRED_SIGNAL_V1,metadata_from="image";}
         parameters{
             curvature_support:bool[rows,columns]="curvature-support",schema=crate::schemas::CURVATURE_PAIRED_SUPPORT_V1,replace|plan,values|{plan.with_support(values)};
-            reference_signal:f32[rows,columns]="reference-signal",schema=crate::schemas::CURVATURE_PAIRED_REFERENCE_SIGNAL_V1,replace|plan,values|{plan.with_reference(values)};
+            reference_signal:f32[rows,columns]="reference-signal",schema=crate::schemas::CURVATURE_PAIRED_REFERENCE_SIGNAL_V1,replace |plan, values, storage| {
+                let mut next = plan.clone();
+                next.calibration = plan.calibration.with_owned_reference(storage.copy(values))?;
+                Ok(next)
+            };
             branch_scales:f32[2]="branch-scales",schema=crate::schemas::CURVATURE_PAIRED_BRANCH_SCALES_V1,replace|plan,values|{plan.with_branch_scales(values)};
             calibration_signature:u64[1]="calibration-signature",schema=crate::schemas::CURVATURE_PAIRED_CALIBRATION_SIGNATURE_V1,replace|plan,values|{plan.with_calibration_signature(values)};
         }
@@ -537,7 +544,11 @@ crate::filtergraph_algorithm! {
         outputs{signal:f32[count]="signal",schema=crate::schemas::CURVATURE_PAIRED_SIGNAL_V1,metadata_from="channels";}
         parameters{
             curvature_support:bool[rows,columns]="curvature-support",schema=crate::schemas::CURVATURE_PAIRED_SUPPORT_V1,replace|plan,values|{plan.with_support(values)};
-            reference_signal:f32[rows,columns]="reference-signal",schema=crate::schemas::CURVATURE_PAIRED_REFERENCE_SIGNAL_V1,replace|plan,values|{plan.with_reference(values)};
+            reference_signal:f32[rows,columns]="reference-signal",schema=crate::schemas::CURVATURE_PAIRED_REFERENCE_SIGNAL_V1,replace |plan, values, storage| {
+                let mut next = plan.clone();
+                next.calibration = plan.calibration.with_owned_reference(storage.copy(values))?;
+                Ok(next)
+            };
             branch_scales:f32[2]="branch-scales",schema=crate::schemas::CURVATURE_PAIRED_BRANCH_SCALES_V1,replace|plan,values|{plan.with_branch_scales(values)};
             calibration_signature:u64[1]="calibration-signature",schema=crate::schemas::CURVATURE_PAIRED_CALIBRATION_SIGNATURE_V1,replace|plan,values|{plan.with_calibration_signature(values)};
         }

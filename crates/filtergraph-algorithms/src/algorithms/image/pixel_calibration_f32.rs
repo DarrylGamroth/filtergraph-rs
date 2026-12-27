@@ -137,9 +137,13 @@ crate::filtergraph_algorithm! {
         outputs { calibrated: f32 [rows, columns] = "calibrated", schema = crate::schemas::CALIBRATED_PIXELS_V1, metadata_from = "raw"; }
         parameters {
             flat: f32 [rows, columns] = "flat", schema = crate::schemas::FLAT_CALIBRATION_V1,
-                replace |plan, values| { plan.with_flat(values) };
+                replace |plan, values, storage| {
+                    PixelCalibrationPlan::new(storage.copy(values), plan.shared_background())
+                };
             background: f32 [rows, columns] = "background", schema = crate::schemas::BACKGROUND_CALIBRATION_V1,
-                replace |plan, values| { plan.with_background(values) };
+                replace |plan, values, storage| {
+                    PixelCalibrationPlan::new(plan.shared_flat(), storage.copy(values))
+                };
         }
         parameter_error = PixelCalibrationError;
         prepare |configuration| {

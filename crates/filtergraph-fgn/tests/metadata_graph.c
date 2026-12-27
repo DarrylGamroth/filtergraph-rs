@@ -1,12 +1,22 @@
 /* SPDX-License-Identifier: MIT */
-/* Native 4.x ABI admission and facts through two internal Rust copy nodes. */
+/* Native 5.x ABI admission and facts through two internal Rust copy nodes. */
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <spa/filter-graph/filter-graph-ndarray.h>
 
-_Static_assert(SPA_FGN_PLUGIN_ABI_VERSION == 8, "current FGN ABI");
+_Static_assert(SPA_FGN_PLUGIN_ABI_VERSION == 9, "current FGN ABI");
+_Static_assert(sizeof(struct spa_chunk) == 32, "chunk ABI");
+_Static_assert(offsetof(struct spa_chunk, size) == 8, "chunk length");
+_Static_assert(offsetof(struct spa_chunk, stride) == 16, "chunk stride");
+_Static_assert(offsetof(struct spa_chunk, flags) == 24, "chunk flags");
+_Static_assert(offsetof(struct spa_chunk, reserved) == 28, "chunk reserved");
+_Static_assert(sizeof(struct spa_data) == 48, "data ABI");
+_Static_assert(offsetof(struct spa_data, mapoffset) == 16, "mapping offset");
+_Static_assert(offsetof(struct spa_data, maxsize) == 24, "data capacity");
+_Static_assert(offsetof(struct spa_data, data) == 32, "data address");
+_Static_assert(offsetof(struct spa_data, chunk) == 40, "chunk address");
 _Static_assert(sizeof(struct spa_fgn_format) == 40, "format ABI");
 _Static_assert(sizeof(struct spa_fgn_port_info) == 40, "port ABI");
 _Static_assert(offsetof(struct spa_fgn_port_info, n_metas) == 24, "port metadata count");

@@ -194,13 +194,23 @@ crate::filtergraph_algorithm! {
         parameters {
             flat: f32 [detector_rows, detector_columns] = "flat",
                 schema = crate::schemas::FLAT_CALIBRATION_V1,
-                replace |plan, values| {
-                    plan.with_flat(values)
+                replace |plan, values, storage| {
+                    let packed = plan.pack_replacement(values, storage)?;
+                    Ok(DetectorReadoutCalibrationPlan {
+                        readout: plan.readout.clone(),
+                        calibration: PixelCalibrationPlan::new(packed, plan.calibration.shared_background())?,
+                        raw: PhantomData,
+                    })
                 };
             background: f32 [detector_rows, detector_columns] = "background",
                 schema = crate::schemas::BACKGROUND_CALIBRATION_V1,
-                replace |plan, values| {
-                    plan.with_background(values)
+                replace |plan, values, storage| {
+                    let packed = plan.pack_replacement(values, storage)?;
+                    Ok(DetectorReadoutCalibrationPlan {
+                        readout: plan.readout.clone(),
+                        calibration: PixelCalibrationPlan::new(plan.calibration.shared_flat(), packed)?,
+                        raw: PhantomData,
+                    })
                 };
         }
         parameter_error = DetectorReadoutCalibrationError;
@@ -267,6 +277,22 @@ pub struct DetectorReadoutCalibrationPlan<T, R> {
     readout: DetectorReadoutPlan,
     calibration: PixelCalibrationPlan<T, R>,
     raw: PhantomData<fn(R)>,
+}
+
+impl DetectorReadoutCalibrationPlan<f32, u16> {
+    fn pack_replacement(
+        &self,
+        values: &[f32],
+        storage: &mut crate::ParameterBuffers,
+    ) -> Result<alloc::sync::Arc<[f32]>, DetectorReadoutDataError> {
+        if values.len() != self.readout.detector_elements() {
+            return Err(DetectorReadoutDataError::DetectorExtent {
+                expected: self.readout.detector_elements(),
+                actual: values.len(),
+            });
+        }
+        Ok(storage.gather(values, self.readout.detector_indices()))
+    }
 }
 
 impl<T, R> DetectorReadoutCalibrationPlan<T, R>
