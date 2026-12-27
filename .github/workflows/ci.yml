@@ -68,7 +68,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_PROFILE_TEST_DEBUG: 0
       CARGO_INCREMENTAL: 0
-      PIPEWIREAO_REVISION: 0731fa21e2e3d9fb89e6048c26b1877b9be982ba # SDK 5.0.0
+      PIPEWIREAO_REVISION: 337bd2bb1623747af6822b1d9c7844525a6b12fe # SDK 5.0.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
