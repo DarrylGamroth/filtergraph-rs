@@ -463,15 +463,15 @@ where
             }
             workspace.reconstruction_pixels[pixel] = normalized;
         }
-        if let ReadoutAction::Project(matrix, _) = &action {
-            if let Err(error) = matrix.accumulate_group(
+        if let ReadoutAction::Project(matrix, _) = &action
+            && let Err(error) = matrix.accumulate_group(
                 &mut workspace.reconstructed,
                 &workspace.reconstruction_pixels,
                 info.ordinal,
-            ) {
-                workspace.abandon();
-                return Err(PyramidReadoutReconstructionError::Reconstruction(error));
-            }
+            )
+        {
+            workspace.abandon();
+            return Err(PyramidReadoutReconstructionError::Reconstruction(error));
         }
 
         if !info.sample.is_terminal() {

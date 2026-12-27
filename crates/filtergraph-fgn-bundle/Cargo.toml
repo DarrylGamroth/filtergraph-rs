@@ -2,6 +2,7 @@
 name = "filtergraph-fgn-bundle"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 description = "Production FGN bundle selected from portable FilterGraph declarations"
