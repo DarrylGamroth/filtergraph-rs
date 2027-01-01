@@ -129,7 +129,7 @@ where
         if output.len() != self.pdm_size {
             return Err(PdmCommandPowerLimitError::OutputExtent);
         }
-        if input.iter().any(|value| !value.is_finite()) {
+        if !crate::algorithms::all_finite(input) {
             return Err(PdmCommandPowerLimitError::NonFiniteInput);
         }
         if TypeId::of::<T>() == TypeId::of::<f32>() {

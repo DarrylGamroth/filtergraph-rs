@@ -388,9 +388,9 @@ fn stage_difference<T: MatrixElement>(
 ) -> Result<(), MatchedCalibrationDifferencingError> {
     for ((next, &value), &last) in staged.iter_mut().zip(current).zip(previous) {
         *next = value - last;
-        if !next.is_finite() {
-            return Err(MatchedCalibrationDifferencingError::NonFiniteCalculation);
-        }
+    }
+    if !crate::algorithms::all_finite(staged) {
+        return Err(MatchedCalibrationDifferencingError::NonFiniteCalculation);
     }
     Ok(())
 }
@@ -432,6 +432,9 @@ fn validate_finite<T>(
 where
     T: MatrixElement,
 {
+    if crate::algorithms::all_finite(values) {
+        return Ok(());
+    }
     if let Some(index) = values.iter().position(|value| !value.is_finite()) {
         return Err(MatchedCalibrationDifferencingError::NonFiniteInput { input, index });
     }

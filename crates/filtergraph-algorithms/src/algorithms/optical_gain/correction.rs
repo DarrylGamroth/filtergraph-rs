@@ -204,12 +204,20 @@ where
                 actual: output.len(),
             });
         }
-        for (mode, input) in input.iter().enumerate() {
-            if !input.is_finite() {
-                return Err(OpticalGainCorrectionError::NonFiniteInput { mode });
-            }
-            if !(*input * self.reciprocal_corrections[mode]).is_finite() {
-                return Err(OpticalGainCorrectionError::NonFiniteOutput { mode });
+        // Preserve the first failing mode and input/output precedence
+        // while letting the normal validation pass vectorize.
+        let finite = input
+            .iter()
+            .zip(self.reciprocal_corrections.iter())
+            .fold(true, |valid, (&x, &gain)| valid & (x * gain).is_finite());
+        if !finite {
+            for (mode, input) in input.iter().enumerate() {
+                if !input.is_finite() {
+                    return Err(OpticalGainCorrectionError::NonFiniteInput { mode });
+                }
+                if !(*input * self.reciprocal_corrections[mode]).is_finite() {
+                    return Err(OpticalGainCorrectionError::NonFiniteOutput { mode });
+                }
             }
         }
         for ((destination, input), reciprocal) in output

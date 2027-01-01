@@ -446,7 +446,7 @@ impl<T: MatrixElement + NumCast + 'static> PdmCommandPlan<T> {
         if !self.workspace_is_compatible(workspace) {
             return Err(PdmCommandError::WorkspaceExtent);
         }
-        if input.requested.iter().any(|value| !value.is_finite()) {
+        if !crate::algorithms::all_finite(input.requested) {
             return Err(PdmCommandError::NonFiniteInput);
         }
         let optimized = if let Some(optimization) = &self.stroke_optimization {
@@ -482,10 +482,10 @@ impl<T: MatrixElement + NumCast + 'static> PdmCommandPlan<T> {
             } else {
                 num_traits::clamp(requested, lower, upper)
             };
-            if !current.is_finite() {
-                return Err(PdmCommandError::NonFiniteOutput);
-            }
             workspace.next_current[index] = current;
+        }
+        if !crate::algorithms::all_finite(&workspace.next_current) {
+            return Err(PdmCommandError::NonFiniteOutput);
         }
         workspace
             .constraint_scratch
@@ -505,10 +505,10 @@ impl<T: MatrixElement + NumCast + 'static> PdmCommandPlan<T> {
             } else {
                 num_traits::clamp(current, lower, upper)
             };
-            if !demanded.is_finite() {
-                return Err(PdmCommandError::NonFiniteOutput);
-            }
             workspace.constraint_scratch[index] = demanded;
+        }
+        if !crate::algorithms::all_finite(&workspace.constraint_scratch) {
+            return Err(PdmCommandError::NonFiniteOutput);
         }
         self.apply_stroke_and_power_limits(workspace)?;
         for ((feedback, requested), demanded) in workspace
@@ -518,9 +518,9 @@ impl<T: MatrixElement + NumCast + 'static> PdmCommandPlan<T> {
             .zip(workspace.constraint_scratch.iter())
         {
             *feedback = *requested - *demanded;
-            if !feedback.is_finite() {
-                return Err(PdmCommandError::NonFiniteOutput);
-            }
+        }
+        if !crate::algorithms::all_finite(&workspace.projection_scratch) {
+            return Err(PdmCommandError::NonFiniteOutput);
         }
         output
             .demanded

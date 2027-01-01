@@ -32,3 +32,9 @@ pub use physical_offset_reference::*;
 pub use scc::*;
 pub use vector::*;
 pub use wavefront_sensor::*;
+
+// The common case is a complete, finite frame. A non-short-circuit
+// reduction lets the compiler check several elements at once.
+fn all_finite<T: num_traits::Float>(values: &[T]) -> bool {
+    values.iter().fold(true, |valid, x| valid & x.is_finite())
+}

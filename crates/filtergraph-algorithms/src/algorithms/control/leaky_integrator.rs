@@ -276,10 +276,7 @@ where
         input: &[T],
         workrange: Range<usize>,
     ) -> Result<(), LeakyIntegratorError> {
-        if input[workrange.clone()]
-            .iter()
-            .any(|value| !value.is_finite())
-        {
+        if !crate::algorithms::all_finite(&input[workrange.clone()]) {
             return Err(LeakyIntegratorError::NonFiniteInput);
         }
         if self.closed {
@@ -291,10 +288,7 @@ where
             workspace.next_state[workrange.clone()]
                 .copy_from_slice(&workspace.state[workrange.clone()]);
         }
-        if workspace.next_state[workrange.clone()]
-            .iter()
-            .any(|value| !value.is_finite())
-        {
+        if !crate::algorithms::all_finite(&workspace.next_state[workrange.clone()]) {
             workspace.next_state[workrange.clone()]
                 .copy_from_slice(&workspace.state[workrange.clone()]);
             return Err(LeakyIntegratorError::NonFiniteOutput);

@@ -106,7 +106,7 @@ impl AlgorithmPlan for VectorLinearCombinationPlan {
         {
             return Err(VectorLinearCombinationError::DimensionMismatch);
         }
-        if left.iter().chain(right).any(|v| !v.is_finite()) {
+        if !super::all_finite(left) || !super::all_finite(right) {
             return Err(VectorLinearCombinationError::NonFiniteInput);
         }
         for (candidate, (&l, &r)) in workspace
@@ -116,7 +116,7 @@ impl AlgorithmPlan for VectorLinearCombinationPlan {
         {
             *candidate = num_traits::Float::mul_add(self.left_scale, l, self.right_scale * r);
         }
-        if workspace.candidate_output.iter().any(|v| !v.is_finite()) {
+        if !super::all_finite(&workspace.candidate_output) {
             return Err(VectorLinearCombinationError::NonFiniteOutput);
         }
         output.copy_from_slice(&workspace.candidate_output);

@@ -149,7 +149,7 @@ impl<T: Float> AlgorithmPlan for LocalFilterBankPlan<T> {
         if output.len() != layout.outputs || y.len() != layout.outputs {
             return Err(GemvError::OutputExtent);
         }
-        if !input.iter().all(|v| v.is_finite()) {
+        if !crate::algorithms::all_finite(input) {
             return Err(GemvError::NonFiniteInput);
         }
         y.fill(T::zero());
@@ -164,6 +164,7 @@ impl<T: Float> AlgorithmPlan for LocalFilterBankPlan<T> {
             let (weights, next) = coefficients.split_at(width * rank);
             coefficients = next;
             match rank {
+                1 => block.copy_from_slice(&lanes(weights.as_chunks::<1>().0, indices, input)),
                 8 => block.copy_from_slice(&lanes(weights.as_chunks::<8>().0, indices, input)),
                 4 => block.copy_from_slice(&lanes(weights.as_chunks::<4>().0, indices, input)),
                 _ => {
@@ -176,7 +177,7 @@ impl<T: Float> AlgorithmPlan for LocalFilterBankPlan<T> {
                 }
             }
         }
-        if !y.iter().all(|v| v.is_finite()) {
+        if !crate::algorithms::all_finite(y) {
             return Err(GemvError::NonFiniteOutput);
         }
         output.copy_from_slice(y);
