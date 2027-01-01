@@ -319,7 +319,7 @@ pub use device::DeviceStage;
 fn enqueue_step(
     stream: &Arc<Stream>,
     stage: &CudaGroupStage,
-    step: Step<'_>,
+    step: &Step<'_>,
     gemv: Option<&GroupGemv>,
     mut dependencies: Option<&mut CaptureDependencies>,
 ) -> Result<(), Error> {
@@ -335,13 +335,13 @@ fn enqueue_step(
         Ok(())
     };
     let kernel_count = step.kernels.len();
-    for (index, (kernel, grid, arguments)) in step.kernels.into_iter().enumerate() {
+    for (index, (kernel, grid, arguments)) in step.kernels.iter().enumerate() {
         enqueue_products(index)?;
         #[cfg(feature = "cutile")]
         if let CudaGroupStage::Dense(dense) = stage {
-            dense.enqueue_group_tile(stream, &arguments)?;
+            dense.enqueue_group_tile(stream, arguments)?;
         }
-        arguments.launch_grid(kernel, grid, stream)?;
+        arguments.launch_grid(kernel, *grid, stream)?;
         // Whole-image normalization reads only the previous gain.
         // Its second kernel never modifies the normalized pixels.
         if index == 0
@@ -715,7 +715,9 @@ impl Boundary {
         }
         let readback = self.readback.as_mut().expect("prepared readback");
         readback.prepare(stream, &self.status, &sources)?;
-        capture(stream, || {
+        let mut enqueue = |events: Option<&crate::timing::Events>| {
+            let mark = |step, edge| events.map_or(Ok(()), |events| events.mark(stream, step, edge));
+            mark(0, 0)?;
             // SAFETY: The validated root determines both spans. Each status
             // operand points at one word of this retained allocation.
             unsafe {
@@ -734,14 +736,16 @@ impl Boundary {
                     stream,
                 )?;
             }
+            mark(0, 1)?;
             let mut dependencies = gemvs
                 .parallel
                 .then(|| CaptureDependencies::new(stream))
                 .transpose()?;
-            for (index, (node, step)) in nodes.iter().zip(steps).enumerate() {
+            for (index, (node, step)) in nodes.iter().zip(&steps).enumerate() {
                 if let Some(dependencies) = &dependencies {
                     dependencies.before_node(&node.inputs)?;
                 }
+                mark(index + 2, 0)?;
                 if phase.initial
                     && let Some([address, count]) = step.feedback
                 {
@@ -765,6 +769,7 @@ impl Boundary {
                     gemvs.get(index),
                     dependencies.as_mut(),
                 )?;
+                mark(index + 2, 1)?;
                 if let Some(dependencies) = &mut dependencies {
                     dependencies.after_node()?;
                 }
@@ -772,8 +777,19 @@ impl Boundary {
             if let Some(dependencies) = &dependencies {
                 dependencies.join()?;
             }
-            readback.enqueue(stream, &self.status, &sources)
-        })
+            mark(1, 0)?;
+            readback.enqueue(stream, &self.status, &sources)?;
+            mark(1, 1)?;
+            Ok(())
+        };
+        let mut graph = capture(stream, || enqueue(None))?;
+        // Each logical node has its own step. Layout 1 denotes an unfused prefix.
+        if let Some(events) = crate::timing::Events::prepare_steps(stream.context(), nodes.len(), 1)
+        {
+            let sampled = capture(stream, || enqueue(Some(&events)))?;
+            graph.instrument(sampled, events);
+        }
+        Ok(graph)
     }
 }
 
@@ -1423,6 +1439,7 @@ impl CudaExecutionGroup {
         let submission = submission
             .and_then(|()| unsafe { p.graphs[mode * PHASES.len() + self.phase].launch() });
         let completion = self.stream.synchronize();
+        crate::timing::synchronized();
         if let Err(error) = completion.and(submission) {
             self.faulted = true;
             return Err(error.into());
