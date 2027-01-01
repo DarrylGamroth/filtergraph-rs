@@ -297,6 +297,8 @@ where
         if TypeId::of::<T>() == TypeId::of::<f32>() {
             let gain = stroke_gain(
                 self.limits.len(),
+                super::rounded_limits::initial_stroke_gain,
+                |start, _| start..self.limits.len(),
                 |i| {
                     let limit = &self.limits[i];
                     (

@@ -8,7 +8,7 @@ const LEAST_SUBNORMAL: f64 = f64::from_bits((1023_u64 - 149) << 52);
 const SUBNORMAL_UNITS: f64 = f64::from_bits((1023_u64 + 149) << 52);
 
 #[inline]
-fn widen(value: f32) -> f64 {
+pub(super) fn widen(value: f32) -> f64 {
     let bits = value.to_bits();
     if bits & 0x7f80_0000 == 0 {
         let magnitude = f64::from(bits & 0x007f_ffff) * LEAST_SUBNORMAL;
@@ -216,7 +216,7 @@ pub fn stroke_product(value: f32, gain: f64, fused: impl Fn(f64, f64, f64) -> f6
     rounded
 }
 
-fn stroke_exceeds(first: f64, second: f64, limit: f64) -> bool {
+pub(super) fn stroke_exceeds(first: f64, second: f64, limit: f64) -> bool {
     let difference = (first - second).abs();
     if difference != limit {
         return difference > limit;
@@ -289,6 +289,7 @@ fn opposite_sign_gain(
 
 fn refine_stroke(
     len: usize,
+    candidates: impl Fn(usize, f64) -> core::ops::Range<usize> + Copy,
     edge: impl Fn(usize) -> Edge,
     mut gain: f64,
     passes: usize,
@@ -296,24 +297,29 @@ fn refine_stroke(
 ) -> (f64, bool) {
     for _ in 0..passes {
         let previous = gain;
-        for i in 0..len {
-            let values = edge(i);
-            let (first, second, limit) = (widen(values.0), widen(values.1), widen(values.2));
-            let margin = (first.abs() + second.abs()) * f64::from(f32::EPSILON);
-            if gain * ((first - second).abs() + margin) + 2.0 * LEAST_SUBNORMAL <= limit {
-                continue;
+        let mut end = 0;
+        while end < len {
+            let range = candidates(end, gain);
+            end = range.end;
+            for i in range {
+                let values = edge(i);
+                let (first, second, limit) = (widen(values.0), widen(values.1), widen(values.2));
+                let margin = (first.abs() + second.abs()) * f64::from(f32::EPSILON);
+                if gain * ((first - second).abs() + margin) + 2.0 * LEAST_SUBNORMAL <= limit {
+                    continue;
+                }
+                let (first_output, second_output) = rounded_edge(values, gain, fused);
+                if !stroke_exceeds(widen(first_output), widen(second_output), limit) {
+                    continue;
+                }
+                gain = if first.is_sign_negative() != second.is_sign_negative() {
+                    opposite_sign_gain(values, first_output, second_output, fused)
+                } else if first.abs() > second.abs() {
+                    rounding_gain(first, first_output, fused)
+                } else {
+                    rounding_gain(second, second_output, fused)
+                };
             }
-            let (first_output, second_output) = rounded_edge(values, gain, fused);
-            if !stroke_exceeds(widen(first_output), widen(second_output), limit) {
-                continue;
-            }
-            gain = if first.is_sign_negative() != second.is_sign_negative() {
-                opposite_sign_gain(values, first_output, second_output, fused)
-            } else if first.abs() > second.abs() {
-                rounding_gain(first, first_output, fused)
-            } else {
-                rounding_gain(second, second_output, fused)
-            };
         }
         if gain == previous {
             return (gain, true);
@@ -322,12 +328,8 @@ fn refine_stroke(
     (gain, false)
 }
 
-/// Find a stroke-limiting gain from finite Float32 endpoints and edge bounds.
-pub fn stroke_gain(
-    len: usize,
-    edge: impl Fn(usize) -> Edge + Copy,
-    fused: impl Fn(f64, f64, f64) -> f64 + Copy,
-) -> f64 {
+/// Evaluate the initial ratios in edge order, including ties at unit gain.
+pub(super) fn initial_stroke_gain(len: usize, edge: impl Fn(usize) -> Edge) -> (f64, bool) {
     let mut gain = 1.0;
     let mut needs_correction = false;
     for i in 0..len {
@@ -336,17 +338,33 @@ pub fn stroke_gain(
         let difference = (first - second).abs();
         if difference * gain > limit {
             if limit == 0.0 {
-                return 0.0;
+                return (0.0, false);
             }
             gain = limit / difference;
         } else if gain == 1.0 && difference == limit {
             needs_correction |= stroke_exceeds(first, second, limit);
         }
     }
+    (gain, needs_correction)
+}
+
+/// Refine the gain against the stored Float32 endpoints. A candidate range
+/// can skip a prefix only if no skipped edge would change the current gain.
+pub fn stroke_gain<E: Fn(usize) -> Edge + Copy>(
+    len: usize,
+    initial: impl FnOnce(usize, E) -> (f64, bool),
+    candidates: impl Fn(usize, f64) -> core::ops::Range<usize> + Copy,
+    edge: E,
+    fused: impl Fn(f64, f64, f64) -> f64 + Copy,
+) -> f64 {
+    let (gain, needs_correction) = initial(len, edge);
+    if gain == 0.0 {
+        return 0.0;
+    }
     if gain == 1.0 && !needs_correction {
         return gain;
     }
-    let (gain, feasible) = refine_stroke(len, edge, gain, 8, fused);
+    let (gain, feasible) = refine_stroke(len, candidates, edge, gain, 8, fused);
     if feasible {
         return gain;
     }
@@ -372,7 +390,7 @@ pub fn stroke_gain(
         let mut upper = gain;
         for fraction in [1.0 / 64.0, 1.0 / 16.0, 0.25, 0.5, 0.75] {
             let candidate = upper.min(gain - fraction * (gain - safe_gain));
-            let (refined, feasible) = refine_stroke(len, edge, candidate, 4, fused);
+            let (refined, feasible) = refine_stroke(len, candidates, edge, candidate, 4, fused);
             if feasible {
                 return safe_gain.max(refined);
             }

@@ -190,6 +190,123 @@ pub fn pdm_power_gain_f32(
     }
 }
 
+// All eight warps need the same gain and the same candidate before the
+// next ordered correction. Only the warp minima cross shared memory.
+#[expect(
+    unsafe_code,
+    reason = "CUDA Oxide exposes shared storage through raw pointers"
+)]
+#[inline(always)]
+fn reduce_warp_minima(lane: usize, value: f64) -> f64 {
+    static mut MINIMA: cuda_device::SharedArray<f64, 8> = cuda_device::SharedArray::UNINIT;
+    // SAFETY: exactly eight warps participate. Each leader owns one entry.
+    // The barriers separate writes from reads, including across reductions.
+    let values = unsafe { cuda_device::SharedArray::as_raw_mut_ptr(&raw mut MINIMA) };
+    if lane % 32 == 0 {
+        unsafe { values.add(lane / 32).write(value) };
+    }
+    thread::sync_threads();
+    let mut result = f64::MAX;
+    for warp in 0..8 {
+        result = result.min(unsafe { values.add(warp).read() });
+    }
+    thread::sync_threads();
+    result
+}
+
+#[inline(always)]
+fn block_min(lane: usize, value: f64) -> f64 {
+    reduce_warp_minima(lane, warp::reduce_min_f64(value))
+}
+
+// Keep the first violating edge in scan order. A warp with no
+// violation contributes the sentinel 256. No floating-point arithmetic
+// is needed in the common case of a whole tile of feasible edges.
+#[expect(
+    unsafe_code,
+    reason = "CUDA Oxide exposes shared storage through raw pointers"
+)]
+#[inline(always)]
+fn first_candidate(lane: usize, binds: bool) -> usize {
+    static mut FIRST: cuda_device::SharedArray<u32, 8> = cuda_device::SharedArray::UNINIT;
+    let mask = warp::ballot(binds);
+    // SAFETY: one writer per warp. All lanes reach both barriers, so
+    // each tile finishes reading shared indices before the next write.
+    let indices = unsafe { cuda_device::SharedArray::as_raw_mut_ptr(&raw mut FIRST) };
+    if lane % 32 == 0 {
+        let index = if mask == 0 {
+            256
+        } else {
+            lane as u32 + mask.trailing_zeros()
+        };
+        unsafe { indices.add(lane / 32).write(index) };
+    }
+    thread::sync_threads();
+    let mut first = 256;
+    for i in 0..8 {
+        first = first.min(unsafe { indices.add(i).read() });
+    }
+    thread::sync_threads();
+    first as usize
+}
+
+// Every ordered update picks a rounded ratio no greater than
+// the incoming gain. Keep the two smallest distinct ratios and one edge
+// attaining the minimum, to check whether its update is inevitable.
+#[inline(always)]
+fn initial_gain(
+    lane: usize,
+    len: usize,
+    edge: impl Fn(usize) -> (f32, f32, f32) + Copy,
+) -> (f64, bool) {
+    use rounded_limits::{stroke_exceeds, widen};
+    let mut ratio = 1.0;
+    let mut next = 1.0;
+    let mut limiting_difference = 0.0;
+    let mut limiting_bound = 0.0;
+    let mut needs_correction = false;
+    let mut i = lane;
+    while i < len {
+        let (a, b, limit) = edge(i);
+        let (a, b, limit) = (widen(a), widen(b), widen(limit));
+        let difference = (a - b).abs();
+        if difference > limit {
+            let candidate = if limit == 0.0 {
+                0.0
+            } else {
+                limit / difference
+            };
+            if candidate < ratio {
+                next = ratio;
+                ratio = candidate;
+                limiting_difference = difference;
+                limiting_bound = limit;
+            } else if candidate > ratio {
+                next = f64::min(next, candidate);
+            }
+        } else if difference == limit {
+            needs_correction |= stroke_exceeds(a, b, limit);
+        }
+        i += 256;
+    }
+    let gain = block_min(lane, ratio);
+    if gain == 1.0 {
+        return (gain, first_candidate(lane, needs_correction) < 256);
+    }
+    if gain == 0.0 {
+        return (0.0, false);
+    }
+    // The smallest possible incoming gain above the minimum is either
+    // the next distinct ratio or one. If even that gain binds, every
+    // larger gain binds too. Otherwise respect the ordered product test.
+    let higher = block_min(lane, if ratio == gain { next } else { ratio });
+    let binds = ratio == gain && limiting_difference * higher > limiting_bound;
+    if first_candidate(lane, binds) < 256 {
+        return (gain, false);
+    }
+    rounded_limits::initial_stroke_gain(len, edge)
+}
+
 #[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
 pub fn pdm_stroke_gain_f32(
@@ -199,21 +316,48 @@ pub fn pdm_stroke_gain_f32(
     mut gain: DisjointSlice<f64>,
     status: &[DeviceAtomicU32],
 ) {
-    let Some(gain) = gain.get_mut(thread::index_1d()) else {
-        return;
-    };
-    if input.iter().any(|value| !value.is_finite()) {
+    let index = thread::index_1d();
+    let lane = thread::threadIdx_x() as usize;
+    // Validate all commands, including actuators outside the edge list.
+    let mut invalid = false;
+    for tile in input.chunks(256) {
+        invalid |= tile.get(lane).is_some_and(|x| !x.is_finite());
+    }
+    if invalid {
         status[0].store(1, Relaxed);
+    }
+    thread::sync_threads();
+    if status[0].load(Relaxed) != u32::MAX {
         return;
     }
-    *gain = rounded_limits::stroke_gain(
+    let edge = |i: usize| {
+        let [first, second] = edges[i];
+        (input[first as usize], input[second as usize], limits[i])
+    };
+    // After an ordered update later edges must be retested at the new gain.
+    // A nonbinding block advances the scan with an empty range.
+    let value = rounded_limits::stroke_gain(
         edges.len(),
-        |i| {
-            let [first, second] = edges[i];
-            (input[first as usize], input[second as usize], limits[i])
+        |len, edge| initial_gain(lane, len, edge),
+        |base, gain| {
+            let i = base + lane;
+            let binds = i < edges.len() && {
+                use rounded_limits::{stroke_exceeds, stroke_product, widen};
+                let (a, b, bound) = edge(i);
+                let rounded = |v| widen(stroke_product(v, gain, fused_multiply_add));
+                stroke_exceeds(rounded(a), rounded(b), widen(bound))
+            };
+            let index = first_candidate(lane, binds);
+            let start = (base + index).min(edges.len());
+            let end = start + usize::from(index < 256);
+            start..end
         },
+        edge,
         fused_multiply_add,
     );
+    if let Some(out) = gain.get_mut(index) {
+        *out = value;
+    }
 }
 
 #[launch_contract(domain = 1, block = (256, 1, 1))]

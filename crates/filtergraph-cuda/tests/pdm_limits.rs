@@ -104,6 +104,124 @@ fn stroke_limit_bounds_rounded_endpoints_and_replaces_adjacency_limits() {
 
 #[test]
 #[ignore = "requires a CUDA device"]
+fn stroke_checks_full_warps_and_tail_in_edge_order() {
+    let edges: Vec<_> = (0..65).map(|i| (2 * i, 2 * i + 1)).collect();
+    let limits = [0.8027746_f32; 65];
+    let plan = InterActuatorStrokeLimitPlan::from_edges_and_limits(130, &edges, &limits).unwrap();
+    let mut graph = CudaPdmLimit::inter_actuator_stroke(0, &plan).unwrap();
+    let mut expected = [0.0; 130];
+    let mut actual = expected;
+    for index in [0, 31, 32, 63, 64] {
+        let mut command = [0.0; 130];
+        command[2 * index] = -9.891732;
+        command[2 * index + 1] = -9.086007;
+        plan.process(&mut expected, &mut NoWorkspace, &command)
+            .unwrap();
+        graph.upload_input(&command).unwrap();
+        graph.process().unwrap();
+        graph.download_output(&mut actual).unwrap();
+        assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+        assert!(
+            (f64::from(actual[2 * index]) - f64::from(actual[2 * index + 1])).abs()
+                <= f64::from(limits[index])
+        );
+        command[129] = f32::INFINITY;
+        graph.upload_input(&command).unwrap();
+        assert!(matches!(
+            graph.process(),
+            Err(Error::InterActuatorStrokeLimit(
+                InterActuatorStrokeLimitError::NonFiniteInput
+            ))
+        ));
+        graph.download_output(&mut actual).unwrap();
+        assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn stroke_votes_preserve_order_across_warps_and_blocks() {
+    // Actuator 515 is not connected but must still be validated.
+    let edges: Vec<_> = (0..257).map(|i| (2 * i, 2 * i + 1)).collect();
+    let mut limits = vec![1.0; edges.len()];
+    let mut plan =
+        InterActuatorStrokeLimitPlan::from_edges_and_limits(516, &edges, &limits).unwrap();
+    let mut graph = CudaPdmLimit::inter_actuator_stroke(0, &plan).unwrap();
+    let mut actual = [0.0; 516];
+    let mut expected = actual;
+    let mut input = [0.0; 516];
+    for step in 0..6 {
+        limits.fill(1.0);
+        input.fill(0.0);
+        for (i, &(a, b)) in edges.iter().enumerate() {
+            input[a] = 1.0;
+            if step == 0 {
+                limits[i] = 1.0 - (i + 1) as f32 / 512.0;
+            } else if [31, 32, 223, 255, 256][step - 1] == i {
+                input[a] = -9.891732;
+                input[b] = -9.086007;
+                limits[i] = 0.8027746;
+            }
+        }
+        plan = plan.with_max_differences(&limits).unwrap();
+        graph.replace_max_differences(&limits).unwrap();
+        plan.process(&mut expected, &mut NoWorkspace, &input)
+            .unwrap();
+        graph.upload_input(&input).unwrap();
+        graph.process().unwrap();
+        graph.download_output(&mut actual).unwrap();
+        assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+        for (&(a, b), &limit) in edges.iter().zip(&limits) {
+            assert!((f64::from(actual[a]) - f64::from(actual[b])).abs() <= f64::from(limit));
+        }
+        input[515] = f32::NAN;
+        graph.upload_input(&input).unwrap();
+        assert!(matches!(
+            graph.process(),
+            Err(Error::InterActuatorStrokeLimit(
+                InterActuatorStrokeLimitError::NonFiniteInput
+            ))
+        ));
+        graph.download_output(&mut actual).unwrap();
+        assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn stroke_limit_preserves_the_ordered_gain_at_adjacent_ratios() {
+    // At the larger ratio the product with a rounds back to the bound.
+    // The unconnected actuator exposes the one-bit change in gain because
+    // three times the bound is exactly halfway between two Float32 values.
+    let a = 1.6559954_f32;
+    let epsilon = f64::EPSILON as f32;
+    let bound = 0.30083629_f32;
+    let lo = f64::from(bound) / f64::from(a);
+    let hi = f64::from(bound) / (f64::from(a) - f64::from(epsilon));
+    assert_eq!(hi, lo.next_up());
+    assert_eq!(hi * f64::from(a), f64::from(bound));
+    let lower = 3.0 * bound;
+    let upper = lower.next_up();
+    assert_eq!(6.0 * f64::from(bound), f64::from(lower) + f64::from(upper));
+    for (edges, last) in [([(0, 1), (0, 2)], upper), ([(0, 2), (0, 1)], lower)] {
+        let plan =
+            InterActuatorStrokeLimitPlan::from_edges_and_limits(4, &edges, &[bound; 2]).unwrap();
+        let mut graph = CudaPdmLimit::inter_actuator_stroke(0, &plan).unwrap();
+        let input = [a, epsilon, 0.0, 3.0 * a];
+        let mut expected = [0.0; 4];
+        let mut actual = expected;
+        plan.process(&mut expected, &mut NoWorkspace, &input)
+            .unwrap();
+        assert_eq!(expected[3], last);
+        graph.upload_input(&input).unwrap();
+        graph.process().unwrap();
+        graph.download_output(&mut actual).unwrap();
+        assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
 fn power_limit_matches_ordered_rounding_across_tiles_and_recovers() {
     for count in [256, 257, 2304] {
         let plan = PdmCommandPowerLimitPlan::new(count, 1.0_f32).unwrap();
@@ -160,5 +278,28 @@ fn power_limit_matches_ordered_rounding_across_tiles_and_recovers() {
                 "count={count} step={step}"
             );
         }
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn stroke_checks_coupled_edges_at_zero_and_subnormal_limits() {
+    let small = f32::from_bits(1);
+    let edges = [(0, 1), (1, 2), (2, 3)];
+    for (input, limits) in [
+        ([1.0, -2.0, 1.0, 0.0], [1.0, 0.0, 1.0]),
+        ([small, -small, small, 0.0], [small; 3]),
+        ([1.0, -0.8, 0.4, -0.3], [0.8, 0.2, 0.1]),
+    ] {
+        let plan = InterActuatorStrokeLimitPlan::from_edges_and_limits(4, &edges, &limits).unwrap();
+        let mut graph = CudaPdmLimit::inter_actuator_stroke(0, &plan).unwrap();
+        let mut expected = [0.0; 4];
+        let mut actual = expected;
+        plan.process(&mut expected, &mut NoWorkspace, &input)
+            .unwrap();
+        graph.upload_input(&input).unwrap();
+        graph.process().unwrap();
+        graph.download_output(&mut actual).unwrap();
+        assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
     }
 }
