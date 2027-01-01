@@ -4,7 +4,7 @@ use core::{any::TypeId, fmt};
 
 use num_traits::Float;
 
-use super::rounded_limits::{power_gain, power_product};
+use super::rounded_limits::{power_gain, power_product, square};
 use crate::{AlgorithmPlan, NoWorkspace};
 
 /// Invalid prepared PDM command-power configuration.
@@ -133,6 +133,12 @@ where
             return Err(PdmCommandPowerLimitError::NonFiniteInput);
         }
         if TypeId::of::<T>() == TypeId::of::<f32>() {
+            // Native narrowing matches the bit-level subnormal path only with
+            // gradual underflow and round-to-nearest on this execution thread.
+            #[cfg(feature = "blas")]
+            let native = filtergraph_blas::sgemv_default_float_mode();
+            #[cfg(not(feature = "blas"))]
+            let native = false;
             let gain = power_gain(
                 input.len(),
                 |i| input[i].to_f32().expect("Float32 input"),
@@ -140,9 +146,45 @@ where
                     .to_f32()
                     .expect("Float32 power bound"),
                 <f64 as Float>::sqrt,
+                |gain| {
+                    if native {
+                        // Keep the initial gain estimate in actuator order. Subsequent
+                        // sums only classify feasibility under the existing error bound.
+                        if gain != 1.0 {
+                            let term = |value: &T| {
+                                let x = f64::from(value.to_f32().expect("Float32 input"));
+                                let rounded = f64::from((x * gain) as f32);
+                                rounded * rounded
+                            };
+                            let mut sums = [0.0; 8];
+                            let mut groups = input.chunks_exact(8);
+                            for group in groups.by_ref() {
+                                for (partial, value) in sums.iter_mut().zip(group) {
+                                    *partial += term(value);
+                                }
+                            }
+                            return groups
+                                .remainder()
+                                .iter()
+                                .fold(sums.iter().sum(), |total, value| total + term(value));
+                        }
+                        return input.iter().fold(0.0, |total, value| {
+                            let x = f64::from(value.to_f32().expect("Float32 input"));
+                            total + x * x
+                        });
+                    }
+                    input.iter().fold(0.0, |total, value| {
+                        total + square(value.to_f32().expect("Float32 input"), gain)
+                    })
+                },
             );
             for (destination, source) in output.iter_mut().zip(input) {
-                let rounded = power_product(source.to_f32().expect("Float32 input"), gain);
+                let value = source.to_f32().expect("Float32 input");
+                let rounded = if native {
+                    (f64::from(value) * gain) as f32
+                } else {
+                    power_product(value, gain)
+                };
                 *destination = T::from(rounded).expect("Float32 output");
             }
             return Ok(());
@@ -235,4 +277,42 @@ where
         }
     }
     (scale, sum_squares)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounded_power_matches_serial_feasibility_checks() {
+        let mut commands = [0.0_f32; 257];
+        for (index, value) in commands.iter_mut().enumerate() {
+            *value = match index % 7 {
+                0 => f32::from_bits(1),
+                1 => -f32::MIN_POSITIVE,
+                2 => -0.75,
+                _ => ((index * 19) % 29) as f32 / 32.0,
+            };
+        }
+        for size in [1, 7, 8, 9, 15, 16, 17, 255, 256, 257] {
+            let input = &commands[..size];
+            for limit in [0.0, f32::MIN_POSITIVE, 0.01, 0.125, 1.0, 512.0] {
+                let expected = power_gain(
+                    size,
+                    |i| input[i],
+                    limit,
+                    <f64 as Float>::sqrt,
+                    |gain| input.iter().map(|&v| square(v, gain)).sum(),
+                );
+                let mut output = [0.0; 257];
+                PdmCommandPowerLimitPlan::new(size, limit)
+                    .unwrap()
+                    .process(&mut output[..size], &mut NoWorkspace, input)
+                    .unwrap();
+                for (&x, &y) in input.iter().zip(&output) {
+                    assert_eq!(y.to_bits(), power_product(x, expected).to_bits());
+                }
+            }
+        }
+    }
 }

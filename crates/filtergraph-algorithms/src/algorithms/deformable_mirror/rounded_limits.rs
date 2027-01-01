@@ -43,7 +43,7 @@ pub fn power_product(value: f32, gain: f64) -> f32 {
 }
 
 #[inline]
-fn square(value: f32, gain: f64) -> f64 {
+pub fn square(value: f32, gain: f64) -> f64 {
     let projected = widen(power_product(value, gain));
     projected * projected
 }
@@ -134,12 +134,10 @@ pub fn power_gain(
     value: impl Fn(usize) -> f32 + Copy,
     max_power: f32,
     sqrt: impl Fn(f64) -> f64,
+    sum_squares: impl Fn(f64) -> f64,
 ) -> f64 {
     let power = widen(max_power);
-    let mut total = 0.0;
-    for i in 0..len {
-        total += square(value(i), 1.0);
-    }
+    let total = sum_squares(1.0);
     let guard = 2.0 * f64::EPSILON * len as f64;
     if total == 0.0 || (power != 0.0 && power_fits(len, value, 1.0, total, power, guard)) {
         return 1.0;
@@ -148,10 +146,7 @@ pub fn power_gain(
         return 0.0;
     }
     let fits = |gain| {
-        let mut rounded_power = 0.0;
-        for i in 0..len {
-            rounded_power += square(value(i), gain);
-        }
+        let rounded_power = sum_squares(gain);
         power_fits(len, value, gain, rounded_power, power, guard)
     };
     let mut gain = sqrt(power / total).min(1.0);

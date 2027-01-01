@@ -184,7 +184,17 @@ pub fn pdm_power_gain_f32(
             Some(value) if !value.is_finite() => status[0].store(1, Relaxed),
             Some(value) => *out = value,
             None => {
-                *out = rounded_limits::power_gain(input.len(), |i| input[i], max_power, square_root)
+                *out = rounded_limits::power_gain(
+                    input.len(),
+                    |i| input[i],
+                    max_power,
+                    square_root,
+                    |scale| {
+                        input
+                            .iter()
+                            .fold(0.0, |total, &v| total + rounded_limits::square(v, scale))
+                    },
+                )
             }
         }
     }
