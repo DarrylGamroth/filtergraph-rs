@@ -449,7 +449,7 @@ impl<T: MatrixElement + NumCast + 'static> PdmCommandPlan<T> {
         if !crate::algorithms::all_finite(input.requested) {
             return Err(PdmCommandError::NonFiniteInput);
         }
-        let optimized = if let Some(optimization) = &self.stroke_optimization {
+        let requested = if let Some(optimization) = &self.stroke_optimization {
             let optimization_workspace = workspace
                 .stroke_optimization
                 .as_mut()
@@ -464,16 +464,11 @@ impl<T: MatrixElement + NumCast + 'static> PdmCommandPlan<T> {
                     PdmStrokeOptimizationError::WorkspaceExtent => PdmCommandError::WorkspaceExtent,
                     _ => PdmCommandError::NonFiniteOutput,
                 })?;
-            true
+            &workspace.optimized_requested[..]
         } else {
-            false
+            input.requested
         };
-        for index in 0..self.pdm_size {
-            let requested = if optimized {
-                workspace.optimized_requested[index]
-            } else {
-                input.requested[index]
-            };
+        for (index, &requested) in requested.iter().enumerate() {
             let lower = self.lower_limits[index];
             let upper = self.upper_limits[index];
             let current = if let Some(limits) = &self.slew_limits {
@@ -498,19 +493,20 @@ impl<T: MatrixElement + NumCast + 'static> PdmCommandPlan<T> {
             );
         }
 
-        for index in 0..self.pdm_size {
-            let current = workspace.next_current[index];
-            let lower = self.lower_limits[index];
-            let upper = self.upper_limits[index];
-            let demanded = if self.slew_limits.is_some() {
+        // Projection may move the current outside the command interval.
+        // Clamping a checked current to finite bounds preserves finiteness.
+        for (((demanded, &current), &lower), &upper) in workspace
+            .constraint_scratch
+            .iter_mut()
+            .zip(workspace.next_current.iter())
+            .zip(self.lower_limits.iter())
+            .zip(self.upper_limits.iter())
+        {
+            *demanded = if self.slew_limits.is_some() {
                 slew::clamp(current, lower, upper)
             } else {
                 num_traits::clamp(current, lower, upper)
             };
-            workspace.constraint_scratch[index] = demanded;
-        }
-        if !crate::algorithms::all_finite(&workspace.constraint_scratch) {
-            return Err(PdmCommandError::NonFiniteOutput);
         }
         self.apply_stroke_and_power_limits(workspace)?;
         for ((feedback, requested), demanded) in workspace
