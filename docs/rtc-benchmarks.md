@@ -1,5 +1,7 @@
 # Instrument-sized algorithm comparisons on rtc
 
+See the [clean checkout comparison](rtc-clean-main.md) for the 17 CPU and nine CUDA follow-ups. The earlier measurements below included working-directory changes.
+
 1 January 2027. Median µs before → after. Each CPU and completed CUDA result pools 384 calls in three warmed blocks. Kernel time is the union of device kernel intervals per call in a separate 32-call CUPTI pass. Completed calls include dispatch, synchronization and any status transfer. Do not subtract timings from different passes to infer host cost.
 
 The slower column flags a difference greater than 20% of the faster implementation and greater than 0.5 µs on CPU, 8 µs per completed CUDA call or 1 µs of kernels. A dash means the comparison fell below that screen. A profile localizes work. It does not by itself explain the difference between two implementations. The same shapes and numerical acceptance tests ran on both sides. These are individual operations, with ML-LLOWFS excluded.
