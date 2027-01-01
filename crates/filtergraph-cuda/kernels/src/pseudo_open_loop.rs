@@ -10,11 +10,9 @@ const CALCULATION: u32 = 2 << 30;
 pub(super) fn project(matrix: &[f32], input: &[f32], rows: usize, row: usize) -> f32 {
     // This intermediate enters another projection or a state update.
     // Preserve its separate rounding and the downstream rejection boundary.
-    let mut result = 0.0;
-    for (column, &value) in input.iter().enumerate() {
-        result = add_rn_f32(result, mul_rn_f32(matrix[column * rows + row], value));
-    }
-    result
+    super::ordered_projection(input, matrix, rows, row, 0.0, |x, weight, sum| {
+        add_rn_f32(sum, mul_rn_f32(weight, x))
+    })
 }
 
 #[launch_contract(domain = 1, block = (256, 1, 1))]
