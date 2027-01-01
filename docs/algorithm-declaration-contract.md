@@ -146,6 +146,40 @@ the default micrometre OPD schema. Use `None` for that default in Rust
 configuration struct literals. A schema selection binds the port format at
 preparation and performs no numerical rescaling.
 
+### Deterministic Float64 reductions for physical-DM command power
+
+For `pdm-command-power-limit-f32`, let x be the requested Float32 actuator
+vector and P the finite nonnegative power limit in squared command units.
+Power is the sum of squares of the **stored** values. Reject a nonfinite
+request before writing outputs. If the exact power is at most P, preserve
+all input bits, including signed zeros. Otherwise apply one nonnegative
+gain to every actuator and round each product to Float32, nearest-even,
+with gradual underflow. Use zero gain for a zero bound.
+
+Rust and Julia MAY use deterministic parallel Float64 reductions for both
+the initial power estimate and the rounded command checks. Widen each
+stored Float32 value exactly before squaring. Use a fixed partition and
+combination order for the prepared implementation, independent of worker
+scheduling. Changing the reduction tree can change the estimated gain
+and individual actuator bits across implementations. Replaying identical
+inputs on the same target and build MUST reproduce the same output bits.
+This permission does not change other algorithms' ordered sums.
+
+Start with the smaller of 1 and √(P / estimated power). Check the rounded
+vector before publication. If needed, successively multiply the gain by
+1 − 2⁻²⁴ and then 1 − 2⁻²³, checking the rounded result after each step.
+If still infeasible, search downwards for a feasible gain using the
+monotonicity of rounded magnitudes. A backend may skip work only when it
+can establish the same decision for its reduction.
+
+The stored power MUST never exceed P. For n terms, the Float64 sums may
+classify power outside the error interval P × (1 ± 2nε), where ε = 2⁻⁵²
+and 2nε < 0.5. Decide ambiguous comparisons exactly, including equality
+and subnormal contributions. No tolerance applies to feasibility, failure
+status or preservation of an already feasible command. Validate each tree
+against independent arithmetic at rounding boundaries. A one-ULP difference
+in a fixture is not a general bound.
+
 ### Physical-DM feedback projection
 
 Both runtimes accept the optional Boolean `sparse_feedback` on
