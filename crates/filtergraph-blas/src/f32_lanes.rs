@@ -436,15 +436,77 @@ fn nonfinite_mask(values: __m512) -> u16 {
     mask
 }
 
-/// Runtime-checked FP32 row products. Each lane accumulates a separate column
+/// Runtime-checked FP32 row operations. Each lane accumulates a separate column
 /// in increasing inner-coordinate order, just like the scalar implementation.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Avx512Rows(());
 
 impl Avx512Rows {
     /// Require both processor and OS support for ZMM registers.
     pub fn detect() -> Option<Self> {
         std::is_x86_feature_detected!("avx512f").then_some(Self(()))
+    }
+
+    /// Add one history row to independent compensated Float64 sums. With a
+    /// mean row, accumulate squared residuals instead. Return the processed
+    /// prefix length so the caller can finish any tail with the same recurrence.
+    pub fn add_compensated(
+        self,
+        values: &[f32],
+        means: Option<&[f64]>,
+        totals: &mut [f64],
+        errors: &mut [f64],
+    ) -> usize {
+        let n = values.len();
+        if n < 8
+            || totals.len() != n
+            || errors.len() != n
+            || means.is_some_and(|m| m.len() != n)
+            || !exceptions_masked()
+        {
+            return 0;
+        }
+        // SAFETY: detect checks AVX-512F and the rows have equal lengths.
+        unsafe { Self::add_row(values, means, totals, errors) }
+    }
+
+    #[target_feature(enable = "avx512f")]
+    unsafe fn add_row(
+        values: &[f32],
+        means: Option<&[f64]>,
+        totals: &mut [f64],
+        errors: &mut [f64],
+    ) -> usize {
+        let mut i = 0;
+        let sign_mask = _mm512_set1_epi64(i64::MAX);
+        while i + 8 <= values.len() {
+            // SAFETY: each row has at least eight elements at i. All
+            // loads and stores allow unaligned addresses. Rows are disjoint.
+            unsafe {
+                let v = _mm512_cvtps_pd(_mm256_loadu_ps(values.as_ptr().add(i)));
+                let x = match means {
+                    Some(m) => {
+                        let d = _mm512_sub_pd(v, _mm512_loadu_pd(m.as_ptr().add(i)));
+                        _mm512_mul_pd(d, d)
+                    }
+                    None => v,
+                };
+                let sum = _mm512_loadu_pd(totals.as_ptr().add(i));
+                let next = _mm512_add_pd(sum, x);
+                // Neumaier compensation, preserving the scalar tie rule.
+                let abs =
+                    |v| _mm512_castsi512_pd(_mm512_and_si512(sign_mask, _mm512_castpd_si512(v)));
+                let larger = _mm512_cmp_pd_mask::<_CMP_GE_OQ>(abs(sum), abs(x));
+                let a = _mm512_sub_pd(sum, next);
+                let b = _mm512_sub_pd(x, next);
+                let error = _mm512_mask_add_pd(_mm512_add_pd(b, sum), larger, a, x);
+                let corrected = _mm512_add_pd(_mm512_loadu_pd(errors.as_ptr().add(i)), error);
+                _mm512_storeu_pd(totals.as_mut_ptr().add(i), next);
+                _mm512_storeu_pd(errors.as_mut_ptr().add(i), corrected);
+            }
+            i += 8;
+        }
+        i
     }
 
     /// Multiply two row-major matrices without scratch. Return false if the

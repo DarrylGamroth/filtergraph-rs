@@ -41,6 +41,8 @@ pub struct ArrayStatisticsPlan {
     window_samples: usize,
     alpha: f64,
     elements: usize,
+    #[cfg(all(feature = "blas", target_arch = "x86_64"))]
+    packed: Option<filtergraph_blas::f32_lanes::Avx512Rows>,
 }
 #[derive(Clone, Debug, PartialEq)]
 struct State {
@@ -193,6 +195,8 @@ impl ArrayStatisticsPlan {
             window_samples,
             alpha,
             elements,
+            #[cfg(all(feature = "blas", target_arch = "x86_64"))]
+            packed: filtergraph_blas::f32_lanes::Avx512Rows::detect(),
         })
     }
     /// Allocate fixed state; sliding storage is O(elements × window_samples).
@@ -277,7 +281,7 @@ impl ArrayStatisticsPlan {
             && w.committed.sample_count == self.window_samples as u64;
         let mut count = w.committed.sample_count;
         if !frozen {
-            if sample.iter().any(|v| !v.is_finite()) {
+            if sample.iter().fold(false, |bad, v| bad | !v.is_finite()) {
                 return Err(E::NonFiniteInput);
             }
             count = count.checked_add(1).ok_or(E::SampleCountOverflow)?;
@@ -324,43 +328,67 @@ impl ArrayStatisticsPlan {
                 let retained = c.sample_count.min(self.window_samples as u64) as usize;
                 let n = count.min(self.window_samples as u64) as f64;
                 let full = c.sample_count >= self.window_samples as u64;
-                k.sum.fill(0.0);
-                k.correction.fill(0.0);
-                for column in 0..retained {
+                let sums = &mut k.sum[..self.elements];
+                let corrections = &mut k.correction[..self.elements];
+                let squares = &mut k.m2[..self.elements];
+                let means = &mut w.mean[..self.elements];
+                let variance_errors = &mut w.variance_correction[..self.elements];
+                sums.fill(0.0);
+                corrections.fill(0.0);
+                for (column, previous) in w
+                    .history
+                    .chunks_exact(self.elements)
+                    .take(retained)
+                    .enumerate()
+                {
                     if full && column == w.head {
                         continue;
                     }
-                    for i in 0..self.elements {
-                        (k.sum[i], k.correction[i]) = compensated_add(
-                            k.sum[i],
-                            k.correction[i],
-                            w.history[column * self.elements + i] as f64,
-                        );
+                    #[cfg(all(feature = "blas", target_arch = "x86_64"))]
+                    let start = self.packed.map_or(0, |rows| {
+                        rows.add_compensated(previous, None, sums, corrections)
+                    });
+                    #[cfg(not(all(feature = "blas", target_arch = "x86_64")))]
+                    let start = 0;
+                    for i in start..self.elements {
+                        (sums[i], corrections[i]) =
+                            compensated_add(sums[i], corrections[i], previous[i] as f64);
                     }
                 }
                 for (i, &x) in sample.iter().enumerate() {
-                    let (total, correction) = compensated_add(k.sum[i], k.correction[i], x as f64);
-                    k.sum[i] = total;
-                    k.correction[i] = correction;
-                    w.mean[i] = total / n + correction / n;
-                    k.m2[i] = 0.0;
-                    w.variance_correction[i] = 0.0;
+                    let (total, correction) = compensated_add(sums[i], corrections[i], x as f64);
+                    sums[i] = total;
+                    corrections[i] = correction;
+                    means[i] = total / n + correction / n;
+                    squares[i] = 0.0;
+                    variance_errors[i] = 0.0;
                 }
-                for column in 0..retained {
+                for (column, previous) in w
+                    .history
+                    .chunks_exact(self.elements)
+                    .take(retained)
+                    .enumerate()
+                {
                     if full && column == w.head {
                         continue;
                     }
-                    for i in 0..self.elements {
-                        let delta = w.history[column * self.elements + i] as f64 - w.mean[i];
-                        (k.m2[i], w.variance_correction[i]) =
-                            compensated_add(k.m2[i], w.variance_correction[i], delta * delta);
+                    #[cfg(all(feature = "blas", target_arch = "x86_64"))]
+                    let start = self.packed.map_or(0, |rows| {
+                        rows.add_compensated(previous, Some(means), squares, variance_errors)
+                    });
+                    #[cfg(not(all(feature = "blas", target_arch = "x86_64")))]
+                    let start = 0;
+                    for i in start..self.elements {
+                        let delta = previous[i] as f64 - means[i];
+                        (squares[i], variance_errors[i]) =
+                            compensated_add(squares[i], variance_errors[i], delta * delta);
                     }
                 }
                 for (i, &x) in sample.iter().enumerate() {
-                    let delta = x as f64 - w.mean[i];
+                    let delta = x as f64 - means[i];
                     let (m2, correction) =
-                        compensated_add(k.m2[i], w.variance_correction[i], delta * delta);
-                    k.m2[i] = m2 + correction;
+                        compensated_add(squares[i], variance_errors[i], delta * delta);
+                    squares[i] = m2 + correction;
                 }
             }
         }
@@ -385,17 +413,23 @@ impl ArrayStatisticsPlan {
         } else {
             (n.max(2) - 1) as f64
         };
+        let sums = &selected.sum[..self.elements];
+        let corrections = &selected.correction[..self.elements];
+        let squares = &selected.m2[..self.elements];
+        // Check all lanes before publishing any output. Independent checks
+        // let the compiler vectorize the divisions and Float32 range tests.
+        let mut invalid = false;
         for i in 0..self.elements {
-            let v = if valid { selected.m2[i] / divisor } else { 0.0 };
-            let mu = selected.sum[i] / mean_divisor + selected.correction[i] / mean_divisor;
-            if !(mu as f32).is_finite() || !(v as f32).is_finite() || v < 0.0 {
-                return Err(E::NonFiniteOutput);
-            }
+            let v = if valid { squares[i] / divisor } else { 0.0 };
+            let mu = sums[i] / mean_divisor + corrections[i] / mean_divisor;
+            invalid |= !(mu as f32).is_finite() | !(v as f32).is_finite() | (v < 0.0);
+        }
+        if invalid {
+            return Err(E::NonFiniteOutput);
         }
         for i in 0..self.elements {
-            let v = if valid { selected.m2[i] / divisor } else { 0.0 };
-            mean[i] =
-                (selected.sum[i] / mean_divisor + selected.correction[i] / mean_divisor) as f32;
+            let v = if valid { squares[i] / divisor } else { 0.0 };
+            mean[i] = (sums[i] / mean_divisor + corrections[i] / mean_divisor) as f32;
             variance[i] = v as f32;
             stddev[i] = v.sqrt() as f32;
         }
@@ -483,6 +517,54 @@ crate::filtergraph_algorithm! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn sliding_rows_match_independent_scalar_windows_through_eviction() {
+        let scalar = ArrayStatisticsPlan::new(vec![1], "sliding", 5, 1., 1., 4096).unwrap();
+        for width in [7, 8, 9, 17, 33] {
+            let plan = ArrayStatisticsPlan::new(vec![width], "sliding", 5, 1., 1., 4096).unwrap();
+            let mut workspace = plan.workspace();
+            let mut lanes = vec![scalar.workspace(); width];
+            let mut mean = vec![0.; width];
+            let mut variance = vec![0.; width];
+            let mut stddev = vec![0.; width];
+            for t in 0..17 {
+                let sample: Vec<f32> = (0..width)
+                    .map(|i| [1e16, 1., -1e16, 3., -3., 0., 2.][(t + i) % 7])
+                    .collect();
+                plan.process(
+                    (
+                        &mut mean,
+                        &mut variance,
+                        &mut stddev,
+                        &mut [0],
+                        &mut [false],
+                        &mut [false],
+                    ),
+                    &mut workspace,
+                    &sample,
+                )
+                .unwrap();
+                for (i, lane) in lanes.iter_mut().enumerate() {
+                    let (mut m, mut v, mut s) = ([0.], [0.], [0.]);
+                    scalar
+                        .process(
+                            (&mut m, &mut v, &mut s, &mut [0], &mut [false], &mut [false]),
+                            lane,
+                            &sample[i..=i],
+                        )
+                        .unwrap();
+                    assert_eq!([mean[i], variance[i], stddev[i]], [m[0], v[0], s[0]]);
+                    assert_eq!(workspace.committed.sum[i], lane.committed.sum[0]);
+                    assert_eq!(
+                        workspace.committed.correction[i],
+                        lane.committed.correction[0]
+                    );
+                    assert_eq!(workspace.committed.m2[i], lane.committed.m2[0]);
+                }
+            }
+        }
+    }
+
     #[test]
     fn sample_count_overflow_and_rejected_candidate_preserve_committed_history() {
         for mode in ["finite", "sliding", "exponential"] {

@@ -1,13 +1,11 @@
-//! Direct interaction-matrix decoding for paired structured probes.
+//! Interaction-matrix decoding for paired structured probes.
 
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::fmt;
 
 use num_traits::NumCast;
 
-use super::structured_calibration::{
-    checked_hadamard_order, hadamard_sign_is_positive, validate_probe_amplitudes,
-};
+use super::structured_calibration::{checked_hadamard_order, validate_probe_amplitudes};
 use crate::{AlgorithmPlan, CalibrationProbePlanError, MatrixElement};
 
 /// Prepared extent named by a structured interaction-matrix error.
@@ -131,6 +129,7 @@ impl core::error::Error for StructuredInteractionMatrixError {}
 #[derive(Clone, Debug, PartialEq)]
 pub struct StructuredInteractionMatrixWorkspace<T> {
     staged_matrix: Box<[T]>,
+    butterflies: Box<[T]>,
 }
 
 /// Prepared direct decoder for a complete zonal push-pull response cycle.
@@ -195,6 +194,7 @@ where
     pub fn workspace(&self) -> StructuredInteractionMatrixWorkspace<T> {
         StructuredInteractionMatrixWorkspace {
             staged_matrix: vec![T::zero(); self.matrix_count].into_boxed_slice(),
+            butterflies: Box::default(),
         }
     }
 }
@@ -271,7 +271,9 @@ where
     }
 }
 
-/// Prepared orthogonal decoder for a complete balanced Hadamard response cycle.
+const MEASUREMENT_TILE: usize = 16;
+
+/// Prepared fast Walsh–Hadamard decoder for a complete balanced Hadamard response cycle.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HadamardInteractionMatrixPlan<T> {
     measurement_count: usize,
@@ -343,6 +345,8 @@ where
     pub fn workspace(&self) -> StructuredInteractionMatrixWorkspace<T> {
         StructuredInteractionMatrixWorkspace {
             staged_matrix: vec![T::zero(); self.matrix_count].into_boxed_slice(),
+            butterflies: vec![T::zero(); self.order * self.measurement_count.min(MEASUREMENT_TILE)]
+                .into_boxed_slice(),
         }
     }
 }
@@ -376,57 +380,51 @@ where
             workspace,
         )?;
 
-        workspace.staged_matrix.fill(T::zero());
         let corrector_count = self.corrector_coordinate_count();
-        for row in 0..self.order {
-            for (measurement, difference) in
-                response_differences(responses, self.measurement_count, row).enumerate()
+        let tile = self.measurement_count.min(MEASUREMENT_TILE);
+        if workspace.butterflies.len() != self.order * tile {
+            return Err(StructuredInteractionMatrixError::WorkspaceExtent);
+        }
+        for first in (0..self.measurement_count).step_by(tile) {
+            let count = tile.min(self.measurement_count - first);
+            let values = &mut workspace.butterflies[..self.order * count];
+            for (row, pair) in values
+                .chunks_exact_mut(count)
+                .zip(responses.chunks_exact(2 * self.measurement_count))
             {
-                let difference = difference?;
-                for corrector_coordinate in 0..corrector_count {
-                    let base_positive = hadamard_sign_is_positive(row, corrector_coordinate);
-                    let signed_difference = if base_positive {
-                        difference
-                    } else {
-                        -difference
-                    };
-                    let index = measurement * corrector_count + corrector_coordinate;
-                    let accumulation = workspace.staged_matrix[index] + signed_difference;
-                    if !accumulation.is_finite() {
-                        return Err(StructuredInteractionMatrixError::NonFiniteCalculation);
+                let (push, pull) = pair.split_at(self.measurement_count);
+                for ((value, &p), &n) in row.iter_mut().zip(&push[first..]).zip(&pull[first..]) {
+                    *value = p - n;
+                }
+            }
+            // Each lane is one measurement. Sylvester stages combine adjacent
+            // patterns first, then double the distance without bit reversal.
+            let mut stride = count;
+            while stride < values.len() {
+                for group in values.chunks_exact_mut(2 * stride) {
+                    let (low, high) = group.split_at_mut(stride);
+                    for (a, b) in low.iter_mut().zip(high) {
+                        (*a, *b) = (*a + *b, *a - *b);
                     }
-                    workspace.staged_matrix[index] = accumulation;
+                }
+                stride *= 2;
+            }
+            // Skip DC and the unused padded coordinates.
+            for (column, &scale) in self.reciprocal_scales.iter().enumerate() {
+                let start = (column + 1) * count;
+                for (lane, &value) in values[start..start + count].iter().enumerate() {
+                    let coefficient = value * scale;
+                    workspace.staged_matrix[(first + lane) * corrector_count + column] =
+                        coefficient;
                 }
             }
         }
-
-        for (index, coefficient) in workspace.staged_matrix.iter_mut().enumerate() {
-            *coefficient = *coefficient * self.reciprocal_scales[index % corrector_count];
-            if !coefficient.is_finite() {
-                return Err(StructuredInteractionMatrixError::NonFiniteCalculation);
-            }
+        if !all_finite(&workspace.staged_matrix) {
+            return Err(StructuredInteractionMatrixError::NonFiniteCalculation);
         }
-
         output.copy_from_slice(&workspace.staged_matrix);
         Ok(())
     }
-}
-
-// Both probe bases store adjacent positive and negative response rows.
-// Check subtraction before applying the basis-specific decoding and scale.
-fn response_differences<T: MatrixElement>(
-    responses: &[T],
-    count: usize,
-    probe: usize,
-) -> impl Iterator<Item = Result<T, StructuredInteractionMatrixError>> + '_ {
-    let (positive, negative) = responses[2 * probe * count..][..2 * count].split_at(count);
-    positive.iter().zip(negative).map(|(&push, &pull)| {
-        let difference = push - pull;
-        difference
-            .is_finite()
-            .then_some(difference)
-            .ok_or(StructuredInteractionMatrixError::NonFiniteCalculation)
-    })
 }
 
 fn validate_preparation<T>(

@@ -451,6 +451,113 @@ fn hadamard_calculation_failure_preserves_output_and_scratch_is_reusable() {
 }
 
 #[test]
+fn hadamard_tiles_match_sylvester_columns_and_reject_overflow() {
+    fn coefficient(values: &[f32], column: usize) -> f32 {
+        if values.len() == 1 {
+            return values[0];
+        }
+        let (left, right) = values.split_at(values.len() / 2);
+        let a = coefficient(left, column);
+        let b = coefficient(right, column);
+        if column & left.len() == 0 {
+            a + b
+        } else {
+            a - b
+        }
+    }
+
+    const MEASUREMENTS: usize = 35;
+    const COORDINATES: usize = 5;
+    let plan = HadamardInteractionMatrixPlan::new(MEASUREMENTS, [0.5_f32; COORDINATES]).unwrap();
+    let mut workspace = plan.workspace();
+    let mut output = vec![23.0; MEASUREMENTS * COORDINATES];
+    let mut responses = vec![0.0; plan.response_count()];
+    for (index, response) in responses.iter_mut().enumerate() {
+        let row = index / MEASUREMENTS + 1;
+        let measurement = index % MEASUREMENTS + 1;
+        *response =
+            (((row + 3 * measurement) % 17) as f32 - 8.0) * 2.0_f32.powi((row % 5 * 6) as i32);
+    }
+    let mut expected = output.clone();
+    for measurement in 0..MEASUREMENTS {
+        for (coordinate, &scale) in plan.reciprocal_scales().iter().enumerate() {
+            let mut differences = Vec::new();
+            let mut reference = 0.0;
+            let mut magnitude = 0.0;
+            for row in 0..plan.order() {
+                let pair = 2 * row * MEASUREMENTS + measurement;
+                let a = responses[pair];
+                let b = responses[pair + MEASUREMENTS];
+                differences.push(a - b);
+                let difference = f64::from(a) - f64::from(b);
+                magnitude += difference.abs();
+                reference += if (row & (coordinate + 1)).count_ones() % 2 == 0 {
+                    difference
+                } else {
+                    -difference
+                };
+            }
+            let value = coefficient(&differences, coordinate + 1);
+            assert!(
+                (f64::from(value) - reference).abs() <= 8.0 * f64::from(f32::EPSILON) * magnitude
+            );
+            expected[measurement * COORDINATES + coordinate] = value * scale;
+        }
+    }
+    plan.process(&mut output, &mut workspace, &responses)
+        .unwrap();
+    assert_eq!(output, expected);
+
+    let mut failed = responses.clone();
+    for last_pixel in failed.chunks_exact_mut(MEASUREMENTS) {
+        last_pixel[MEASUREMENTS - 1] = 0.0;
+    }
+    for (row, push) in [f32::MAX, -f32::MAX, -f32::MAX, f32::MAX]
+        .into_iter()
+        .enumerate()
+    {
+        failed[(2 * row + 1) * MEASUREMENTS - 1] = push;
+    }
+    assert_eq!(
+        plan.process(&mut output, &mut workspace, &failed),
+        Err(StructuredInteractionMatrixError::NonFiniteCalculation)
+    );
+    assert_eq!(output, expected);
+    plan.process(&mut output, &mut workspace, &responses)
+        .unwrap();
+    assert_eq!(output, expected);
+}
+
+#[test]
+fn hadamard_rejects_only_overflow_reaching_requested_columns() {
+    let plan = HadamardInteractionMatrixPlan::new(1, [1.0_f32; 4]).unwrap();
+    let mut workspace = plan.workspace();
+    let mut output = [23.0; 4];
+    let unit = 2.0_f32.powi(126);
+    // The final pair overflows in the first butterfly, despite cancellation
+    // in each of the requested coefficients of the exact transform.
+    let mut responses = [0.0; 16];
+    for (pair, value) in responses
+        .chunks_exact_mut(2)
+        .zip([-1., 0., 0., -2., 0., -2., -2., -2.])
+    {
+        pair[0] = value * unit;
+    }
+    assert_eq!(
+        plan.process(&mut output, &mut workspace, &responses),
+        Err(StructuredInteractionMatrixError::NonFiniteCalculation)
+    );
+    assert_eq!(output, [23.0; 4]);
+    // Each four-pattern half is finite. Only the discarded DC sum overflows.
+    for pair in responses.chunks_exact_mut(2) {
+        pair[0] = unit * 0.5;
+    }
+    plan.process(&mut output, &mut workspace, &responses)
+        .unwrap();
+    assert_eq!(output, [0.0; 4]);
+}
+
+#[test]
 fn zonal_blocks_include_partial_groups_and_reject_overflow_before_publication() {
     for columns in 1..=11 {
         let plan = ZonalInteractionMatrixPlan::new(3, vec![0.5_f32; columns]).unwrap();

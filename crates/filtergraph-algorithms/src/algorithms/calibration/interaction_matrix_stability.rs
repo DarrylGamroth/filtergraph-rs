@@ -518,54 +518,65 @@ where
         let mut total_difference_squares = T::zero();
         let two = T::one() + T::one();
 
-        for corrector_coordinate in 0..self.corrector_coordinate_count {
-            let mut first_squares = T::zero();
-            let mut second_squares = T::zero();
-            let mut difference_squares = T::zero();
-            for measurement in 0..self.measurement_count {
-                let index = measurement * self.corrector_coordinate_count + corrector_coordinate;
-                let first = input.first_window[index];
-                let second = input.second_window[index];
-                let difference = first - second;
-                if !difference.is_finite() {
+        // Work across adjacent columns of each measurement. Each column
+        // retains its original summation order and first-tie priority.
+        const TILE: usize = 32;
+        let n = self.corrector_coordinate_count;
+        for start in (0..n).step_by(TILE) {
+            let width = (n - start).min(TILE);
+            let mut aa = [T::zero(); TILE];
+            let mut bb = [T::zero(); TILE];
+            let mut dd = [T::zero(); TILE];
+            for (first, second) in input
+                .first_window
+                .chunks_exact(n)
+                .zip(input.second_window.chunks_exact(n))
+            {
+                let first = &first[start..start + width];
+                let second = &second[start..start + width];
+                for j in 0..width {
+                    let difference = first[j] - second[j];
+                    aa[j] = aa[j] + first[j] * first[j];
+                    bb[j] = bb[j] + second[j] * second[j];
+                    dd[j] = dd[j] + difference * difference;
+                }
+            }
+            // An overflowing subtraction also makes its squared sum nonfinite.
+            for j in 0..width {
+                let corrector_coordinate = start + j;
+                let (first_squares, second_squares, difference_squares) = (aa[j], bb[j], dd[j]);
+                if !first_squares.is_finite()
+                    || !second_squares.is_finite()
+                    || !difference_squares.is_finite()
+                {
                     return Err(InteractionMatrixStabilityError::NonFiniteCalculation);
                 }
-                first_squares = first_squares + first * first;
-                second_squares = second_squares + second * second;
-                difference_squares = difference_squares + difference * difference;
-            }
-            if !first_squares.is_finite()
-                || !second_squares.is_finite()
-                || !difference_squares.is_finite()
-            {
-                return Err(InteractionMatrixStabilityError::NonFiniteCalculation);
-            }
-            total_first_squares = total_first_squares + first_squares;
-            total_second_squares = total_second_squares + second_squares;
-            total_difference_squares = total_difference_squares + difference_squares;
+                total_first_squares = total_first_squares + first_squares;
+                total_second_squares = total_second_squares + second_squares;
+                total_difference_squares = total_difference_squares + difference_squares;
 
-            let first_norm = first_squares.sqrt();
-            let second_norm = second_squares.sqrt();
-            let difference_norm = difference_squares.sqrt();
-            minimum_first_norm = minimum_first_norm.min(first_norm);
-            minimum_second_norm = minimum_second_norm.min(second_norm);
-            if first_norm < self.criteria.minimum_column_norm
-                || second_norm < self.criteria.minimum_column_norm
-            {
-                first_insufficient_coordinate.get_or_insert(corrector_coordinate);
-                continue;
-            }
+                let first_norm = first_squares.sqrt();
+                let second_norm = second_squares.sqrt();
+                let difference_norm = difference_squares.sqrt();
+                minimum_first_norm = minimum_first_norm.min(first_norm);
+                minimum_second_norm = minimum_second_norm.min(second_norm);
+                if first_norm < self.criteria.minimum_column_norm
+                    || second_norm < self.criteria.minimum_column_norm
+                {
+                    first_insufficient_coordinate.get_or_insert(corrector_coordinate);
+                    continue;
+                }
 
-            let relative_difference = two * difference_norm / (first_norm + second_norm);
-            if !relative_difference.is_finite() {
-                return Err(InteractionMatrixStabilityError::NonFiniteCalculation);
-            }
-            if relative_difference > maximum_relative_column_difference {
-                maximum_relative_column_difference = relative_difference;
-                maximum_relative_column_difference_coordinate = corrector_coordinate;
+                let relative_difference = two * difference_norm / (first_norm + second_norm);
+                if !relative_difference.is_finite() {
+                    return Err(InteractionMatrixStabilityError::NonFiniteCalculation);
+                }
+                if relative_difference > maximum_relative_column_difference {
+                    maximum_relative_column_difference = relative_difference;
+                    maximum_relative_column_difference_coordinate = corrector_coordinate;
+                }
             }
         }
-
         if !total_first_squares.is_finite()
             || !total_second_squares.is_finite()
             || !total_difference_squares.is_finite()
@@ -634,7 +645,9 @@ fn validate_finite<T>(
 where
     T: MatrixElement,
 {
-    if let Some(index) = values.iter().position(|value| !value.is_finite()) {
+    if !values.iter().fold(true, |ok, x| ok & x.is_finite())
+        && let Some(index) = values.iter().position(|value| !value.is_finite())
+    {
         return Err(InteractionMatrixStabilityError::NonFiniteInput { input, index });
     }
     Ok(())
