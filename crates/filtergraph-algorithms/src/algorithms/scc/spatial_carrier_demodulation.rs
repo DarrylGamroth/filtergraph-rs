@@ -227,6 +227,129 @@ impl SccSpatialCarrierDemodulationPlan {
             candidate_validity: vec![false; m],
         }
     }
+    // A normalized single tap has no neighbours. Each selected pixel has
+    // either zero or unit support. Keep the FIR sum's positive initial zero.
+    fn demodulate_unfiltered(
+        &self,
+        w: &mut SccSpatialCarrierDemodulationWorkspace,
+        difference: &[f32],
+        difference_validity: &[bool],
+    ) -> usize {
+        let n = self.selected_count();
+        let (real, imag) = w.candidate_measurements.split_at_mut(n);
+        let weights = &mut w.candidate_weights[..n];
+        let validity = &mut w.candidate_validity[..n];
+        let imag = &mut imag[..n];
+        let pixels = self.pixel_count();
+        let static_validity = &self.static_validity[..pixels];
+        let reference = &self.reference_difference[..pixels];
+        let carrier = &self.carrier_conjugate[..pixels];
+        let difference = &difference[..pixels];
+        let difference_validity = &difference_validity[..pixels];
+        let mut measure = |dense: bool| {
+            let mut count = 0;
+            for i in 0..n {
+                let pixel = if dense { i } else { self.selected_indices[i] };
+                let active = static_validity[pixel] & difference_validity[pixel];
+                let residual = difference[pixel] - reference[pixel];
+                let [re, im] = carrier[pixel];
+                let x = 0.0 + residual * re;
+                let y = 0.0 + residual * im;
+                let valid = active
+                    & (self.minimum_support <= 1.0)
+                    & residual.is_finite()
+                    & x.is_finite()
+                    & y.is_finite();
+                count += usize::from(valid);
+                real[i] = if valid { x } else { 0.0 };
+                imag[i] = if valid { y } else { 0.0 };
+                weights[i] = if valid { 1.0 } else { 0.0 };
+                validity[i] = valid;
+            }
+            count
+        };
+        // ROI indices are collected in pixel order. A full ROI is contiguous.
+        if n == pixels {
+            measure(true)
+        } else {
+            measure(false)
+        }
+    }
+
+    fn demodulate_filtered(
+        &self,
+        w: &mut SccSpatialCarrierDemodulationWorkspace,
+        difference: &[f32],
+        difference_validity: &[bool],
+    ) -> usize {
+        let n = self.pixel_count();
+        let selected_count = self.selected_count();
+        for i in 0..n {
+            let mut valid = self.static_validity[i] && difference_validity[i];
+            let mut value = [0.0; 2];
+            if valid {
+                let residual = difference[i] - self.reference_difference[i];
+                valid = residual.is_finite();
+                if valid {
+                    value = [
+                        residual * self.carrier_conjugate[i][0],
+                        residual * self.carrier_conjugate[i][1],
+                    ];
+                }
+            }
+            w.mask[i] = if valid { 1.0 } else { 0.0 };
+            w.masked_carrier[i] = if valid { value } else { [0.0; 2] };
+        }
+        let (rows, columns) = self.image_size;
+        let radius = self.fir.len() / 2;
+        for target in 0..n {
+            let row = target % rows;
+            let column = target / rows;
+            let mut carrier = [0.0_f32; 2];
+            let mut support = 0.0;
+            for (tap, &coefficient) in self.fir.iter().enumerate() {
+                let source_column = column
+                    .saturating_add(tap)
+                    .saturating_sub(radius)
+                    .min(columns - 1);
+                let source = row + source_column * rows;
+                carrier[0] += coefficient * w.masked_carrier[source][0];
+                carrier[1] += coefficient * w.masked_carrier[source][1];
+                support += coefficient * w.mask[source];
+            }
+            w.horizontal_carrier[target] = carrier;
+            w.horizontal_support[target] = support;
+        }
+        let mut valid_count = 0;
+        for (selected, &pixel) in self.selected_indices.iter().enumerate() {
+            let row = pixel % rows;
+            let column = pixel / rows;
+            let mut carrier = [0.0_f32; 2];
+            let mut support = 0.0;
+            for (tap, &coefficient) in self.fir.iter().enumerate() {
+                let source_row = row.saturating_add(tap).saturating_sub(radius).min(rows - 1);
+                let source = source_row + column * rows;
+                carrier[0] += coefficient * w.horizontal_carrier[source][0];
+                carrier[1] += coefficient * w.horizontal_carrier[source][1];
+                support += coefficient * w.horizontal_support[source];
+            }
+            let mut valid = support.is_finite() && support >= self.minimum_support;
+            let mut value = [0.0; 2];
+            if valid {
+                value = [carrier[0] / support, carrier[1] / support];
+                valid = value.iter().all(|x| x.is_finite());
+            }
+            valid_count += usize::from(valid);
+            for (component, &measurement) in value.iter().enumerate() {
+                let index = selected + component * selected_count;
+                w.candidate_measurements[index] = if valid { measurement } else { 0.0 };
+                w.candidate_weights[index] = if valid { support.max(0.0) } else { 0.0 };
+                w.candidate_validity[index] = valid;
+            }
+        }
+        valid_count
+    }
+
     fn normalize(fir: &mut [f32]) -> Result<(), SccSpatialCarrierDemodulationPlanError> {
         use SccSpatialCarrierDemodulationPlanError as E;
         let normalization = fir.iter().copied().fold(0.0_f32, |a, b| a + b);
@@ -379,76 +502,29 @@ impl AlgorithmPlan for SccSpatialCarrierDemodulationPlan {
             1 => {}
             _ => return Err(E::InvalidPairStatus),
         }
-        for i in 0..n {
-            let mut valid = self.static_validity[i] && difference_validity[i];
-            let mut value = [0.0; 2];
-            if valid {
-                let residual = difference[i] - self.reference_difference[i];
-                valid = residual.is_finite();
-                if valid {
-                    value = [
-                        residual * self.carrier_conjugate[i][0],
-                        residual * self.carrier_conjugate[i][1],
-                    ];
-                }
-            }
-            w.mask[i] = if valid { 1.0 } else { 0.0 };
-            w.masked_carrier[i] = if valid { value } else { [0.0; 2] };
-        }
-        let (rows, columns) = self.image_size;
-        let radius = self.fir.len() / 2;
-        for target in 0..n {
-            let row = target % rows;
-            let column = target / rows;
-            let mut carrier = [0.0_f32; 2];
-            let mut support = 0.0;
-            for (tap, &coefficient) in self.fir.iter().enumerate() {
-                let source_column = column
-                    .saturating_add(tap)
-                    .saturating_sub(radius)
-                    .min(columns - 1);
-                let source = row + source_column * rows;
-                carrier[0] += coefficient * w.masked_carrier[source][0];
-                carrier[1] += coefficient * w.masked_carrier[source][1];
-                support += coefficient * w.mask[source];
-            }
-            w.horizontal_carrier[target] = carrier;
-            w.horizontal_support[target] = support;
-        }
         let selected_count = self.selected_count();
-        let mut valid_count = 0;
-        for (selected, &pixel) in self.selected_indices.iter().enumerate() {
-            let row = pixel % rows;
-            let column = pixel / rows;
-            let mut carrier = [0.0_f32; 2];
-            let mut support = 0.0;
-            for (tap, &coefficient) in self.fir.iter().enumerate() {
-                let source_row = row.saturating_add(tap).saturating_sub(radius).min(rows - 1);
-                let source = source_row + column * rows;
-                carrier[0] += coefficient * w.horizontal_carrier[source][0];
-                carrier[1] += coefficient * w.horizontal_carrier[source][1];
-                support += coefficient * w.horizontal_support[source];
-            }
-            let mut valid = support.is_finite() && support >= self.minimum_support;
-            let mut value = [0.0; 2];
-            if valid {
-                value = [carrier[0] / support, carrier[1] / support];
-                valid = value.iter().all(|x| x.is_finite());
-            }
-            valid_count += usize::from(valid);
-            for (component, &measurement) in value.iter().enumerate() {
-                let index = selected + component * selected_count;
-                w.candidate_measurements[index] = if valid { measurement } else { 0.0 };
-                w.candidate_weights[index] = if valid { support.max(0.0) } else { 0.0 };
-                w.candidate_validity[index] = valid;
-            }
-        }
+        let valid_count = if self.fir == [1.0] {
+            self.demodulate_unfiltered(w, difference, difference_validity)
+        } else {
+            self.demodulate_filtered(w, difference, difference_validity)
+        };
         if valid_count < self.minimum_valid_count {
             return Err(E::InsufficientSupport);
         }
         measurements.copy_from_slice(&w.candidate_measurements);
-        weights.copy_from_slice(&w.candidate_weights);
-        validity.copy_from_slice(&w.candidate_validity);
+        if self.fir == [1.0] {
+            // Both components have identical support. Replicate only when
+            // publishing so failed frames need no second scratch plane.
+            for offset in [0, selected_count] {
+                weights[offset..offset + selected_count]
+                    .copy_from_slice(&w.candidate_weights[..selected_count]);
+                validity[offset..offset + selected_count]
+                    .copy_from_slice(&w.candidate_validity[..selected_count]);
+            }
+        } else {
+            weights.copy_from_slice(&w.candidate_weights);
+            validity.copy_from_slice(&w.candidate_validity);
+        }
         *fraction = valid_count as f32 / selected_count as f32;
         Ok(())
     }
