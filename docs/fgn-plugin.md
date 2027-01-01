@@ -984,3 +984,74 @@ preparation or adoption to finish before requesting rollback. Rejected
 workspace transitions still fault the instance. Deactivation and cleanup
 remain the recovery boundary. A third slot permits preparation during frame
 processing but does not isolate memory bandwidth.
+
+## Live host and CUDA stage timing
+
+Use a PipeWireAO NDArray filter-chain host with `SPA_FGN_STAGE_TRACE_VERSION`
+support. Set `PIPEWIREAO_TRACE_STAGES=1` before loading the module. The
+matching PipeWireAO profiler carries stage batches together with ordinary
+cycle timing on the selected core. Open **CPU/GPU timeline** in the
+GUI or TUI workspace and select detailed tracing in Settings.
+
+The host times each plugin dispatch in execution order. It records grouped
+execution separately and marks retries, skipped stages, errors and device
+submission. A successful dispatch can still produce conditional outputs.
+Host times include any synchronous device wait and exclude final output publication. The
+scientific plugin ABI is unchanged. The host uses a fixed-size ring and
+pauses detailed records when no detailed subscriber is present. Unset the
+variable before creating the graph to disable recording.
+
+For the CUDA bundle, also set `PIPEWIREAO_TRACE_GPU=1` before preparing
+the graph. The optional `spa_fgn_cuda_timing_v1` extension brackets one
+synchronous dispatch on the same thread. The executor calls it with 1 to
+arm collection and 0 to read a completed pair. It returns the elapsed
+nanoseconds plus one, or zero when unavailable. The CUDA executor allocates
+event pairs at graph preparation and records them on the private stream
+around the graph launch. The observer receives a duration relative to the
+first event. Copies outside the captured graph are excluded. No additional
+stream wait is introduced.
+
+Set `PIPEWIREAO_TRACE_GPU=algorithms` to add CUDA event pairs for
+input/status setup, each execution step and readback in a captured group.
+The sampled graph uses external event nodes and shares the normal graph's
+buffers. Unsampled calls use the original executable. Each node in this
+group plan contributes one interval. The graph join
+precedes readback, so independent branches can overlap. Standalone
+replays retain the aggregate pair.
+
+The optional `spa_fgn_cuda_timing_spans_v1` consumes the same token as
+`spa_fgn_cuda_timing_read_v1` and returns the same duration encoding.
+Its output is an array of 64-bit words. The first word is the step count
+(zero for aggregate timing), followed by the step layout, monotonic
+nanoseconds at launch entry, launch return and synchronization return,
+then pairs of CUDA offsets in nanoseconds for setup, readback and each step.
+For a single fused prefix the layout is its width, or 1 for ordinary
+steps. For other plans bit 63 is set and bit i joins logical stages i
+and i+1 (zero-based). The number of steps plus the number of joins
+must fit in 64 stages. The host passes capacity in words and consumes
+each token exactly once.
+
+Set `PIPEWIREAO_TRACE_GPU_EVERY=10` to sample invocation 1, 11, 21 and so
+on. Use a positive 32-bit interval. The default is 1. The host decides once
+per graph call, including any group attempt, retry and individual stages.
+Intervening calls run normally without host spans or CUDA event records.
+The PipeWire profiler remains independent.
+
+Set `PIPEWIREAO_TRACE_GPU_ASYNC=1` to defer elapsed-time queries and ring
+publication to the host's `fgn-gpu-reader` thread. This requires matching
+versions of the host and CUDA bundle. After arming, the dispatch thread
+calls `spa_fgn_cuda_timing_take_v1` instead of reading the pair. The host
+must pass each non-null token exactly once to the same library's
+`spa_fgn_cuda_timing_read_v1` and drain the reader before unloading.
+A single outstanding batch retains all event pairs. While it is pending,
+the host skips scheduled samples and counts them at shutdown. Recording
+events and launching the graph still cost time on sampled frames.
+
+A dispatch with multiple replays has no single event pair. Asynchronous
+workers and device loans do not report a duration. Timing remains opt-in. Check the added submission and
+query overhead against the application's period before deployment.
+
+The trace dictionary names each dispatch with the configured node `name`.
+The executor includes the descriptor `label` when both strings fit in the
+128-byte slot. Search by either value in the waterfall. A whole-graph
+publication lists its members in execution order and has one duration.

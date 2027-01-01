@@ -168,3 +168,62 @@ fn fused_vector_publication_tracks_the_last_successful_offset() {
     graph.process().unwrap();
     assert_eq!(graph.output_device_address().unwrap(), original);
 }
+
+#[test]
+#[ignore = "requires a CUDA device and PIPEWIREAO_TRACE_GPU=1"]
+fn replay_timing_only_returns_one_completed_launch() {
+    use filtergraph_cuda::timing::{begin_replay_timing, finish_replay_timing};
+
+    let plan = VectorLinearCombinationPlan::new(4, 1., 2.).unwrap();
+    let mut graph = CudaVectorGraph::linear_combination(0, &plan).unwrap();
+    graph.upload_left(&[1.; 4]).unwrap();
+    graph.upload_right(&[2.; 4]).unwrap();
+    for launches in [1, 0, 2, 1] {
+        begin_replay_timing();
+        for _ in 0..launches {
+            graph.process().unwrap();
+        }
+        assert_eq!(finish_replay_timing().is_some(), launches == 1);
+        assert_eq!(finish_replay_timing(), None);
+    }
+    let mut output = [0.; 4];
+    graph.download_output(&mut output).unwrap();
+    assert_eq!(output, [5.; 4]);
+}
+
+#[test]
+#[ignore = "requires a CUDA device and PIPEWIREAO_TRACE_GPU=1"]
+fn deferred_timing_lends_a_pair_until_the_reader_finishes() {
+    use filtergraph_cuda::timing::{begin_replay_timing, read_replay_timing, take_replay_timing};
+
+    let plan = VectorLinearCombinationPlan::new(4, 1., 2.).unwrap();
+    let mut graph = CudaVectorGraph::linear_combination(0, &plan).unwrap();
+    graph.upload_left(&[1.; 4]).unwrap();
+    graph.upload_right(&[2.; 4]).unwrap();
+    begin_replay_timing();
+    graph.process().unwrap();
+    let token = take_replay_timing().unwrap();
+    assert!(take_replay_timing().is_none());
+    // Successful publications alternate between two graph executables.
+    begin_replay_timing();
+    graph.process().unwrap();
+    let second = take_replay_timing().unwrap();
+    assert!(!std::sync::Arc::ptr_eq(&token, &second));
+    graph.upload_left(&[3.; 4]).unwrap();
+    begin_replay_timing();
+    graph.process().unwrap();
+    assert!(take_replay_timing().is_none());
+    let mut output = [0.; 4];
+    graph.download_output(&mut output).unwrap();
+    assert_eq!(output, [7.; 4]);
+    let read = std::thread::spawn(move || {
+        assert!(read_replay_timing(token).is_some());
+        read_replay_timing(second)
+    });
+    assert!(read.join().unwrap().is_some());
+    begin_replay_timing();
+    graph.process().unwrap();
+    let token = take_replay_timing().unwrap();
+    drop(graph);
+    assert!(read_replay_timing(token).is_some());
+}

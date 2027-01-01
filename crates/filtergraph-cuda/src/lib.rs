@@ -12,6 +12,7 @@ mod device_frame;
 pub use device_frame::{DeviceFrame, DeviceSensor};
 mod device_validity;
 mod driver;
+pub mod timing;
 pub use device_validity::DevicePixelValidity;
 mod frame_assembler;
 mod gpu;
