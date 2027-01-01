@@ -34,7 +34,7 @@ Each call median pools three warmed blocks of 128 calls. Separate profiling used
 | 40 | chopped-image-difference-f32 | 11.76 → 12.13 | 17.98 → 16.47 | Rust | Vectorize eligible Julia pairs only after the storage disjointness and finite-operand checks. Preserve the fallback and pair transition. |
 | 42 | scc-pixel-residual-f32 | 10.24 → 10.23 | 14.47 → 14.39 | Rust | A separate validity fill measured 14.56 µs after subtraction and 14.42 µs before it. Keep the combined stores and editable-index checks. |
 | 63 | pdm-command-f32 | 7.27 → 6.63 | 4.80 → 4.80 | Julia | Select the Rust request slice once. Clamp validated currents in one pass. Bounds are finite at plan construction and both limiters validate their results. |
-| 68 | pdm-command-power-limit-f32 | 1.76 → 1.74 | 0.52 → 0.49 | Julia | Keep ordered initial gain in Rust. See the two rounding cases below. |
+| 68 | pdm-command-power-limit-f32 | 1.76 → 1.74 | 0.52 → 0.49 | Julia | The [follow-up](#follow-up-on-deterministic-float64-reductions) supersedes the original decision to keep actuator order. |
 | 77 | interaction-matrix-stability-f32 | 21.99 → 21.15 | 29.30 → 29.45 | Rust | Julia and the calibration package each check finite windows. A valid-input probe omitting the outer check took 25.55 µs. Direct delegation would throw and allocate on rejection. Eight concurrent columns took 38.64 µs. Keep four. |
 | 87 | array-statistics-f32 | 4.07 → 4.12 | 5.18 → 5.15 | Rust | Combining Julia staging with the input scan took 5.17 µs. Retain the compensated moments and publication checks. The short sequence exercises sliding warmup. |
 
@@ -57,14 +57,66 @@ All 15 CPU pairs and eight kernel pairs still cross the screen. The final comple
 
 ## Power limiter
 
-Rust preserves actuator order for the initial Float64 estimate. The faster eight-lane experiment changes the estimate and can move the common gain across a Float32 rounding boundary. Julia’s current CPU implementation matched the parallel variant on both cases below. Exact rational sums of the stored squares satisfy each bound.
+Rust initially preserved actuator order for the Float64 estimate. The faster eight-lane experiment changes the estimate and can move the common gain across a Float32 rounding boundary. Julia’s current CPU implementation matched the parallel variant on both cases below. Exact rational sums of the stored squares satisfy each bound.
 
 | Synthetic input | Bound | Ordered result | Eight lanes | Absolute change |
 |---|---:|---:|---:|---:|
 | 128 commands, last actuator | 0.25 | 0x00800000 | 0x007fffff | 1.40 × 10⁻⁴⁵ |
 | 2,304 commands, first actuator | 0.5625 | 0x3ebfffff | 0x3ebffffe | 2.98 × 10⁻⁸ |
 
-The first command vector starts with one, then 126 copies of 2⁻²⁷ and a final 2⁻¹²⁵. The second starts with Float32 values 0.49999997, 0.005, 0.86601096 and 0.00020044793 followed by 2,300 copies of 2⁻²⁷. The second power margins were 6.37 × 10⁻⁸ and 8.60 × 10⁻⁸. Neither example establishes a general one-ULP bound. The earlier 0.81 µs saving is 0.041% of a 2 ms period per invocation. Keep the regression and the hard power constraint. A future reduction change needs a shared precision contract, exact feasibility checks, threshold sweeps and closed-loop evidence.
+The first command vector starts with one, then 126 copies of 2⁻²⁷ and a final 2⁻¹²⁵. The second starts with Float32 values 0.49999997, 0.005, 0.86601096 and 0.00020044793 followed by 2,300 copies of 2⁻²⁷. The second power margins were 6.37 × 10⁻⁸ and 8.60 × 10⁻⁸. Neither example establishes a general one-ULP bound. The earlier 0.81 µs saving is 0.041% of a 2 ms period per invocation. The follow-up retains the regression cases and the hard power constraint.
+
+### Follow-up on deterministic Float64 reductions
+
+The [shared numerical contract](algorithm-declaration-contract.md#deterministic-float64-reductions-for-physical-dm-command-power) now permits a fixed Float64 reduction tree for
+`pdm-command-power-limit-f32`. This supersedes the decision above to retain
+actuator order. Rust uses eight partial sums for complete groups of eight,
+combines them in lane order, then adds the tail in input order. The same
+tree checks projected values after Float32 storage rounding. Ambiguous
+comparisons still use exact arithmetic. Julia already used a parallel
+reduction. The Float64 command plan and CUDA kernels are unchanged.
+
+We repeated case 68 on `rtc` (Ryzen 9 9950X3D, boost enabled) with Rust
+1.101.0 release and FMA, and Julia 1.13.5. Each implementation ran on one
+worker at a time under `rtc-run` on cores 1–7. Each core supplied three
+blocks of 512 cycles through four 2,304-actuator vectors after warmup.
+The table pools 43,008 checked calls per implementation. Times include
+validation and writing outputs. Setup and reset are outside the timer.
+
+| CPU implementation | Median (µs) | p99 (µs) | Maximum (µs) |
+|---|---:|---:|---:|
+| Rust, ordered | 1.730 | 1.780 | 10.570 |
+| Rust, eight lanes | 0.910 | 0.940 | 6.551 |
+| Julia | 0.480 | 0.560 | 17.600 |
+
+Rust’s median fell by 47% (0.82 µs per invocation). Per-core medians
+fell from 1.72–1.74 to 0.91–0.92 µs. The new Rust p99 was 1.39 µs on
+core 2 and 0.93–0.94 µs elsewhere. Julia remained faster at the median.
+These measurements compare Rust `58af7d9` and `44b5a44` against the
+unchanged Julia implementation from `2c82bf5`.
+
+For comparison, the separate RTX 3080 run used 384 completed resident
+calls per implementation. Median latency including synchronization was
+38.38 µs for Rust and 32.50 µs for Julia. Median kernel activity in a
+separate 32-call CUPTI run was 27.072 and 23.744 µs, respectively.
+
+The CPU check covered 741 vectors (300,016 actuator values), including
+the four benchmark frames, adjacent Float32 limits, partial groups,
+subnormals and extreme magnitudes. An independent integer sum of squares
+in units of 2⁻²⁹⁸ verified the stored power bound with no tolerance.
+All 177 feasible inputs were unchanged. All 564 projections passed.
+Each plan reproduced its output after rejecting a NaN without writing.
+Rust and Julia agreed bit for bit on these inputs. Only the two boundary
+vectors above differed from the previous Rust plan.
+
+A synthetic feedback check used each boundary vector as the initial request
+and target. Each next request was the stored command plus one quarter of
+the error to the target, rounded to Float32. Target multipliers were 1,
+0.5 and 1.125 for 32 steps each. The old and new Rust plans differed by at
+most 2⁻¹⁴⁹ and 2⁻²⁴ in the two runs. The subnormal difference persisted.
+The 2,304-element runs ended with identical commands. Julia matched the
+new Rust outputs at every step. These are software checks. Instrument
+stability and physical mirror response were not measured.
 
 ## Verification
 
