@@ -22,6 +22,39 @@ fn spatial(taps: &[f32], minimum: f32) -> Spatial {
     .unwrap()
 }
 #[test]
+fn dense_single_tap_rechecks_support_each_frame() {
+    let plan = spatial(&[1.0], 1.0);
+    let mut workspace = plan.workspace();
+    let mut values = [0.0; 12];
+    let mut weights = [0.0; 12];
+    let mut flags = [false; 12];
+    let mut fraction = 0.0;
+    for (value, valid) in [
+        (2.0, true),
+        (3.0, false),
+        (f32::INFINITY, true),
+        (4.0, true),
+    ] {
+        let previous = (values, weights, flags, fraction);
+        let mut mask = [true; 6];
+        mask[5] = valid;
+        let result = plan.process(
+            (&mut values, &mut weights, &mut flags, &mut fraction),
+            &mut workspace,
+            (&[value; 6], &mask, 1),
+        );
+        if valid && value.is_finite() {
+            result.unwrap();
+            assert_eq!(values[..6], [value; 6]);
+            assert_eq!(values[6..], [0.0; 6]);
+            assert_eq!((weights, flags, fraction), ([1.0; 12], [true; 12], 1.0));
+        } else {
+            assert_eq!(result, Err(SE::InsufficientSupport));
+            assert_eq!((values, weights, flags, fraction), previous);
+        }
+    }
+}
+#[test]
 fn spatial_separable_fir_uses_literal_column_major_detector_geometry() {
     let p = spatial(&[1.0, 2.0, 1.0], 0.9);
     let mut w = p.workspace();
