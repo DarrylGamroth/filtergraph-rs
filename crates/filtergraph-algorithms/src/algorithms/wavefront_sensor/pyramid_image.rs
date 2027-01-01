@@ -121,6 +121,7 @@ pub struct PyramidImagePlan {
     origins: [[usize; 2]; 4],
     support: Arc<[bool]>,
     selected_offsets: Arc<[usize]>,
+    image_offsets: Arc<[usize]>,
     reference_signal: Arc<[f32]>,
     optical_gain: Arc<[f32]>,
     normalization: PyramidImageNormalization,
@@ -146,18 +147,20 @@ impl PyramidImagePlan {
             Some(v) => column_major_to_row_major(&v, (selected.len(), 2)).ok_or(E)?,
             None => vec![1.0; 2 * selected.len()],
         };
-        let plan = Self {
+        let mut plan = Self {
             image_size: c.image_size,
             pupil_size: c.pupil_size,
             origins,
             support: mask.into(),
             selected_offsets: selected.into(),
+            image_offsets: Arc::default(),
             reference_signal: reference.into(),
             optical_gain: gain.into(),
             normalization: PyramidImageNormalization::parse(&c.normalization_policy)?,
             incidence_flux: c.incidence_flux,
         };
         plan.validate()?;
+        plan.refresh_image_offsets();
         Ok(plan)
     }
     fn validate(&self) -> Result<(), PyramidImageError> {
@@ -254,6 +257,7 @@ impl PyramidImagePlan {
         let mut plan = self.clone();
         plan.support = values.into();
         plan.selected_offsets = selected.into();
+        plan.refresh_image_offsets();
         Ok(plan)
     }
     /// Replace logical selected-coordinate X/Y reference pairs.
@@ -280,11 +284,19 @@ impl PyramidImagePlan {
         plan.optical_gain = values.into();
         Ok(plan)
     }
+    // Signal order is column-major within a pupil. The detector port
+    // is row-major. Only support changes affect these relative offsets.
+    fn refresh_image_offsets(&mut self) {
+        let rows = self.pupil_size.0;
+        self.image_offsets = self
+            .selected_offsets
+            .iter()
+            .map(|&i| (i % rows) * self.image_size.1 + i / rows)
+            .collect();
+    }
     fn pupil_values(&self, image: &[f32], offset: usize) -> [f32; 4] {
-        let row = offset % self.pupil_size.0;
-        let col = offset / self.pupil_size.0;
         self.origins
-            .map(|[r, c]| image[(r + row) * self.image_size.1 + c + col])
+            .map(|[r, c]| image[r * self.image_size.1 + c + offset])
     }
     pub(crate) fn check(
         &self,
@@ -330,7 +342,7 @@ impl PyramidImagePlan {
                 w.normalization_partials.fill(0.0);
                 // Preserve each reference reduction lane's selected-coordinate
                 // order while traversing adjacent selected pixels together.
-                for selected in self.selected_offsets.chunks(NORMALIZATION_LANES) {
+                for selected in self.image_offsets.chunks(NORMALIZATION_LANES) {
                     for (partial, &offset) in w.normalization_partials.iter_mut().zip(selected) {
                         let [a, b, c, d] = self.pupil_values(image, offset);
                         *partial += a + b + c + d;
@@ -357,7 +369,7 @@ impl PyramidImagePlan {
             (2, 1)
         };
         let mut finite_signal = true;
-        for (i, &offset) in self.selected_offsets.iter().enumerate() {
+        for (i, &offset) in self.image_offsets.iter().enumerate() {
             let [a, b, c, e] = self.pupil_values(image, offset);
             let x = self.optical_gain[2 * i]
                 * (normalized_pupil_difference(a, b, e, c, d) - self.reference_signal[2 * i]);

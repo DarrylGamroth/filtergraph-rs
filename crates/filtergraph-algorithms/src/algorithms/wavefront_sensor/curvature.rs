@@ -427,26 +427,27 @@ impl AlgorithmPlan for CurvaturePairedChannelPlan {
         )?;
         let (rows, columns) = self.signal_size();
         w.staged_signal.fill(0.0);
-        for (index, &channel) in self.channel_offsets.iter().enumerate() {
-            let row = index % rows;
-            let col = index / rows;
-            let calibration_index = row * columns + col;
-            if !self.calibration.support[calibration_index] {
-                continue;
+        for (col, offsets) in self.channel_offsets.chunks_exact(rows).enumerate() {
+            for (row, &channel) in offsets.iter().enumerate() {
+                let index = col * rows + row;
+                let calibration_index = row * columns + col;
+                if !self.calibration.support[calibration_index] {
+                    continue;
+                }
+                let plus = self.calibration.branch_scales[0]
+                    * channels[self.branch_rows[0] * self.input_size.1 + channel];
+                let minus = self.calibration.branch_scales[1]
+                    * channels[self.branch_rows[1] * self.input_size.1 + channel];
+                let value = paired_value(
+                    plus,
+                    minus,
+                    self.calibration.reference_signal[calibration_index],
+                );
+                if !value.is_finite() {
+                    return Err(CurvaturePairedSignalError::NonFiniteOutput);
+                }
+                w.staged_signal[index] = value;
             }
-            let plus = self.calibration.branch_scales[0]
-                * channels[self.branch_rows[0] * self.input_size.1 + channel];
-            let minus = self.calibration.branch_scales[1]
-                * channels[self.branch_rows[1] * self.input_size.1 + channel];
-            let value = paired_value(
-                plus,
-                minus,
-                self.calibration.reference_signal[calibration_index],
-            );
-            if !value.is_finite() {
-                return Err(CurvaturePairedSignalError::NonFiniteOutput);
-            }
-            w.staged_signal[index] = value;
         }
         signal.copy_from_slice(&w.staged_signal);
         Ok(())
