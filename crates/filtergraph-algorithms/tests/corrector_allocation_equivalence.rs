@@ -238,3 +238,21 @@ fn ordered_residual_fma_cancels_overflow_before_publication() {
     assert_eq!(commands, [command]);
     assert_eq!(feedback, [expected]);
 }
+
+#[test]
+fn compact_residual_retains_the_sign_of_the_ordered_sum() {
+    for weight in [-0.0, f32::from_bits(1)] {
+        let mut config = configuration();
+        config.controller_command_count = 2;
+        config.stage_command_counts = vec![2];
+        config.update_periods = vec![1];
+        config.command_projection = vec![0.0, 1.0, 0.0, 1.0];
+        config.realization_projection = vec![weight, -0.0, 0.0, 0.0];
+        let mut d = D::prepare(config).unwrap();
+        let mut commands = [71.0; 2];
+        let mut feedback = [71.0; 2];
+        D::process(&mut d, &[-0.0, 0.25], &mut commands, &mut feedback).unwrap();
+        assert_eq!(commands, [0.25; 2]);
+        assert_eq!(feedback.map(f32::to_bits), [0u32, 0.25_f32.to_bits()]);
+    }
+}

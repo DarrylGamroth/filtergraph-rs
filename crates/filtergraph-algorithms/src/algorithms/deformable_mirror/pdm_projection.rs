@@ -4,7 +4,7 @@ use alloc::sync::Arc;
 use core::fmt;
 
 use crate::MatrixElement;
-use crate::algorithms::linear_algebra::multiply_row_major;
+use crate::algorithms::linear_algebra::{SingleProductRows, multiply_row_major};
 
 /// Storage selected for one prepared VDM/PDM projection direction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -27,7 +27,7 @@ pub enum PdmProjectionArtifacts<'a, T> {
 #[derive(Clone, Debug, PartialEq)]
 enum Projection<T> {
     Identity,
-    RowMajor(Arc<[T]>),
+    RowMajor(Arc<[T]>, Option<SingleProductRows<T>>),
 }
 
 impl<T> Projection<T>
@@ -52,28 +52,33 @@ where
         {
             Self::Identity
         } else {
-            Self::RowMajor(matrix)
+            let terms = SingleProductRows::prepare(&matrix, columns);
+            Self::RowMajor(matrix, terms)
         }
     }
 
     const fn storage(&self) -> PdmProjectionStorage {
         match self {
             Self::Identity => PdmProjectionStorage::Identity,
-            Self::RowMajor(_) => PdmProjectionStorage::RowMajor,
+            Self::RowMajor(..) => PdmProjectionStorage::RowMajor,
         }
     }
 
     fn artifacts(&self) -> PdmProjectionArtifacts<'_, T> {
         match self {
             Self::Identity => PdmProjectionArtifacts::Identity,
-            Self::RowMajor(matrix) => PdmProjectionArtifacts::RowMajor(matrix),
+            Self::RowMajor(matrix, _) => PdmProjectionArtifacts::RowMajor(matrix),
         }
     }
 
     fn multiply(&self, rows: usize, columns: usize, input: &[T], output: &mut [T]) {
         match self {
             Self::Identity => output.copy_from_slice(input),
-            Self::RowMajor(matrix) => {
+            // A discarded nonfinite completion must still reject the frame.
+            Self::RowMajor(matrix, Some(terms)) if input.iter().all(|x| x.is_finite()) => {
+                terms.apply(matrix, input, output, false);
+            }
+            Self::RowMajor(matrix, _) => {
                 multiply_row_major(matrix, rows, columns, input, output);
             }
         }

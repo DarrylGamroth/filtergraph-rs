@@ -10,6 +10,7 @@
 //! does not establish antialias qualification. A later graph operation rejecting
 //! the sample does not undo this allocation's successful local adoption.
 
+use crate::algorithms::linear_algebra::SingleProductRows;
 use crate::{
     AlgorithmPlan, BiquadCascadeError, BiquadCascadePlan, BiquadCascadePlanError,
     BiquadCascadeWorkspace, PdmCommandError, PdmCommandInput, PdmCommandOutput, PdmCommandPlan,
@@ -112,6 +113,8 @@ impl core::error::Error for CorrectorAllocationError {}
 pub struct CorrectorStagePlan {
     to_command: Box<[f32]>,
     to_controller: Box<[f32]>,
+    command_rows: Option<SingleProductRows<f32>>,
+    realization_rows: Option<SingleProductRows<f32>>,
     filter: BiquadCascadePlan<f32>,
     conditioner: PdmCommandPlan<f32>,
     update_period: usize,
@@ -309,12 +312,22 @@ impl CorrectorAllocationPlan {
         let mut offset = 0;
         for (stage, w) in self.stages.iter().zip(workspace.stages.iter_mut()) {
             let n = stage.conditioner.len();
-            for row in 0..n {
-                let mut value = 0.0;
-                for col in 0..m {
-                    value = stage.to_command[row * m + col].mul_add(workspace.residual[col], value);
+            if let Some(rows) = &stage.command_rows {
+                rows.apply(
+                    &stage.to_command,
+                    &workspace.residual,
+                    &mut w.requested,
+                    false,
+                );
+            } else {
+                for row in 0..n {
+                    let mut value = 0.0;
+                    for col in 0..m {
+                        value =
+                            stage.to_command[row * m + col].mul_add(workspace.residual[col], value);
+                    }
+                    w.requested[row] = value;
                 }
-                w.requested[row] = value;
             }
             stage
                 .filter
@@ -347,15 +360,25 @@ impl CorrectorAllocationPlan {
             } else {
                 w.commanded.copy_from_slice(&w.held);
             }
-            for row in 0..m {
-                let mut value = workspace.residual[row];
-                for col in 0..n {
-                    value = (-stage.to_controller[row * n + col]).mul_add(w.commanded[col], value);
+            if let Some(rows) = &stage.realization_rows {
+                rows.apply(
+                    &stage.to_controller,
+                    &w.commanded,
+                    &mut workspace.residual,
+                    true,
+                );
+            } else {
+                for row in 0..m {
+                    let mut value = workspace.residual[row];
+                    for col in 0..n {
+                        value =
+                            (-stage.to_controller[row * n + col]).mul_add(w.commanded[col], value);
+                    }
+                    workspace.residual[row] = value;
                 }
-                if !value.is_finite() {
-                    return Err(E::NonFiniteOutput);
-                }
-                workspace.residual[row] = value;
+            }
+            if workspace.residual.iter().any(|v| !v.is_finite()) {
+                return Err(E::NonFiniteOutput);
             }
             workspace.commands[offset..offset + n].copy_from_slice(&w.commanded);
             offset += n;
@@ -495,6 +518,8 @@ fn prepare(
             );
         }
         stages.push(CorrectorStagePlan {
+            command_rows: SingleProductRows::prepare(&to_command, m),
+            realization_rows: SingleProductRows::prepare(&to_controller, count),
             to_command,
             to_controller: to_controller.into_boxed_slice(),
             filter,

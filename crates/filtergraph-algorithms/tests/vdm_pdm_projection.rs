@@ -517,3 +517,25 @@ fn fixed_zero_runs_validate_before_copy_and_invalidate_on_replacement() {
         .unwrap();
     assert_eq!(result, [3., 2., 1., 0., 0.]);
 }
+
+#[test]
+fn weighted_rows_reject_overflow_in_an_unused_completion_and_recover() {
+    use filtergraph_algorithms::VdmToPdmProjection;
+    let map = VdmToPdmProjection::new(2, Arc::from([0., 2., 0., 0., 0., 0.])).unwrap();
+    let plan = VdmToPdmPlan::from_vdm_to_pdm_projections(
+        2,
+        3,
+        Arc::from([2_f32, 0., 0., -0.5, 0., 0.]),
+        Arc::from([map]),
+    )
+    .unwrap();
+    let mut workspace = plan.workspace();
+    let mut output = [71.; 2];
+    assert_eq!(
+        plan.process(&mut output, &mut workspace, &[f32::MAX, 1.]),
+        Err(VdmToPdmError::NonFiniteOutput)
+    );
+    plan.process(&mut output, &mut workspace, &[2., 3.])
+        .unwrap();
+    assert_eq!(output, [-3., 0.]);
+}

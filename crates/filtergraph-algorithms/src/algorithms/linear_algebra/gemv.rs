@@ -133,6 +133,53 @@ pub trait MatrixElement: Float + private::Gemv + private::FloatEncoding {}
 impl MatrixElement for f32 {}
 impl MatrixElement for f64 {}
 
+/// One weighted input per destination, including disconnected zero rows.
+/// The original calibration remains authoritative for readback and replacement.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SingleProductRows<T>(alloc::sync::Arc<[(usize, T)]>);
+
+impl<T: MatrixElement> SingleProductRows<T> {
+    pub(crate) fn prepare(matrix: &[T], columns: usize) -> Option<Self> {
+        if columns < 2 {
+            return None;
+        }
+        let mut terms = alloc::vec::Vec::with_capacity(matrix.len() / columns);
+        for row in matrix.chunks_exact(columns) {
+            let mut entries = row
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(_, w)| w.classify() != core::num::FpCategory::Zero);
+            terms.push(entries.next().unwrap_or((0, row[0])));
+            if entries.next().is_some() {
+                return None;
+            }
+        }
+        Some(Self(terms.into()))
+    }
+
+    // Callers check every input for finiteness, including unused coordinates.
+    pub(crate) fn apply(&self, matrix: &[T], input: &[T], output: &mut [T], subtract: bool) {
+        assert_eq!(self.0.len(), output.len());
+        for (i, (&(column, weight), value)) in self.0.iter().zip(output).enumerate() {
+            let seed = if subtract { *value } else { T::zero() };
+            let product = |w: T, x, sum| (if subtract { -w } else { w }).mul_add(x, sum);
+            let result = product(weight, input[column], seed);
+            // Skipped zero products can change -0 to +0 after underflow.
+            // Empty rows retain the first coefficient so +0 is conclusive.
+            *value =
+                if result.is_sign_negative() && result.classify() == core::num::FpCategory::Zero {
+                    let row = &matrix[i * input.len()..][..input.len()];
+                    row.iter()
+                        .zip(input)
+                        .fold(seed, |sum, (&w, &x)| product(w, x, sum))
+                } else {
+                    result
+                };
+        }
+    }
+}
+
 pub(crate) fn multiply_row_major<T>(
     matrix: &[T],
     rows: usize,
