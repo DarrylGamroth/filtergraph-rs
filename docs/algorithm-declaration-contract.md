@@ -153,7 +153,8 @@ vector and P the finite nonnegative power limit in squared command units.
 Power is the sum of squares of the **stored** values. Reject a nonfinite
 request before writing outputs. If the exact power is at most P, preserve
 all input bits, including signed zeros. Otherwise apply one nonnegative
-gain to every actuator and round each product to Float32, nearest-even,
+Float64 gain to every actuator. Multiply in Float64, round the product
+to Float64, then narrow to Float32. Both steps use nearest-even rounding
 with gradual underflow. Use zero gain for a zero bound.
 
 Rust and Julia MAY use deterministic parallel Float64 reductions for both

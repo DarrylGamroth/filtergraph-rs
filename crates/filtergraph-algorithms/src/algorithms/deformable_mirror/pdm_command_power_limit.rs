@@ -147,34 +147,21 @@ where
                     .expect("Float32 power bound"),
                 <f64 as Float>::sqrt,
                 |gain| {
-                    if native {
-                        // Keep the initial gain estimate in actuator order. Subsequent
-                        // sums only classify feasibility under the existing error bound.
-                        if gain != 1.0 {
-                            let term = |value: &T| {
-                                let x = f64::from(value.to_f32().expect("Float32 input"));
-                                let rounded = f64::from((x * gain) as f32);
-                                rounded * rounded
-                            };
-                            let mut sums = [0.0; 8];
-                            let mut groups = input.chunks_exact(8);
-                            for group in groups.by_ref() {
-                                for (partial, value) in sums.iter_mut().zip(group) {
-                                    *partial += term(value);
-                                }
-                            }
-                            return groups
-                                .remainder()
-                                .iter()
-                                .fold(sums.iter().sum(), |total, value| total + term(value));
-                        }
-                        return input.iter().fold(0.0, |total, value| {
-                            let x = f64::from(value.to_f32().expect("Float32 input"));
-                            total + x * x
+                    if !native {
+                        return sum_power(input, |value| {
+                            square(value.to_f32().expect("Float32 input"), gain)
                         });
                     }
-                    input.iter().fold(0.0, |total, value| {
-                        total + square(value.to_f32().expect("Float32 input"), gain)
+                    if gain == 1.0 {
+                        return sum_power(input, |value| {
+                            let x = f64::from(value.to_f32().expect("Float32 input"));
+                            x * x
+                        });
+                    }
+                    sum_power(input, |value| {
+                        let x = f64::from(value.to_f32().expect("Float32 input"));
+                        let rounded = f64::from((x * gain) as f32);
+                        rounded * rounded
                     })
                 },
             );
@@ -256,6 +243,22 @@ crate::filtergraph_algorithm! {
     }
 }
 
+// Use the same fixed tree for the initial gain and for rounded candidates.
+// A widened Float32 square is exact in Float64. Only the additions round,
+// so the n-term error guard in power_fits still covers this tree.
+#[inline]
+fn sum_power<T>(input: &[T], square: impl Fn(&T) -> f64) -> f64 {
+    let mut sums = [0.0; 8];
+    let mut groups = input.chunks_exact(8);
+    for group in groups.by_ref() {
+        for (partial, value) in sums.iter_mut().zip(group) {
+            *partial += square(value);
+        }
+    }
+    let total = sums.into_iter().fold(0.0, |a, b| a + b);
+    groups.remainder().iter().fold(total, |a, x| a + square(x))
+}
+
 fn scaled_l2_components<T>(values: &[T]) -> (T, T)
 where
     T: Float,
@@ -284,10 +287,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gain_order_at_the_smallest_normal_command() {
-        // The small terms round away after the leading 1 in actuator order.
-        // Reassociating them changes the gain after the first correction
-        // and rounds the last actuator just below the normal range.
+    fn fixed_lanes_preserve_small_terms_in_the_gain_estimate() {
+        // Actuator-order addition loses small terms following the leading one.
+        // The eight-lane estimate rounds the last command one step lower,
+        // across the boundary between normal and subnormal values.
         let mut input = [1.0_f32 / 134_217_728.0; 128];
         input[0] = 1.0;
         input[127] = 2.0 * f32::MIN_POSITIVE;
@@ -296,11 +299,58 @@ mod tests {
             .unwrap()
             .process(&mut output, &mut NoWorkspace, &input)
             .unwrap();
-        assert_eq!(output[127].to_bits(), f32::MIN_POSITIVE.to_bits());
+        assert_eq!(output[127].to_bits(), f32::MIN_POSITIVE.to_bits() - 1);
+
+        // The same rounding decision can affect a normal actuator too.
+        let mut input = [1.0_f32 / 134_217_728.0; 2304];
+        input[..4].copy_from_slice(&[0.49999997, 0.005, 0.86601096, 0.00020044793]);
+        let mut output = [0.0; 2304];
+        PdmCommandPowerLimitPlan::new(input.len(), 0.5625)
+            .unwrap()
+            .process(&mut output, &mut NoWorkspace, &input)
+            .unwrap();
+        assert_eq!(output[0].to_bits(), 0x3ebf_fffe);
     }
 
     #[test]
-    fn rounded_power_matches_serial_feasibility_checks() {
+    fn gain_product_rounds_to_float64_before_storage() {
+        // The exact product is 2^-71 above a Float32 midpoint. Float64
+        // rounds to that midpoint, then Float32 ties to the even value.
+        let input = [0x3f80_0001, 0x39b5_04f3, 0x3402_5aca, 0x2b80_0000].map(f32::from_bits);
+        let bound = f32::from_bits(0x3e80_0002);
+        let mut output = [0.0; 4];
+        PdmCommandPowerLimitPlan::new(input.len(), bound)
+            .unwrap()
+            .process(&mut output, &mut NoWorkspace, &input)
+            .unwrap();
+        assert_eq!(output[0], 0.5);
+        // An unnecessary gain correction would lower the fourth value.
+        assert_eq!(output[3].to_bits(), 0x2aff_ffff);
+    }
+
+    #[test]
+    fn exact_power_decides_whether_to_limit_across_lane_boundaries() {
+        // Even Float64 cannot distinguish 1 + 2^-298 from 1. The exact
+        // comparison must notice a single nonzero actuator in any tail.
+        for size in [7, 8, 9, 15, 16, 17, 255, 256, 257] {
+            let plan = PdmCommandPowerLimitPlan::new(size, 1.0_f32).unwrap();
+            let mut input = [-0.0_f32; 257];
+            let mut output = [0.0_f32; 257];
+            input[0] = 1.0;
+            plan.process(&mut output[..size], &mut NoWorkspace, &input[..size])
+                .unwrap();
+            assert_eq!(output[0], 1.0);
+            assert_eq!(output[1].to_bits(), (-0.0_f32).to_bits());
+            input[size - 1] = f32::from_bits(1);
+            plan.process(&mut output[..size], &mut NoWorkspace, &input[..size])
+                .unwrap();
+            assert_eq!(output[0].to_bits(), 1.0_f32.to_bits() - 1);
+            assert_eq!(output[size - 1].to_bits(), 1);
+        }
+    }
+
+    #[test]
+    fn rounded_power_matches_serial_feasibility_for_the_same_seed() {
         let mut commands = [0.0_f32; 257];
         for (index, value) in commands.iter_mut().enumerate() {
             *value = match index % 7 {
@@ -313,12 +363,32 @@ mod tests {
         for size in [1, 7, 8, 9, 15, 16, 17, 255, 256, 257] {
             let input = &commands[..size];
             for limit in [0.0, f32::MIN_POSITIVE, 0.01, 0.125, 1.0, 512.0] {
+                // Compute the fixed seed lane by lane instead of chunk by chunk.
+                // Only subsequent feasibility scans use the serial reference.
+                let full = size / 8 * 8;
+                let mut seed = 0.0;
+                for lane in 0..8 {
+                    let mut partial = 0.0;
+                    for i in (lane..full).step_by(8) {
+                        partial += square(input[i], 1.0);
+                    }
+                    seed += partial;
+                }
+                for &x in &input[full..] {
+                    seed += square(x, 1.0);
+                }
                 let expected = power_gain(
                     size,
                     |i| input[i],
                     limit,
                     <f64 as Float>::sqrt,
-                    |gain| input.iter().map(|&v| square(v, gain)).sum(),
+                    |gain| {
+                        if gain == 1.0 {
+                            seed
+                        } else {
+                            input.iter().map(|&v| square(v, gain)).sum()
+                        }
+                    },
                 );
                 let mut output = [0.0; 257];
                 PdmCommandPowerLimitPlan::new(size, limit)
