@@ -296,9 +296,23 @@ enum Companion<T> {
     After(T),
 }
 
+// Both products use the same prepared handle. The intermediate is an
+// explicit FP32 vector, also consumed by the ordered validation kernels.
+pub(crate) struct ProjectionPair<'a> {
+    blas: &'a crate::cublas::Blas,
+    input: &'a DeviceBuffer<f32>,
+    completion: &'a DeviceBuffer<f32>,
+    full: &'a DeviceBuffer<f32>,
+    projection: &'a DeviceBuffer<f32>,
+}
+
 pub(crate) trait Bindings {
     fn warmup(&self, _output: &DeviceBuffer<f32>) -> Result<(), Error> {
         Ok(())
+    }
+
+    fn projection_pair(&self) -> Option<ProjectionPair<'_>> {
+        None
     }
 
     fn enqueue_before(
@@ -619,7 +633,48 @@ impl<B> ResidentVector<B> {
         host_status.fill(u32::MAX);
         let staging_len = lanes.max(buffers.staging_bytes().div_ceil(size_of::<f32>()));
         let staging = pinned::<f32>(stream.context(), staging_len)?;
-        let warmup = buffers.warmup(&outputs[0]);
+        let pair = buffers.projection_pair();
+        // Restrict submissions to operands borrowed from these bindings and
+        // the two owned candidate slots, including across parameter adoption.
+        let project = |pair: &ProjectionPair<'_>, slot: Option<usize>| {
+            let (matrix, input, output) = match slot {
+                None => (pair.completion, pair.input, pair.full),
+                Some(i) => (pair.projection, pair.full, &outputs[i]),
+            };
+            let rows = i32::try_from(output.len())
+                .map_err(|_| Error::Invalid("physical projection rows"))?;
+            let columns = i32::try_from(input.len())
+                .map_err(|_| Error::Invalid("physical projection columns"))?;
+            if !Arc::ptr_eq(pair.blas.stream(), &stream)
+                || rows == 0
+                || columns == 0
+                || output.len().checked_mul(input.len()) != Some(matrix.len())
+                || [input, matrix, output]
+                    .iter()
+                    .any(|b| b.stream().context().cu_ctx() != pair.blas.stream().context().cu_ctx())
+                || output.cu_deviceptr() == input.cu_deviceptr()
+                || output.cu_deviceptr() == matrix.cu_deviceptr()
+            {
+                return Err(Error::Invalid("incompatible physical projection operands"));
+            }
+            // SAFETY: The disjoint output, matrix and input have the checked extents
+            // and context. ResidentVector keeps these whole allocations alive through
+            // stream completion and serializes both products on the handle's stream.
+            unsafe {
+                pair.blas.gemv_column_major(
+                    rows,
+                    columns,
+                    matrix.cu_deviceptr(),
+                    input.cu_deviceptr(),
+                    output.cu_deviceptr(),
+                )
+            }
+        };
+        let warmup = if let Some(pair) = &pair {
+            project(pair, None).and_then(|()| project(pair, Some(0)))
+        } else {
+            buffers.warmup(&outputs[0])
+        };
         if let Err(error) = stream.synchronize() {
             // The warmup may still reference the operation's device allocations.
             std::mem::forget((buffers, outputs));
@@ -655,11 +710,19 @@ impl<B> ResidentVector<B> {
                     }
                 }
                 if let Some(Companion::Before(prepass)) = &companion {
-                    buffers
-                        .companion_arguments(slot, previous, &outputs[slot], &status)
-                        .launch(prepass, buffers.companion_blocks(), &stream)?;
+                    let mut args =
+                        buffers.companion_arguments(slot, previous, &outputs[slot], &status);
+                    if let (Some(bound), Some(pair)) = (mode, &pair) {
+                        project(pair, None)?;
+                        buffers.bind_mode(bound, &mut args);
+                    }
+                    args.launch(prepass, buffers.companion_blocks(), &stream)?;
                 }
-                buffers.enqueue_before(mode, slot, &stream, &outputs[slot], &status)?;
+                if let (Some(_), Some(pair)) = (mode, &pair) {
+                    project(pair, Some(slot))?;
+                } else {
+                    buffers.enqueue_before(mode, slot, &stream, &outputs[slot], &status)?;
+                }
                 args.launch_grid(&function, grid, &stream)?;
                 buffers.enqueue_after(&stream, &outputs[slot], &status)?;
                 if let Some(Companion::After(reduction)) = &companion {
@@ -946,7 +1009,10 @@ impl<B: Bindings> ResidentVector<B> {
         self.ensure_healthy()?;
         let p = &*self.prepared;
         let b = &p.buffers;
-        if B::STATUS_WORDS != 1 || !B::CHECK_STATUS || b.capture_modes() != [None] {
+        if B::STATUS_WORDS != 1
+            || !B::CHECK_STATUS
+            || (b.capture_modes() != [None] && b.projection_pair().is_none())
+        {
             return Err(Error::Invalid("unsupported vector replay mode"));
         }
         let slot = phase.slot;

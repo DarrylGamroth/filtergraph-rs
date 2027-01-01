@@ -12,6 +12,7 @@ use filtergraph_algorithms::{
 use super::{Arguments, Bindings, Companion, PublishedParameter, ResidentVector, slice};
 use crate::{
     Error,
+    cublas::Blas,
     driver::{DeviceBuffer, Stream, kernel_slice, parameter_buffer},
     graph::{byte_extent, operations::THREADS},
 };
@@ -132,6 +133,12 @@ impl ProjectionRows {
         Ok(())
     }
 
+    fn unshortened(&self) -> bool {
+        self.parts
+            .iter()
+            .all(|row| matches!(row.as_slice(), [[_, count, _, _, _]] if *count > 1))
+    }
+
     fn group_gemv(&self, columns: usize) -> bool {
         let rows = self.parts.len();
         // Mixed matrices retain their full coefficient buffer even for rows
@@ -232,6 +239,7 @@ impl DeviceProjectionRows {
 }
 
 struct Buffers {
+    blas: Option<Blas>,
     input: Arc<DeviceBuffer<f32>>,
     intermediate: Option<(DeviceProjectionRows, DeviceBuffer<f32>)>,
     output: DeviceProjectionRows,
@@ -239,6 +247,26 @@ struct Buffers {
 }
 
 impl Bindings for Buffers {
+    fn projection_pair(&self) -> Option<super::ProjectionPair<'_>> {
+        let (map, full) = self.intermediate.as_ref()?;
+        Some(super::ProjectionPair {
+            blas: self.blas.as_ref()?,
+            input: &self.input,
+            completion: &map.values,
+            full,
+            projection: &self.output.values,
+        })
+    }
+
+    fn capture_modes(&self) -> &'static [Option<u32>] {
+        const DENSE: &[Option<u32>] = &[None, Some(crate::group::GEMV_OPERAND_BOUND.to_bits())];
+        if self.blas.is_some() { DENSE } else { &[None] }
+    }
+
+    fn bind_mode(&self, bound: u32, args: &mut Arguments) {
+        args.scalars[2] = bound;
+    }
+
     fn arguments(
         &self,
         slot: usize,
@@ -637,6 +665,14 @@ impl CudaMirrorProjection {
             byte_extent::<f32>(full)?;
         }
         let (intermediate, output) = plan.projections()?;
+        // Preserve the signed-zero behavior of shortened rows. The second
+        // grid must also be large enough to validate the full VDM operand.
+        let dense = matches!(plan, Plan::VdmToPdm(_))
+            && full.is_some_and(|n| n <= columns.max(rows))
+            && intermediate
+                .as_ref()
+                .is_some_and(ProjectionRows::unshortened)
+            && output.unshortened();
         let full = full.filter(|_| intermediate.is_some());
         ResidentVector::prepare_with_companion(
             device,
@@ -670,10 +706,24 @@ impl CudaMirrorProjection {
                         ))
                     })
                     .transpose()?;
+                let output = output.upload(stream, full.unwrap_or(columns))?;
+                let dense = dense
+                    && output.group_gemv
+                    && intermediate.as_ref().is_some_and(|(map, _)| map.group_gemv);
+                let blas = if dense {
+                    match Blas::new(stream) {
+                        Ok(blas) => Some(blas),
+                        Err(Error::MissingLibrary(_) | Error::IncompatibleRuntime) => None,
+                        Err(err) => return Err(err),
+                    }
+                } else {
+                    None
+                };
                 Ok(Buffers {
+                    blas,
                     input,
                     intermediate,
-                    output: output.upload(stream, full.unwrap_or(columns))?,
+                    output,
                     roles,
                 })
             },
@@ -698,10 +748,20 @@ impl CudaMirrorProjection {
 
     /// Publish the projected vector and any correction-role output together.
     pub fn process(&mut self) -> Result<AlgorithmProcessResult, Error> {
-        let result = self
-            .replay
-            .adopted_mut()
-            .process(|rank| matches!(rank, 1 | 2).then(|| self.plan.error(rank)))?;
+        let replay = self.replay.adopted_mut();
+        let decode = |rank| matches!(rank, 1 | 2).then(|| self.plan.error(rank));
+        let result = if replay.prepared.buffers.blas.is_some() {
+            // Either operand can exceed the bound. Replay both ordered passes
+            // before publication to distinguish input rejection from overflow.
+            match replay.process_mode(1, AlgorithmProcessResult::complete(), |rank| {
+                decode(rank as u32)
+            }) {
+                Err(Error::VdmToPdm(VdmToPdmError::NonFiniteInput)) => replay.process(decode)?,
+                result => result?,
+            }
+        } else {
+            replay.process(decode)?
+        };
         self.replay.publish();
         Ok(result)
     }
