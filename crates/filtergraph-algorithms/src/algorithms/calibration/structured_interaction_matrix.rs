@@ -236,16 +236,25 @@ where
         for (group, values) in groups.by_ref().enumerate() {
             let first = 4 * group;
             let scales = &self.reciprocal_scales[first..first + 4];
+            let (a, rest) = values.split_at(2 * m);
+            let (b, rest) = rest.split_at(2 * m);
+            let (c, d) = rest.split_at(2 * m);
+            let (a0, a1) = a.split_at(m);
+            let (b0, b1) = b.split_at(m);
+            let (c0, c1) = c.split_at(m);
+            let (d0, d1) = d.split_at(m);
             for (i, row) in workspace
                 .staged_matrix
                 .chunks_exact_mut(corrector_count)
                 .enumerate()
+                .take(m)
             {
-                let block = &mut row[first..first + 4];
-                for j in 0..4 {
-                    let k = 2 * j * m + i;
-                    block[j] = (values[k] - values[k + m]) * scales[j];
-                }
+                row[first..first + 4].copy_from_slice(&[
+                    (a0[i] - a1[i]) * scales[0],
+                    (b0[i] - b1[i]) * scales[1],
+                    (c0[i] - c1[i]) * scales[2],
+                    (d0[i] - d1[i]) * scales[3],
+                ]);
             }
         }
         let first = corrector_count - corrector_count % 4;

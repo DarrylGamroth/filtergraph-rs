@@ -22,6 +22,7 @@ pub(super) fn clamp<T: MatrixElement>(value: T, lower: T, upper: T) -> T {
     }
 }
 
+#[inline(always)]
 pub(in crate::algorithms::deformable_mirror) fn move_toward<T: MatrixElement>(
     current: T,
     target: T,

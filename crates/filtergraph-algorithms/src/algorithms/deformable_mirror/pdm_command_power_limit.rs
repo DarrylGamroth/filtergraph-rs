@@ -284,6 +284,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gain_order_at_the_smallest_normal_command() {
+        // The small terms round away after the leading 1 in actuator order.
+        // Reassociating them changes the gain after the first correction
+        // and rounds the last actuator just below the normal range.
+        let mut input = [1.0_f32 / 134_217_728.0; 128];
+        input[0] = 1.0;
+        input[127] = 2.0 * f32::MIN_POSITIVE;
+        let mut output = [0.0; 128];
+        PdmCommandPowerLimitPlan::new(input.len(), 0.25)
+            .unwrap()
+            .process(&mut output, &mut NoWorkspace, &input)
+            .unwrap();
+        assert_eq!(output[127].to_bits(), f32::MIN_POSITIVE.to_bits());
+    }
+
+    #[test]
     fn rounded_power_matches_serial_feasibility_checks() {
         let mut commands = [0.0_f32; 257];
         for (index, value) in commands.iter_mut().enumerate() {
