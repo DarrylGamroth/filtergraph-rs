@@ -42,6 +42,35 @@ pub fn pyramid_reconstruction_f32(
     finish(reconstructed, sum.finish(), status);
 }
 
+/// Every lane in the warp must participate. Lane zero owns the rounded result.
+#[inline(always)]
+pub(super) fn warp_dot(lane: usize, columns: usize, pair: impl Fn(usize) -> (f32, f32)) -> f32 {
+    let mut column = lane;
+    let mut sum = 0.0;
+    // Issue four independent load pairs before the dependent FMAs. The
+    // fixed-size loop over these pairs was not unrolled by CUDA Oxide.
+    let accumulate = |sum, (a, x): (f32, f32)| fma_rn_f64(f64::from(a), f64::from(x), sum);
+    while column + 3 * 32 < columns {
+        let a = pair(column);
+        let b = pair(column + 32);
+        let c = pair(column + 64);
+        let d = pair(column + 96);
+        sum = accumulate(sum, a);
+        sum = accumulate(sum, b);
+        sum = accumulate(sum, c);
+        sum = accumulate(sum, d);
+        column += 4 * 32;
+    }
+    while column < columns {
+        sum = accumulate(sum, pair(column));
+        column += 32;
+    }
+    for stride in [16, 8, 4, 2, 1] {
+        sum = add_rn_f64(sum, warp::shuffle_down_f64(sum, stride));
+    }
+    sum as f32
+}
+
 /// One block per row, matching the 32 partial sums in the CPU plan.
 #[launch_contract(domain = 1, block = (32, 1, 1))]
 #[kernel]
@@ -60,32 +89,11 @@ pub fn controller_feedback_f32(
     if row >= output.len() {
         return;
     }
-    let mut column = index % 32;
-    let mut sum = 0.0;
-    // Issue four independent load pairs before the dependent FMAs. The
-    // fixed-size loop over these pairs was not unrolled by CUDA Oxide.
-    let pair = |i: usize| (matrix[row * input.len() + i], input[i]);
-    let accumulate = |sum, (a, x): (f32, f32)| fma_rn_f64(f64::from(a), f64::from(x), sum);
-    while column + 3 * 32 < input.len() {
-        let a = pair(column);
-        let b = pair(column + 32);
-        let c = pair(column + 64);
-        let d = pair(column + 96);
-        sum = accumulate(sum, a);
-        sum = accumulate(sum, b);
-        sum = accumulate(sum, c);
-        sum = accumulate(sum, d);
-        column += 4 * 32;
-    }
-    while column < input.len() {
-        sum = accumulate(sum, pair(column));
-        column += 32;
-    }
-    for stride in [16, 8, 4, 2, 1] {
-        sum = add_rn_f64(sum, warp::shuffle_down_f64(sum, stride));
-    }
+    let sum = warp_dot(index % 32, input.len(), |i| {
+        (matrix[row * input.len() + i], input[i])
+    });
     if let Some(index) = thread::warp_index() {
-        finish(output.get_mut(index).unwrap(), sum as f32, status);
+        finish(output.get_mut(index).unwrap(), sum, status);
     }
 }
 

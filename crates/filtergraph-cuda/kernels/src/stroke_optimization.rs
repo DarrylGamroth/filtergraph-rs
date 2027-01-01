@@ -8,36 +8,36 @@ pub fn pdm_stroke_null_modes_f32(
     requested: &[f32],
     preferred: &[f32],
     command_to_null_modes: &[f32],
-    mut modes: DisjointSlice<f32>,
+    mut modes: DisjointSlice<f32, thread::WarpIndex>,
     status: &[DeviceAtomicU32],
-    mode_count: u32,
 ) {
-    let index = thread::index_1d();
-    let i = index.get();
+    let i = thread::index_1d().get();
     let status = &status[0];
+    // Validate every actuator, including those covered by extra warps.
+    // A failing lane must still participate in the warp reduction.
     if let Some(&value) = requested.get(i) {
         if !value.is_finite() {
             status.fetch_min(1, Relaxed);
-            return;
-        }
-        if !(value - preferred[i]).is_finite() {
+        } else if !(value - preferred[i]).is_finite() {
             status.fetch_min(2, Relaxed);
-            return;
         }
     }
-    let Some(mode) = modes.get_mut(index) else {
+    let row = i / 32;
+    if row >= modes.len() {
         return;
-    };
-    let mut sum = 0.0;
-    for (column, (&value, &reference)) in requested.iter().zip(preferred).enumerate() {
-        let centered = value - reference;
-        let coefficient = command_to_null_modes[column * mode_count as usize + i];
-        sum = add_rn_f32(sum, mul_rn_f32(coefficient, centered));
     }
-    if sum.is_finite() {
-        *mode = sum;
-    } else {
-        status.fetch_min(2, Relaxed);
+    let result = super::pyramid_reconstruction::warp_dot(i % 32, requested.len(), |j| {
+        (
+            command_to_null_modes[row * requested.len() + j],
+            requested[j] - preferred[j],
+        )
+    });
+    if let Some(index) = thread::warp_index() {
+        if result.is_finite() {
+            *modes.get_mut(index).unwrap() = result;
+        } else {
+            status.fetch_min(2, Relaxed);
+        }
     }
 }
 

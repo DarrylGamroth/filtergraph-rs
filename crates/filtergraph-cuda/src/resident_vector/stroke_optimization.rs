@@ -55,12 +55,15 @@ impl Bindings for Buffers {
                 slice(&self.modes),
                 slice(status),
             ],
-            scalars: vec![self.modes.len() as u32],
+            scalars: Vec::new(),
         }
     }
 
     fn companion_blocks(&self) -> u32 {
-        (self.requested.len().max(self.modes.len()) as u32).div_ceil(THREADS)
+        // One thread per input for validation and one warp per null mode.
+        (self.requested.len() as u32)
+            .div_ceil(THREADS)
+            .max((self.modes.len() as u32).div_ceil(THREADS / 32))
     }
 }
 
@@ -86,10 +89,7 @@ impl CudaPdmStrokeOptimization {
                 Ok(Buffers {
                     requested: DeviceBuffer::zeroed(stream, count)?,
                     preferred: parameter_buffer(stream, plan.preferred_command())?,
-                    command_to_null_modes: parameter_buffer(
-                        stream,
-                        &column_major(plan.command_to_null_modes(), modes, count),
-                    )?,
+                    command_to_null_modes: parameter_buffer(stream, plan.command_to_null_modes())?,
                     null_modes_to_command: parameter_buffer(
                         stream,
                         &column_major(plan.null_modes_to_command(), count, modes),
@@ -154,8 +154,7 @@ impl CudaPdmStrokeOptimization {
     pub fn replace_command_to_null_modes(&mut self, values: &[f32]) -> Result<(), Error> {
         self.replay.ensure_healthy()?;
         let next = self.plan.with_command_to_null_modes(values.into())?;
-        let packed = column_major(values, self.plan.null_mode_count(), self.plan.len());
-        let update = write_parameter(&self.replay.prepared.buffers.command_to_null_modes, &packed);
+        let update = write_parameter(&self.replay.prepared.buffers.command_to_null_modes, values);
         self.adopt(next, update)
     }
 

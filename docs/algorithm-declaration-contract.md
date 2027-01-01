@@ -146,6 +146,30 @@ the default micrometre OPD schema. Use `None` for that default in Rust
 configuration struct literals. A schema selection binds the port format at
 preparation and performs no numerical rescaling.
 
+### Physical-DM null-mode projection
+
+For `pdm-stroke-optimization-f32`, let c be the requested command, b the
+preferred command, H the actuator-to-mode map and J the independently
+calibrated return map. Compute x = c − b in Float32 actuator units.
+For each row of H compute one coefficient using this fixed order on CPU
+and CUDA.
+
+1. Start 32 Float64 sums at zero. Lane k visits columns k, k + 32, …
+   in increasing order, numbering columns from zero. Widen both Float32
+   operands before each Float64 fused multiply-add.
+2. Add the upper half of the active sums to the lower half using offsets
+   16, 8, 4, 2 and 1. Round lane zero once to Float32.
+3. Map the coefficients through J in the same mode order and subtract
+   the correction from c using the existing Float32 return path.
+
+Reject nonfinite requests as input errors. Reject nonfinite centered
+commands, rounded coefficients or optimized commands as output errors.
+A rejected frame MUST leave the prior output intact. A finite cancellation
+in the wide sum can succeed even when an intermediate Float32 product
+would overflow. The fixed order covers the forward projection only.
+The return map retains its backend arithmetic and downstream stroke and
+power limits remain independent.
+
 ### Deterministic Float64 reductions for physical-DM command power
 
 For `pdm-command-power-limit-f32`, let x be the requested Float32 actuator

@@ -232,3 +232,34 @@ fn declaration_exposes_each_calibrated_artifact_without_copying_unchanged_maps()
     PdmStrokeOptimizationF32::process(&mut declared, &preferred, &mut optimized).unwrap();
     assert_eq!(optimized, preferred);
 }
+
+#[test]
+fn null_modes_pair_opposite_lanes_before_adding_the_residual() {
+    // Lane 0 cancels lane 16 before lane 1 contributes. A serial f64
+    // reduction loses the unit residual. The second mode uses the tail.
+    let mut h = [0.0_f32; 130];
+    h[0] = 2.0_f32.powi(54);
+    h[1] = 1.0;
+    h[16] = -h[0];
+    h[129] = 3.0;
+    let mut j = [0.0_f32; 130];
+    j[0] = 1.0;
+    j[3] = 1.0;
+    let plan = PdmStrokeOptimizationPlan::new(65, 2, [1.0; 65].into(), h.into(), j.into()).unwrap();
+    let mut expected = [2.0; 65];
+    expected[..2].copy_from_slice(&[1.0, -1.0]);
+    let mut overflow = [2.0; 65];
+    overflow[64] = f32::MAX;
+    let mut actual = [0.0; 65];
+    let mut workspace = plan.workspace();
+    for _ in 0..2 {
+        plan.process(&mut actual, &mut workspace, &[2.0; 65])
+            .unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(
+            plan.process(&mut actual, &mut workspace, &overflow),
+            Err(PdmStrokeOptimizationError::NonFiniteOutput)
+        );
+        assert_eq!(actual, expected);
+    }
+}

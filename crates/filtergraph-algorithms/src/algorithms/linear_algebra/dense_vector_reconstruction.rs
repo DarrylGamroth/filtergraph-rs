@@ -211,7 +211,7 @@ fn controller_projection(configuration: &DenseVectorReconstructorF32Configuratio
     }
 }
 
-fn wide_dot(row: &[f32], input: &[f32]) -> f32 {
+pub(super) fn wide_dot(row: &[f32], input: &[f32]) -> f32 {
     if input.len() == 2 {
         let first = f64::from(row[0]) * f64::from(input[0]);
         return num_traits::Float::mul_add(f64::from(row[1]), f64::from(input[1]), first) as f32;
@@ -219,9 +219,10 @@ fn wide_dot(row: &[f32], input: &[f32]) -> f32 {
 
     // Preserve the GPU's lane order and binary reduction on every CPU.
     let mut partials = [0.0_f64; 32];
-    for (i, (&a, &x)) in row.iter().zip(input).enumerate() {
-        let sum = &mut partials[i % 32];
-        *sum = num_traits::Float::mul_add(f64::from(a), f64::from(x), *sum);
+    for (weights, values) in row.chunks(32).zip(input.chunks(32)) {
+        for ((sum, &a), &x) in partials.iter_mut().zip(weights).zip(values) {
+            *sum = num_traits::Float::mul_add(f64::from(a), f64::from(x), *sum);
+        }
     }
     for stride in [16, 8, 4, 2, 1] {
         for lane in 0..stride {

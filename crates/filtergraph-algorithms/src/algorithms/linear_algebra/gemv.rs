@@ -49,6 +49,11 @@ mod private {
     }
 
     pub trait Gemv: Float {
+        /// Project prepared rows with Float64 accumulation.
+        fn wide_gemv(matrix: &[Self], input: &[Self], output: &mut [Self]) {
+            Self::gemv(matrix, output.len(), input.len(), input, output);
+        }
+
         fn gemv(matrix: &[Self], rows: usize, columns: usize, input: &[Self], output: &mut [Self]);
     }
 
@@ -72,6 +77,12 @@ mod private {
     }
 
     impl Gemv for f32 {
+        fn wide_gemv(matrix: &[Self], input: &[Self], output: &mut [Self]) {
+            for (value, row) in output.iter_mut().zip(matrix.chunks_exact(input.len())) {
+                *value = super::super::dense_vector_reconstruction::wide_dot(row, input);
+            }
+        }
+
         fn gemv(matrix: &[Self], rows: usize, columns: usize, input: &[Self], output: &mut [Self]) {
             #[cfg(feature = "blas")]
             if filtergraph_blas::supports_sgemv_dimensions(rows, columns) {

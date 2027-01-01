@@ -191,11 +191,8 @@ are inferred from the CPU measurements.
 * Hadamard decoding already accepts the deterministic butterfly tree.
   A Float64 reference and a magnitude-dependent bound cover differences
   from serial sums. Preserving the old sum would rule out that algorithm.
-* The CUDA [null-mode projection](../crates/filtergraph-cuda/kernels/src/stroke_optimization.rs)
-  still accumulates each mode one actuator at a time. A parallel reduction
-  is worth testing against high-precision residuals, calibrated command
-  error, intermediate overflow and feedback histories. No speedup is
-  established for that alternative.
+* The [null-mode study](#pdm-stroke-optimization-on-rtc) replaced the
+  serial forward projection with a common tree on CPU and CUDA.
 * The CUDA [power limiter](../crates/filtergraph-cuda/kernels/src/pdm_limits.rs)
   replays actuator order near a rounding midpoint. The shared contract
   allows a deterministic seed instead. Measure how often replay occurs
@@ -204,3 +201,37 @@ are inferred from the CPU measurements.
   branch decisions, and hard physical limits. A different flux sum can
   change a validity flag. A different binding stroke constraint can change
   the common gain. Neither case can be judged from a per-value tolerance alone.
+
+### PDM stroke optimization on rtc
+
+Catalog case 69 uses four synthetic commands, 2,304 actuators and one
+calibrated piston mode. Rust `37bb777` and Julia `3e78c22` are the baselines.
+Both implementations now use the same 32-lane Float64 forward projection.
+CPU loops visit adjacent columns together. CUDA assigns one warp per mode.
+Rust keeps the forward map row-major on upload and replacement. Julia
+transposes it once during capture preparation and checks the rounded
+coefficients before running the return projection.
+
+| Path | Rust median µs | Julia median µs | Rust p99 µs | Julia p99 µs |
+|---|---:|---:|---:|---:|
+| CPU | 1.79 → 0.66 | 2.27 → 1.28 | 1.82 → 0.71 | 2.66 → 1.33 |
+| Resident CUDA through synchronization | 161.33 → 22.09 | 71.00 → 25.80 | 162.55 → 26.23 | 74.79 → 29.79 |
+| CUDA kernel activity | 149.44 → 12.00 | 62.43 → 17.34 | — | — |
+
+The Ryzen 9 9950X3D and RTX 3080 ran under `rtc-run` on CPUs 1–7.
+The catalog pins case 69 to CPU 6. Each host measurement covers three
+blocks of 128 warmed calls. Input upload and output download are outside
+the timed interval. CUPTI recorded 32 separate calls. The Rust forward
+kernel alone fell from 147.84 to 10.40 µs. Julia added a validation kernel
+and used nine launches per call. A separate CPU sweep ran 6,144 calls per
+core per language, one core at a time. Pooled median and p99 were 0.64
+and 0.71 µs in Rust and 1.22 and 1.31 µs in Julia.
+
+On the catalog fixture all four paths matched the 9,216 Float32 actuator
+values computed with rational dot products and explicit rounding at the
+declared boundaries. Additional checks exercised partial warps, up to 33
+dense modes with independent coordinate readout, cancellation of products
+beyond Float32 range and 96 synthetic feedback steps. Regression tests
+cover mode overflow, unchanged output on rejection and recovery. The
+checks do not establish a general error bound for arbitrary calibrations
+or qualify a live instrument.

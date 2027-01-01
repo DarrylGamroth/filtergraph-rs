@@ -5,6 +5,7 @@ use alloc::sync::Arc;
 use alloc::{vec, vec::Vec};
 use core::fmt;
 
+use crate::algorithms::all_finite;
 use crate::algorithms::linear_algebra::multiply_row_major;
 use crate::{AlgorithmPlan, MatrixElement};
 
@@ -276,7 +277,7 @@ where
         if !self.workspace_is_compatible(workspace) {
             return Err(PdmStrokeOptimizationError::WorkspaceExtent);
         }
-        if input.iter().any(|value| !value.is_finite()) {
+        if !all_finite(input) {
             return Err(PdmStrokeOptimizationError::NonFiniteInput);
         }
         for ((centered, value), preferred) in workspace
@@ -287,25 +288,15 @@ where
         {
             *centered = *value - *preferred;
         }
-        if workspace
-            .centered_command
-            .iter()
-            .any(|value| !value.is_finite())
-        {
+        if !all_finite(&workspace.centered_command) {
             return Err(PdmStrokeOptimizationError::NonFiniteOutput);
         }
-        multiply_row_major(
+        T::wide_gemv(
             &self.command_to_null_modes,
-            self.null_mode_count,
-            self.pdm_size,
             &workspace.centered_command,
             &mut workspace.null_mode_coefficients,
         );
-        if workspace
-            .null_mode_coefficients
-            .iter()
-            .any(|value| !value.is_finite())
-        {
+        if !all_finite(&workspace.null_mode_coefficients) {
             return Err(PdmStrokeOptimizationError::NonFiniteOutput);
         }
         multiply_row_major(
@@ -316,11 +307,10 @@ where
             &mut workspace.centered_command,
         );
         for (candidate, requested) in workspace.centered_command.iter_mut().zip(input.iter()) {
-            let value = *requested - *candidate;
-            if !value.is_finite() {
-                return Err(PdmStrokeOptimizationError::NonFiniteOutput);
-            }
-            *candidate = value;
+            *candidate = *requested - *candidate;
+        }
+        if !all_finite(&workspace.centered_command) {
+            return Err(PdmStrokeOptimizationError::NonFiniteOutput);
         }
         output.copy_from_slice(&workspace.centered_command);
         Ok(())
@@ -366,7 +356,11 @@ where
 }
 
 crate::filtergraph_algorithm! {
-    /// Float32 calibrated PDM stroke-optimization.
+    /// Remove calibrated null modes from physical-DM commands.
+    ///
+    /// Center the requested command in Float32. Each forward row uses 32
+    /// strided Float64 sums and a fixed binary tree. Round once per mode,
+    /// then subtract the independent Float32 return projection from the request.
     ///
     /// See [`PdmStrokeOptimizationF32Configuration`] for preparation and coordinate
     /// conventions.
