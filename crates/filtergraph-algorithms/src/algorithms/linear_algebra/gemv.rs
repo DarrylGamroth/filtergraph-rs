@@ -2,6 +2,34 @@
 
 use num_traits::Float;
 
+/// Project row-major Float32 weights with Float64 products and one rounding
+/// per row. Callers validate the prepared dimensions and check publication.
+pub(super) fn wide_projection(matrix: &[f32], input: &[f32], output: &mut [f32]) {
+    let rows = matrix
+        .chunks_exact(input.len())
+        .map(|row| wide_dot(row, input));
+    for (value, dot) in output.iter_mut().zip(rows) {
+        *value = dot;
+    }
+}
+
+#[inline]
+fn wide_dot(row: &[f32], input: &[f32]) -> f32 {
+    if input.len() == 2 {
+        let first = f64::from(row[0]) * f64::from(input[0]);
+        return num_traits::Float::mul_add(f64::from(row[1]), f64::from(input[1]), first) as f32;
+    }
+
+    // Preserve the GPU's lane order and binary reduction on every CPU.
+    let mut partials = [0.0_f64; 32];
+    for (weights, values) in row.chunks(32).zip(input.chunks(32)) {
+        for ((sum, &a), &x) in partials.iter_mut().zip(weights).zip(values) {
+            *sum = num_traits::Float::mul_add(f64::from(a), f64::from(x), *sum);
+        }
+    }
+    crate::algorithms::reduction::sum_lanes(&mut partials) as f32
+}
+
 mod private {
     use num_traits::Float;
 
@@ -78,9 +106,7 @@ mod private {
 
     impl Gemv for f32 {
         fn wide_gemv(matrix: &[Self], input: &[Self], output: &mut [Self]) {
-            for (value, row) in output.iter_mut().zip(matrix.chunks_exact(input.len())) {
-                *value = super::super::dense_vector_reconstruction::wide_dot(row, input);
-            }
+            super::wide_projection(matrix, input, output);
         }
 
         fn gemv(matrix: &[Self], rows: usize, columns: usize, input: &[Self], output: &mut [Self]) {
@@ -256,6 +282,28 @@ pub(crate) fn accumulate_columns<T: MatrixElement, I: ExactSizeIterator<Item = T
         debug_assert_eq!(coefficients.len(), output.len());
         for (out, coefficient) in output.iter_mut().zip(coefficients) {
             *out = coefficient.mul_add(value, *out);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wide_projection;
+    use alloc::vec::Vec;
+
+    #[test]
+    fn wide_rows_match_exact_integer_dots_across_lane_boundaries() {
+        for n in [1, 2, 31, 32, 33, 256, 257] {
+            let x: Vec<_> = (0..n).map(|i| (i % 13) as f32 - 6.).collect();
+            let matrix: Vec<_> = (0..3 * n).map(|i| (i % 17) as f32 - 8.).collect();
+            let mut output = [f32::NAN; 3];
+            wide_projection(&matrix, &x, &mut output);
+            for (row, actual) in output.into_iter().enumerate() {
+                let expected: i32 = (0..n)
+                    .map(|i| matrix[row * n + i] as i32 * x[i] as i32)
+                    .sum();
+                assert_eq!(actual, expected as f32);
+            }
         }
     }
 }

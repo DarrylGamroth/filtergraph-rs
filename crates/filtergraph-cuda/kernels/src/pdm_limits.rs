@@ -24,9 +24,7 @@ const POWER_LANES: usize = 256;
 #[inline(always)]
 fn power_sum(lane: usize, mut partial: f64) -> f64 {
     static mut SUMS: cuda_device::SharedArray<f64, 8> = cuda_device::SharedArray::UNINIT;
-    for delta in [16, 8, 4, 2, 1] {
-        partial += warp::shuffle_down_f64(partial, delta);
-    }
+    partial = super::reduction::warp_sum_f64(partial);
     // SAFETY: the 256-thread block has eight warp leaders. Each writes
     // one disjoint entry. Both barriers are reached by the whole block,
     // separating reads from writes even across successive reductions.

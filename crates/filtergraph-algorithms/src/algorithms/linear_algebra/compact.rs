@@ -385,12 +385,7 @@ impl CompactPlan {
 }
 
 fn lane_sum(mut lanes: [f32; 32]) -> f32 {
-    for stride in [16, 8, 4, 2, 1] {
-        for j in 0..stride {
-            lanes[j] += lanes[j + stride];
-        }
-    }
-    lanes[0]
+    crate::algorithms::reduction::sum_lanes(&mut lanes)
 }
 
 impl CompactWorkspace {

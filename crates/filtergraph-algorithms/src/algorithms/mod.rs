@@ -11,6 +11,7 @@ mod linear_algebra;
 mod ndarray_copy;
 mod optical_gain;
 mod physical_offset_reference;
+mod reduction;
 mod scc;
 mod splitmix64;
 mod vector;

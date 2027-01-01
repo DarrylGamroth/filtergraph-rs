@@ -361,19 +361,12 @@ crate::filtergraph_algorithm! {
 }
 
 fn tracking_sum(v: &mut [f32]) -> f32 {
-    fn reduce(warp: &mut [f32]) -> f32 {
-        for d in [16, 8, 4, 2, 1] {
-            for i in 0..d {
-                warp[i] += warp[i + d];
-            }
-        }
-        warp[0]
-    }
+    use crate::algorithms::reduction::sum_lanes;
     for i in 0..8 {
-        v[i] = reduce(&mut v[32 * i..32 * i + 32]);
+        v[i] = sum_lanes(&mut v[32 * i..32 * i + 32]);
     }
     v[8..32].fill(0.);
-    reduce(&mut v[..32])
+    sum_lanes(&mut v[..32])
 }
 
 impl DifferentialPistonPlan<f32> {

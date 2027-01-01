@@ -1,6 +1,7 @@
+use super::reduction::warp_sum;
 use cuda_device::atomic::{AtomicOrdering, DeviceAtomicF32, DeviceAtomicU32};
 use cuda_device::float::{add_rn_f32, fma_rn_f32};
-use cuda_device::{DisjointSlice, SharedArray, kernel, launch_contract, thread, warp};
+use cuda_device::{DisjointSlice, SharedArray, kernel, launch_contract, thread};
 
 #[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
@@ -14,14 +15,6 @@ pub fn compact_narrow(input: &[f32], mut dest: DisjointSlice<u16>, status: &[Dev
         }
         *slot = (x as f16).to_bits();
     }
-}
-
-#[inline(always)]
-fn warp_sum(mut x: f32) -> f32 {
-    for d in [16, 8, 4, 2, 1] {
-        x = add_rn_f32(x, warp::shuffle_down_f32(x, d));
-    }
-    x
 }
 
 // All threads in the block follow one FP32 tree, including zero-padded

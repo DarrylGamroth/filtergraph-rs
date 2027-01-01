@@ -235,3 +235,38 @@ beyond Float32 range and 96 synthetic feedback steps. Regression tests
 cover mode overflow, unchanged output on rejection and recovery. The
 checks do not establish a general error bound for arbitrary calibrations
 or qualify a live instrument.
+
+### Shared reductions and projections on rtc
+
+The CPU helpers in `algorithms/reduction.rs` map samples lazily into
+caller-owned lanes and fold opposite halves. Pyramid and Zernike means use
+this complete tree. Compact reconstruction and differential piston reuse
+the fold. The power limiter folds full tiles first and adds its remaining
+actuators serially, retaining the exact check near the power boundary.
+`linear_algebra/gemv.rs` owns the wide row projection used by dense and
+mirror paths. It widens both Float32 operands, accumulates with Float64 FMA
+and rounds once per output. Its two-input specialization remains in place.
+
+CUDA separates lane accumulation, warp sums and projections. The caller
+chooses the layout, accumulator and validation policy. A full warp must
+participate and only lane zero consumes the total. Independent moments can
+share a shuffle step. The rounded and fused paths still track nonfinite
+intermediates separately. These are internal functions. They create no
+worker pool, intermediate mapped vector or new graph nodes.
+
+On 2027-01-01 the 16-case catalog comparison against 6ff8bf5 used `rtc-run`
+on CPUs 1–7 of a Ryzen 9 9950X3D with an RTX 3080. Each case ran pinned to
+one core with native release code, one BLAS thread, 384 warmed calls per
+backend and a separate 32-call CUPTI capture. CUDA times include dispatch
+and completion. The median of per-case median ratios was 1.012 on CPU and
+1.000 on CUDA. Dense reconstruction went from 623.41 to 614.41 µs on CPU
+and 105.22 to 105.26 µs on CUDA. The null-mode case went from 0.65 to
+0.66 µs and 21.90 to 21.81 µs respectively. The original CPU binary
+itself reproduced both timing bands for centroid and piston in repeated
+runs. These sub-microsecond differences cannot establish a speedup.
+
+All 16 Rust cases reported zero maximum error against the Julia fixture
+outputs on both backends. Tests covered cancellation, incomplete tiles,
+multiple rows and exact integer dot products. Both workspace and
+no-default-features tests passed, along with 70 selected CUDA tests.
+These are synthetic algorithm measurements, with no live instrument I/O.

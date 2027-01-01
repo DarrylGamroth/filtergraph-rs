@@ -281,15 +281,9 @@ fn sum_power<T>(input: &[T], project: impl Fn(&T) -> f64) -> f64 {
             };
         }
     }
-    // Merge halves in a fixed tree rather than chaining 32 dependent adds.
-    let mut width = POWER_LANES / 2;
-    while width != 0 {
-        for lane in 0..width {
-            sums[lane] += sums[lane + width];
-        }
-        width /= 2;
-    }
-    groups.remainder().iter().fold(sums[0], |a, v| {
+    // This contract adds the trailing actuators serially after the tree.
+    let total = crate::algorithms::reduction::sum_lanes(&mut sums);
+    groups.remainder().iter().fold(total, |a, v| {
         let x = project(v);
         a + x * x
     })

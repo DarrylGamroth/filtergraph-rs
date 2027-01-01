@@ -1,8 +1,8 @@
-use super::reconstruction::ProjectionSum;
+use super::projection::{ProjectionSum, warp_dot};
 use cuda_device::atomic::{AtomicOrdering, DeviceAtomicU32};
 use cuda_device::convert::cvt_f32_f16x2_lo;
-use cuda_device::float::{add_rn_f64, fma_rn_f32, fma_rn_f64, mul_rn_f32, mul_rn_f64};
-use cuda_device::{DisjointSlice, kernel, launch_contract, thread, warp};
+use cuda_device::float::{fma_rn_f32, fma_rn_f64, mul_rn_f32, mul_rn_f64};
+use cuda_device::{DisjointSlice, kernel, launch_contract, thread};
 
 const NONFINITE_INPUT: u32 = 1;
 const NONFINITE_OUTPUT: u32 = 2;
@@ -40,35 +40,6 @@ pub fn pyramid_reconstruction_f32(
         sum.accumulate(matrix[(i + signal.len()) * rows + row], y);
     }
     finish(reconstructed, sum.finish(), status);
-}
-
-/// Every lane in the warp must participate. Lane zero owns the rounded result.
-#[inline(always)]
-pub(super) fn warp_dot(lane: usize, columns: usize, pair: impl Fn(usize) -> (f32, f32)) -> f32 {
-    let mut column = lane;
-    let mut sum = 0.0;
-    // Issue four independent load pairs before the dependent FMAs. The
-    // fixed-size loop over these pairs was not unrolled by CUDA Oxide.
-    let accumulate = |sum, (a, x): (f32, f32)| fma_rn_f64(f64::from(a), f64::from(x), sum);
-    while column + 3 * 32 < columns {
-        let a = pair(column);
-        let b = pair(column + 32);
-        let c = pair(column + 64);
-        let d = pair(column + 96);
-        sum = accumulate(sum, a);
-        sum = accumulate(sum, b);
-        sum = accumulate(sum, c);
-        sum = accumulate(sum, d);
-        column += 4 * 32;
-    }
-    while column < columns {
-        sum = accumulate(sum, pair(column));
-        column += 32;
-    }
-    for stride in [16, 8, 4, 2, 1] {
-        sum = add_rn_f64(sum, warp::shuffle_down_f64(sum, stride));
-    }
-    sum as f32
 }
 
 /// One block per row, matching the 32 partial sums in the CPU plan.

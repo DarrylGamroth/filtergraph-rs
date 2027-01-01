@@ -217,19 +217,12 @@ impl AlgorithmPlan for ZernikePupilSignalPlan {
         let d = match self.normalization {
             ZernikePupilSignalNormalization::IncidenceFlux => self.incidence_flux,
             ZernikePupilSignalNormalization::MeanValidFlux => {
-                let mut lanes = [0.0_f64; 256];
-                for tile in self.image_indices.chunks(lanes.len()) {
-                    for (lane, &offset) in lanes.iter_mut().zip(tile) {
-                        *lane += f64::from(image[offset]);
-                    }
-                }
-                for stride in [128, 64, 32, 16, 8, 4, 2, 1] {
-                    let (low, high) = lanes.split_at_mut(stride);
-                    for (a, b) in low.iter_mut().zip(high) {
-                        *a += *b;
-                    }
-                }
-                ((lanes[0] / self.selected_count() as f64) as f32).max(f32::EPSILON)
+                let sum = crate::algorithms::reduction::map_sum(
+                    &self.image_indices,
+                    &mut [0.0_f64; 256],
+                    |&offset| f64::from(image[offset]),
+                );
+                ((sum / self.selected_count() as f64) as f32).max(f32::EPSILON)
             }
         };
         if !d.is_finite() {

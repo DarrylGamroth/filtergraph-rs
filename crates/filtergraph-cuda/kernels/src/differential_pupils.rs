@@ -1,6 +1,6 @@
 use cuda_device::atomic::{AtomicOrdering, DeviceAtomicF32, DeviceAtomicU32};
 use cuda_device::float::{add_rn_f32, add_rn_f64, div_rn_f32, div_rn_f64, mul_rn_f32};
-use cuda_device::{DisjointSlice, SharedArray, kernel, launch_contract, thread, warp};
+use cuda_device::{DisjointSlice, SharedArray, kernel, launch_contract, thread};
 
 const NORMALIZATION_LANES: usize = 256;
 const NONFINITE_INPUT: u32 = 1;
@@ -49,9 +49,7 @@ pub fn pupil_mean_valid_flux_f32(
         // The last cross-warp read follows the barrier above. All lanes in
         // this warp then participate in each of the remaining tree stages.
         partial = add_rn_f32(partial, unsafe { values.add(lane + 32).read() });
-        for stride in [16, 8, 4, 2, 1] {
-            partial = add_rn_f32(partial, warp::shuffle_down_f32(partial, stride));
-        }
+        partial = super::reduction::warp_sum(partial);
         if lane == 0 {
             divisor[0].store(
                 div_rn_f32(partial, selected.len() as f32),

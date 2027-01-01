@@ -346,23 +346,15 @@ impl PyramidImagePlan {
         let d = match self.normalization {
             PyramidImageNormalization::IncidenceFlux => self.incidence_flux,
             PyramidImageNormalization::MeanValidFlux => {
-                w.normalization_partials.fill(0.0);
-                // Preserve each reference reduction lane's selected-coordinate
-                // order while traversing adjacent selected pixels together.
-                for selected in self.image_offsets.chunks(NORMALIZATION_LANES) {
-                    for (partial, &offset) in w.normalization_partials.iter_mut().zip(selected) {
+                let sum = crate::algorithms::reduction::map_sum(
+                    &self.image_offsets,
+                    &mut w.normalization_partials,
+                    |&offset| {
                         let [a, b, c, d] = pupil_values(offset);
-                        *partial += a + b + c + d;
-                    }
-                }
-                let mut stride = NORMALIZATION_LANES / 2;
-                while stride > 0 {
-                    for lane in 0..stride {
-                        w.normalization_partials[lane] += w.normalization_partials[lane + stride];
-                    }
-                    stride /= 2;
-                }
-                w.normalization_partials[0] / self.selected_count() as f32
+                        a + b + c + d
+                    },
+                );
+                sum / self.selected_count() as f32
             }
         };
         if !(d.is_finite() && d > minimum) {

@@ -197,17 +197,6 @@ pub fn calibrated_centroid_u16(
 
 // One warp owns a 256-sample tile. Each lane visits eight samples 32 apart.
 // The six partials keep the same operation order as Julia's CUDA centroid.
-#[inline(always)]
-fn reduce_centroid(mut sums: [f32; 6]) -> [f32; 6] {
-    use cuda_device::warp;
-    for stride in [16, 8, 4, 2, 1] {
-        for value in &mut sums {
-            *value = add_rn_f32(*value, warp::shuffle_down_f32(*value, stride));
-        }
-    }
-    sums
-}
-
 #[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
 pub fn centroid_partials_f32(
@@ -238,7 +227,7 @@ pub fn centroid_partials_f32(
         }
         pixel += 32;
     }
-    let sums = reduce_centroid(sums);
+    let sums = super::reduction::warp_sums(sums);
     if let Some(i) = thread::warp_index() {
         *partials.get_mut(i).unwrap() = sums;
     }
@@ -308,7 +297,7 @@ pub fn guarded_centroid_f32(
         }
         i += 32;
     }
-    let sums = reduce_centroid(sums);
+    let sums = super::reduction::warp_sums(sums);
     let fallback = lane == 0 && requires_ordered(sums, calibration[0], columns as f32);
     if cuda_device::warp::shuffle(u32::from(fallback), 0) != 0 {
         ordered_window(
@@ -597,7 +586,7 @@ pub fn shack_hartmann_measurement_block_f32(
     row_stride: u32,
     cooperative: u32,
 ) {
-    use cuda_device::{atomic::AtomicOrdering::Relaxed, warp};
+    use cuda_device::atomic::AtomicOrdering::Relaxed;
     let lane = thread::index_1d().get();
     let i = if cooperative != 0 { lane / 32 } else { lane };
     let Some(offset) = measurements.get(i) else {
@@ -632,11 +621,8 @@ pub fn shack_hartmann_measurement_block_f32(
             }
             pixel += 32;
         }
-        for stride in [16, 8, 4, 2, 1] {
-            moments.x = add_rn_f32(moments.x, warp::shuffle_down_f32(moments.x, stride));
-            moments.y = add_rn_f32(moments.y, warp::shuffle_down_f32(moments.y, stride));
-            moments.flux = add_rn_f32(moments.flux, warp::shuffle_down_f32(moments.flux, stride));
-        }
+        [moments.x, moments.y, moments.flux] =
+            super::reduction::warp_sums([moments.x, moments.y, moments.flux]);
         if lane % 32 != 0 {
             return;
         }

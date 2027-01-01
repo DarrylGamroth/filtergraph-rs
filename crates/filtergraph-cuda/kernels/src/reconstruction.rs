@@ -1,47 +1,6 @@
 use cuda_device::atomic::{AtomicOrdering, DeviceAtomicU32};
-use cuda_device::float::{add_rn_f32, fma_rn_f32, mul_rn_f32};
-use cuda_device::{DisjointSlice, kernel, launch_contract, thread, warp};
-
-// These unbounded projections used separate rounding to decide whether
-// to publish. FMA can move a sum across the overflow midpoint in either
-// direction, including when several finite projections are added together.
-// Keep both totals in registers through the last observable addition.
-#[derive(Default)]
-pub(super) struct ProjectionSum {
-    rounded: f32,
-    fused: f32,
-}
-
-impl ProjectionSum {
-    #[inline(always)]
-    pub(super) fn copy(value: f32) -> Self {
-        Self {
-            rounded: value,
-            fused: value,
-        }
-    }
-
-    #[inline(always)]
-    pub(super) fn accumulate(&mut self, coefficient: f32, value: f32) {
-        self.rounded = add_rn_f32(self.rounded, mul_rn_f32(coefficient, value));
-        self.fused = fma_rn_f32(coefficient, value, self.fused);
-    }
-
-    #[inline(always)]
-    pub(super) fn add(&mut self, other: Self) {
-        self.rounded = add_rn_f32(self.rounded, other.rounded);
-        self.fused = add_rn_f32(self.fused, other.fused);
-    }
-
-    #[inline(always)]
-    pub(super) fn finish(self) -> f32 {
-        if self.rounded.is_finite() && self.fused.is_finite() {
-            self.fused
-        } else {
-            self.rounded
-        }
-    }
-}
+use cuda_device::float::{add_rn_f32, fma_rn_f32};
+use cuda_device::{DisjointSlice, kernel, launch_contract, thread};
 
 #[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
@@ -143,9 +102,7 @@ pub fn compact_reconstruction_f32(
         sum = fma_rn_f32(left[row * low.len() + j], low[j], sum);
         j += 32;
     }
-    for stride in [16, 8, 4, 2, 1] {
-        sum = add_rn_f32(sum, warp::shuffle_down_f32(sum, stride));
-    }
+    sum = super::reduction::warp_sum(sum);
     if let Some(i) = thread::warp_index() {
         *output.get_mut(i).unwrap() = sum;
     }
@@ -312,9 +269,7 @@ fn finish_stencil(mut sum: f32, left: &[f32], low: &[f32], row: usize, lane: usi
         sum = fma_rn_f32(left[row * low.len() + j], low[j], sum);
         j += 32;
     }
-    for stride in [16, 8, 4, 2, 1] {
-        sum = add_rn_f32(sum, warp::shuffle_down_f32(sum, stride));
-    }
+    sum = super::reduction::warp_sum(sum);
     sum
 }
 

@@ -1,5 +1,5 @@
 use cuda_device::atomic::{AtomicOrdering, DeviceAtomicU32};
-use cuda_device::float::{add_rn_f64, div_rn_f32};
+use cuda_device::float::div_rn_f32;
 use cuda_device::{DisjointSlice, kernel, launch_contract, thread};
 
 const NONFINITE_INPUT: u32 = 1;
@@ -15,12 +15,9 @@ pub fn zernike_pupil_signal_divisor_f32(
     status: &[DeviceAtomicU32],
 ) {
     let index = thread::index_1d();
-    let mut i = index.get();
-    let mut partial = 0.0;
-    while i < indices.len() {
-        partial = add_rn_f64(partial, f64::from(input[indices[i] as usize]));
-        i += 256;
-    }
+    let partial = super::reduction::lane_sum_f64(index.get(), 256, indices.len(), |i| {
+        f64::from(input[indices[i] as usize])
+    });
     let mean = crate::pyramid::reduce_pupil_mean(partial, indices.len(), false).value;
     let Some(divisor) = normalization_divisor.get_mut(index) else {
         return;

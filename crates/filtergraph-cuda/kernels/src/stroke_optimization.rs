@@ -26,7 +26,7 @@ pub fn pdm_stroke_null_modes_f32(
     if row >= modes.len() {
         return;
     }
-    let result = super::pyramid_reconstruction::warp_dot(i % 32, requested.len(), |j| {
+    let result = super::projection::warp_dot(i % 32, requested.len(), |j| {
         (
             command_to_null_modes[row * requested.len() + j],
             requested[j] - preferred[j],

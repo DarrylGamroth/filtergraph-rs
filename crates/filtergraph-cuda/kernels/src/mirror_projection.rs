@@ -1,4 +1,4 @@
-use super::reconstruction::ProjectionSum;
+use super::projection::ProjectionSum;
 use cuda_device::atomic::{AtomicOrdering::Relaxed, DeviceAtomicU32};
 use cuda_device::{DisjointSlice, kernel, launch_contract, thread};
 

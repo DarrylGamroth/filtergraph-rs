@@ -1,7 +1,7 @@
 use cuda_device::atomic::{AtomicOrdering, DeviceAtomicF32, DeviceAtomicI32};
 use cuda_device::float::{add_rn_f32, add_rn_f64, div_rn_f32, div_rn_f64, mul_rn_f32};
 use cuda_device::thread::{blockDim_x, blockIdx_x, sync_threads, threadIdx_x};
-use cuda_device::{SharedArray, kernel, launch_contract, ptx_asm, warp};
+use cuda_device::{SharedArray, kernel, launch_contract, ptx_asm};
 
 const LANES: usize = 256;
 const INVALID_PUPIL: i32 = 1;
@@ -46,15 +46,12 @@ pub(crate) fn parallel_pupil_mean(
     // A conservative magnitude bound selects frames that need the ordered
     // FP32 prefix checks. Cancellation alone never requests that pass.
     let bound = mul_rn_f32(mul_rn_f32(f32::MAX, mean_scale), 0.5);
-    let mut partial = 0.0;
     let mut check_ordered = false;
-    let mut i = lane;
-    while i < count {
+    let partial = super::reduction::lane_sum_f64(lane, LANES, count, |i| {
         let value = sample(i);
         check_ordered |= !value.is_finite() || value.abs() >= bound;
-        partial = add_rn_f64(partial, f64::from(value));
-        i += LANES;
-    }
+        f64::from(value)
+    });
 
     reduce_pupil_mean(partial, count, check_ordered)
 }
@@ -92,9 +89,7 @@ pub(crate) fn reduce_pupil_mean(
         // The last cross-warp read follows the barrier. The entire first
         // warp performs each remaining stage using the same halving tree.
         partial = add_rn_f64(partial, unsafe { values.add(lane + 32).read() });
-        for stride in [16, 8, 4, 2, 1] {
-            partial = add_rn_f64(partial, warp::shuffle_down_f64(partial, stride));
-        }
+        partial = super::reduction::warp_sum_f64(partial);
         if lane == 0 {
             value = div_rn_f64(partial, count as f64) as f32;
         }

@@ -1,7 +1,7 @@
 //! Actuator-wise target guard and two independently reduced modal projections.
 use cuda_device::atomic::{AtomicOrdering, DeviceAtomicU32};
 use cuda_device::float::{add_rn_f32, fma_rn_f32};
-use cuda_device::{DisjointSlice, kernel, launch_contract, thread, warp};
+use cuda_device::{DisjointSlice, kernel, launch_contract, thread};
 
 #[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
@@ -54,12 +54,7 @@ pub fn piston_delta_f32(
     if i >= target.len() {
         return;
     }
-    let mut a = target[i];
-    let mut b = measured[i];
-    for stride in [16, 8, 4, 2, 1] {
-        a = add_rn_f32(a, warp::shuffle_down_f32(a, stride));
-        b = add_rn_f32(b, warp::shuffle_down_f32(b, stride));
-    }
+    let [a, b] = super::reduction::warp_sums([target[i], measured[i]]);
     if let Some(row) = thread::warp_index() {
         *delta.get_mut(row).unwrap() = add_rn_f32(a, -b);
     }
