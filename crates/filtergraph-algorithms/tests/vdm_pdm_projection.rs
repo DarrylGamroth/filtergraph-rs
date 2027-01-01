@@ -539,3 +539,57 @@ fn weighted_rows_reject_overflow_in_an_unused_completion_and_recover() {
         .unwrap();
     assert_eq!(output, [-3., 0.]);
 }
+
+#[test]
+fn paired_gathers_preserve_intermediate_rounding_and_follow_replacements() {
+    use filtergraph_algorithms::VdmToPdmProjection;
+    const N: usize = 16;
+    let mut completion = vec![0f32; N * N];
+    completion[2] = 0.5;
+    completion[N + 3] = -0.25;
+    let mut physical = vec![0f32; 3 * N];
+    physical[0] = 2.;
+    physical[N + 1] = 4.;
+    physical[2 * N + 2] = 1.;
+    let map = VdmToPdmProjection::new(3, physical.clone().into()).unwrap();
+    let plan = VdmToPdmPlan::from_vdm_to_pdm_projections(
+        N,
+        N,
+        completion.clone().into(),
+        Arc::from([map]),
+    )
+    .unwrap();
+    assert_eq!(
+        plan.extrapolation_storage(),
+        VdmExtrapolationStorage::CompressedSparseRow
+    );
+    let mut workspace = plan.workspace();
+    let mut x = [0f32; N];
+    x[2] = f32::from_bits(1);
+    x[3] = 5.;
+    let mut y = [7.; 3];
+    // Half the smallest subnormal rounds to zero before the doubling.
+    plan.process(&mut y, &mut workspace, &x).unwrap();
+    assert_eq!(y.map(f32::to_bits), [0, (-5f32).to_bits(), 0]);
+    x[N - 1] = f32::NAN;
+    assert_eq!(
+        plan.process(&mut y, &mut workspace, &x),
+        Err(VdmToPdmError::NonFiniteInput)
+    );
+    x[N - 1] = 0.;
+    x[2] = 4.;
+    completion[2] = 0.25;
+    let changed = plan.with_active_to_full(completion.into()).unwrap();
+    changed.process(&mut y, &mut workspace, &x).unwrap();
+    assert_eq!(y, [2., -5., 0.]);
+    physical[1] = 1.;
+    let mixed = changed
+        .with_vdm_to_pdm_projections(Arc::from([
+            VdmToPdmProjection::new(3, physical.into()).unwrap()
+        ]))
+        .unwrap();
+    mixed.process(&mut y, &mut workspace, &x).unwrap();
+    assert_eq!(y, [0.75, -5., 0.]);
+    plan.process(&mut y, &mut workspace, &x).unwrap();
+    assert_eq!(y, [4., -5., 0.]);
+}

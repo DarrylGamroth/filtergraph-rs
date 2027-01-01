@@ -158,6 +158,10 @@ impl<T: MatrixElement> SingleProductRows<T> {
         Some(Self(terms.into()))
     }
 
+    pub(crate) fn terms(&self) -> &[(usize, T)] {
+        &self.0
+    }
+
     // Callers check every input for finiteness, including unused coordinates.
     pub(crate) fn apply(&self, matrix: &[T], input: &[T], output: &mut [T], subtract: bool) {
         assert_eq!(self.0.len(), output.len());

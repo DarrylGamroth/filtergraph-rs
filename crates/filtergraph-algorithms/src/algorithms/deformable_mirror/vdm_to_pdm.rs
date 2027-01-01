@@ -471,12 +471,62 @@ impl fmt::Display for VdmToPdmError {
 
 impl core::error::Error for VdmToPdmError {}
 
+// For two weighted gathers, keep both coefficients: the completed VDM
+// value must round before the physical projection. Retain CSR for export.
+#[derive(Clone, Debug, PartialEq)]
+struct WeightedRows<T>(Arc<[(usize, T, T)]>);
+
+impl<T: MatrixElement> WeightedRows<T> {
+    fn prepare(completion: &VdmExtrapolation<T>, pdms: &[VdmToPdmProjection<T>]) -> Option<Self> {
+        let VdmExtrapolation::CompressedSparseRow {
+            row_offsets,
+            column_indices,
+            coefficients,
+        } = completion
+        else {
+            return None;
+        };
+        // A skipped coordinate may not hide an overflow. Products with a
+        // finite input and |coefficient| <= 1 are finite by construction.
+        if row_offsets.windows(2).any(|w| w[1] - w[0] > 1)
+            || coefficients.iter().any(|x| x.abs() > T::one())
+        {
+            return None;
+        }
+        let mut rows = Vec::new();
+        for pdm in pdms {
+            for &(site, scale) in pdm.weighted_rows()? {
+                let entry = row_offsets[site];
+                rows.push(if entry == row_offsets[site + 1] {
+                    (0, T::zero(), scale)
+                } else {
+                    (column_indices[entry], coefficients[entry], scale)
+                });
+            }
+        }
+        Some(Self(rows.into()))
+    }
+
+    fn apply(&self, input: &[T], output: &mut [T]) -> bool {
+        for (value, &(column, weight, scale)) in output.iter_mut().zip(self.0.iter()) {
+            let full = T::zero() + weight * input[column];
+            *value = scale.mul_add(full, T::zero());
+        }
+        // A negative underflow may need the skipped zero products to decide
+        // its sign. Reuse the general path for these and nonfinite results.
+        output.iter().fold(true, |ok, v| {
+            ok & v.is_finite() & (v.to_bits() != T::SIGN_MASK)
+        })
+    }
+}
+
 /// Prepared active-to-full VDM mapping and fixed VDM-to-PDM projections.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VdmToPdmPlan<T> {
     // Valid only for a canonical partition followed by one identity PDM.
     // Replacing either transform invalidates this shortcut.
     fixed_sites: Option<Arc<[usize]>>,
+    weighted_rows: Option<WeightedRows<T>>,
     active_vdm_size: usize,
     full_vdm_size: usize,
     physical_actuator_extent: usize,
@@ -524,6 +574,7 @@ where
         };
         let roles = Arc::<[u8]>::from(roles);
         Ok(Self {
+            weighted_rows: None,
             fixed_sites: Some(partition.fixed_indices().into()),
             active_vdm_size: active,
             full_vdm_size: full,
@@ -575,6 +626,7 @@ where
         let active_to_full = active_to_full_execution;
         Ok(Self {
             fixed_sites: None,
+            weighted_rows: WeightedRows::prepare(&active_to_full, &pdms),
             active_vdm_size,
             full_vdm_size,
             physical_actuator_extent,
@@ -651,6 +703,7 @@ where
         let active_to_full = execution;
         Ok(Self {
             fixed_sites: None,
+            weighted_rows: WeightedRows::prepare(&active_to_full, &self.pdms),
             active_vdm_size: self.active_vdm_size,
             full_vdm_size: self.full_vdm_size,
             physical_actuator_extent: self.physical_actuator_extent,
@@ -674,6 +727,7 @@ where
         }
         Ok(Self {
             fixed_sites: None,
+            weighted_rows: WeightedRows::prepare(&self.active_to_full, &pdms),
             active_vdm_size: self.active_vdm_size,
             full_vdm_size: self.full_vdm_size,
             physical_actuator_extent,
@@ -751,8 +805,18 @@ where
             // Only finite inputs and exact zero were copied.
             return Ok(());
         }
-        if vdm_command.iter().any(|value| !value.is_finite()) {
+        if !vdm_command
+            .iter()
+            .fold(true, |valid, value| valid & value.is_finite())
+        {
             return Err(VdmToPdmError::NonFiniteInput);
+        }
+        if self
+            .weighted_rows
+            .as_ref()
+            .is_some_and(|rows| rows.apply(vdm_command, output))
+        {
+            return Ok(());
         }
         self.active_to_full.multiply(
             self.full_vdm_size,
@@ -768,7 +832,10 @@ where
             pdm.project_to_pdm(&workspace.full_vdm, &mut output[offset..end]);
             offset = end;
         }
-        if output.iter().any(|value| !value.is_finite()) {
+        if !output
+            .iter()
+            .fold(true, |valid, value| valid & value.is_finite())
+        {
             return Err(VdmToPdmError::NonFiniteOutput);
         }
         Ok(())

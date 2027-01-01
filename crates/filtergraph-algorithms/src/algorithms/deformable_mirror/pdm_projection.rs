@@ -75,7 +75,9 @@ where
         match self {
             Self::Identity => output.copy_from_slice(input),
             // A discarded nonfinite completion must still reject the frame.
-            Self::RowMajor(matrix, Some(terms)) if input.iter().all(|x| x.is_finite()) => {
+            Self::RowMajor(matrix, Some(terms))
+                if input.iter().fold(true, |valid, x| valid & x.is_finite()) =>
+            {
                 terms.apply(matrix, input, output, false);
             }
             Self::RowMajor(matrix, _) => {
@@ -200,6 +202,13 @@ where
     /// Return the retained command-projection artifacts.
     pub fn artifacts(&self) -> PdmProjectionArtifacts<'_, T> {
         self.vdm_to_pdm.artifacts()
+    }
+
+    pub(super) fn weighted_rows(&self) -> Option<&[(usize, T)]> {
+        match &self.vdm_to_pdm {
+            Projection::RowMajor(_, Some(rows)) => Some(rows.terms()),
+            _ => None,
+        }
     }
 
     pub(super) fn project_to_pdm(&self, input: &[T], output: &mut [T]) {
