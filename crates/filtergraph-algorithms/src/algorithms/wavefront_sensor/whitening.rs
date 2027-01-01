@@ -56,12 +56,18 @@ impl PyramidWhiteningPlan {
         }
         let data = self.calibration();
         let scale = data[data.len() - 1];
+        let [a0, a1, a2, a3] = self
+            .geometry
+            .pupil_origins()
+            .map(|[row, col]| row * width + col);
+        let calibrated = |i: usize| (f32::from(raw[i]) - data[i]) * scale;
         for r in 0..rows {
             for c in 0..cols {
-                let [w, x, y, z] = self.geometry.pupil_origins().map(|[row, col]| {
-                    let i = (row + r) * width + col + c;
-                    (f32::from(raw[i]) - data[i]) * scale
-                });
+                let offset = r * width + c;
+                let w = calibrated(a0 + offset);
+                let x = calibrated(a1 + offset);
+                let y = calibrated(a2 + offset);
+                let z = calibrated(a3 + offset);
                 let dx = w - y + x - z;
                 let dy = w - x + y - z;
                 let i = raw.len() + r * cols + c;

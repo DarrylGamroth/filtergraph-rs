@@ -294,10 +294,6 @@ impl PyramidImagePlan {
             .map(|&i| (i % rows) * self.image_size.1 + i / rows)
             .collect();
     }
-    fn pupil_values(&self, image: &[f32], offset: usize) -> [f32; 4] {
-        self.origins
-            .map(|[r, c]| image[r * self.image_size.1 + c + offset])
-    }
     pub(crate) fn check(
         &self,
         signal_len: usize,
@@ -336,6 +332,17 @@ impl PyramidImagePlan {
         if !finite_input {
             return Err(PyramidImageError::NonFiniteInput);
         }
+        // Recompute the four bases once per frame so changed origins take
+        // effect in both the normalization and signal passes.
+        let [p, q, r, s] = self.origins.map(|[row, col]| row * self.image_size.1 + col);
+        let pupil_values = |offset: usize| {
+            [
+                image[p + offset],
+                image[q + offset],
+                image[r + offset],
+                image[s + offset],
+            ]
+        };
         let d = match self.normalization {
             PyramidImageNormalization::IncidenceFlux => self.incidence_flux,
             PyramidImageNormalization::MeanValidFlux => {
@@ -344,7 +351,7 @@ impl PyramidImagePlan {
                 // order while traversing adjacent selected pixels together.
                 for selected in self.image_offsets.chunks(NORMALIZATION_LANES) {
                     for (partial, &offset) in w.normalization_partials.iter_mut().zip(selected) {
-                        let [a, b, c, d] = self.pupil_values(image, offset);
+                        let [a, b, c, d] = pupil_values(offset);
                         *partial += a + b + c + d;
                     }
                 }
@@ -370,7 +377,7 @@ impl PyramidImagePlan {
         };
         let mut finite_signal = true;
         for (i, &offset) in self.image_offsets.iter().enumerate() {
-            let [a, b, c, e] = self.pupil_values(image, offset);
+            let [a, b, c, e] = pupil_values(offset);
             let x = self.optical_gain[2 * i]
                 * (normalized_pupil_difference(a, b, e, c, d) - self.reference_signal[2 * i]);
             let y = self.optical_gain[2 * i + 1]
