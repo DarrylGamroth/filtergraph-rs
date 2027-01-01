@@ -182,12 +182,16 @@ fn prepare<I: DeviceCopy>(
         (input_len, None)
     };
     // Preserve the ordered unweighted sum, including for large single-centroid
-    // sensors. Weighted windows require a fused update and retain their kernel.
+    // sensors. Weighted windows retain fused moment updates.
     let (kernel, lanes_per_region) = if pixels.is_some() {
         if !calibration.weights.is_empty() {
             return Err(Error::Invalid("raw calibrated windows must be unweighted"));
         }
         (("calibrated_centroid_u16", 32), 32usize)
+    } else if geometry.row_stride != 0 && calibration.coordinates.len() >= 128 {
+        // Once a window fills a tile, share the raw detector's warp-wide
+        // staging and detector-order sums even with a materialized image.
+        (("window_centroid_f32", 32), 32)
     } else if regions == 1
         && calibration.weights.is_empty()
         && calibration.coordinates.len() >= 32

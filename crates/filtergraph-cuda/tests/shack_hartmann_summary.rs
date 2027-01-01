@@ -5,6 +5,30 @@ use filtergraph_cuda::{CudaShackHartmannSummary, Error};
 
 #[test]
 #[ignore = "requires a CUDA device"]
+fn summary_preserves_order_across_tiles() {
+    for n in [255, 256, 257, 513] {
+        let plan = ShackHartmannSummaryPlan::new(n).unwrap();
+        let mut gpu = CudaShackHartmannSummary::new(0, &plan).unwrap();
+        let mut slopes = vec![1.; 2 * n];
+        slopes[0] = f32::MAX;
+        slopes[2 * (n - 1)] = -f32::MAX;
+        let mut flux = vec![2.; n];
+        let mut validity = vec![true; n];
+        flux[n - 2] = f32::NAN;
+        validity[n - 2] = false;
+        let mut expected = [0.; 8];
+        plan.process(&mut expected, &mut NoWorkspace, (&slopes, &flux, &validity))
+            .unwrap();
+        gpu.upload_inputs(&slopes, &flux, &validity).unwrap();
+        gpu.process().unwrap();
+        let mut actual = [0.; 8];
+        gpu.download_output(&mut actual).unwrap();
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
 fn ordered_summary_matches_cpu_and_skips_invalid_rows() {
     let plan = ShackHartmannSummaryPlan::new(4).unwrap();
     let mut gpu = CudaShackHartmannSummary::new(0, &plan).unwrap();

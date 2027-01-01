@@ -396,6 +396,29 @@ fn weighted_shack_hartmann_preserves_padded_image_order_and_live_calibration() {
 
 #[test]
 #[ignore = "requires a CUDA device"]
+fn weighted_windows_keep_order_across_warp_boundaries() {
+    let sensing = ShackHartmannImagePlan::from_detector_regions(
+        (12, 16),
+        (11, 13),
+        &[(1, 2), (0, 0)],
+        1.0,
+        0.25,
+        0.0,
+        None,
+        None,
+    )
+    .unwrap();
+    let weights: Vec<_> = (0..2 * 11 * 13).map(|i| (i % 17) as f32 * 0.1).collect();
+    let plan = ShackHartmannWeightedCentroidPlan::new(sensing, weights).unwrap();
+    let mut gpu = CudaShackHartmannWeightedCentroid::new(0, &plan).unwrap();
+    let image: Vec<_> = (0..12 * 16).map(|i| (i % 7) as f32 * 0.125).collect();
+    assert_shack_hartmann(&mut gpu, &image);
+    gpu.replace_thresholds(&[0.5, 1.0, 0.25, 0.0]).unwrap();
+    assert_shack_hartmann(&mut gpu, &image);
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
 fn weighted_shack_hartmann_launches_every_subaperture() {
     let origins: Vec<_> = (0..257).map(|index| (0, index % 2)).collect();
     let sensing = ShackHartmannImagePlan::from_detector_regions(

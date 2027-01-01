@@ -101,3 +101,64 @@ fn stroke_limit_bounds_rounded_endpoints_and_replaces_adjacency_limits() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn power_limit_matches_ordered_rounding_across_tiles_and_recovers() {
+    for count in [256, 257, 2304] {
+        let plan = PdmCommandPowerLimitPlan::new(count, 1.0_f32).unwrap();
+        let mut graph = CudaPdmLimit::command_power(0, &plan).unwrap();
+        let mut expected = vec![0.0; count];
+        let mut actual = expected.clone();
+        let mut command = (0..count)
+            .map(|i| ((7 * i % 29) as f32 - 13.0) / 8.0)
+            .collect::<Vec<_>>();
+        for step in 0..10 {
+            match step {
+                0 => command[0] = -0.0,
+                1 => command[count - 1] = f32::NAN,
+                2 => {
+                    command.fill(0.0);
+                    command[0] = 1.0;
+                    command[count - 1] = f32::from_bits(1);
+                }
+                3 => command[count - 1] = 0.0,
+                4 => command[0] = 1.0_f32.next_down(),
+                5 => command[0] = 1.0_f32.next_up(),
+                6 => command.fill(f32::MAX),
+                7 => command.fill(-0.0),
+                _ => {
+                    // 3 Σ 4^-j = 1 - 2^-48. Two or five quarter units
+                    // straddle the limit and force exact comparison.
+                    command.fill(0.0);
+                    for j in 1..=24 {
+                        command[3 * j - 3..3 * j].fill(2.0_f32.powi(-(j as i32)));
+                    }
+                    let tails = if step == 8 { 2 } else { 5 };
+                    command[count - tails..].fill(2.0_f32.powi(-25));
+                }
+            }
+            graph.upload_input(&command).unwrap();
+            if step == 1 {
+                assert!(matches!(
+                    graph.process(),
+                    Err(Error::PdmCommandPowerLimit(
+                        PdmCommandPowerLimitError::NonFiniteInput
+                    ))
+                ));
+            } else {
+                plan.process(&mut expected, &mut NoWorkspace, &command)
+                    .unwrap();
+                graph.process().unwrap();
+            }
+            graph.download_output(&mut actual).unwrap();
+            assert!(
+                actual
+                    .iter()
+                    .zip(&expected)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+                "count={count} step={step}"
+            );
+        }
+    }
+}

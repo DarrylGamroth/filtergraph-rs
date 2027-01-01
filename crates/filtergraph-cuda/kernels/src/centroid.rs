@@ -106,6 +106,56 @@ pub fn centroid_f32(
 
 #[launch_contract(domain = 1, block = (32, 1, 1))]
 #[kernel]
+pub fn window_centroid_f32(
+    image: &[f32],
+    origins: &[u32],
+    coordinates: &[[f32; 2]],
+    calibration: &[[f32; 4]],
+    weights: &[f32],
+    active: &[u8],
+    offsets: DisjointSlice<[f32; 2], thread::WarpIndex>,
+    flux: DisjointSlice<f32, thread::WarpIndex>,
+    validity: DisjointSlice<u8, thread::WarpIndex>,
+    rows: u32,
+    columns: u32,
+    row_stride: u32,
+) {
+    // Specialize the moment loop before entering the tile scan.
+    if weights.is_empty() {
+        ordered_window(
+            |i| image[i],
+            origins,
+            coordinates,
+            calibration,
+            &[],
+            active,
+            offsets,
+            flux,
+            validity,
+            rows,
+            columns,
+            row_stride,
+        );
+    } else {
+        ordered_window(
+            |i| image[i],
+            origins,
+            coordinates,
+            calibration,
+            weights,
+            active,
+            offsets,
+            flux,
+            validity,
+            rows,
+            columns,
+            row_stride,
+        );
+    }
+}
+
+#[launch_contract(domain = 1, block = (32, 1, 1))]
+#[kernel]
 pub fn calibrated_centroid_u16(
     raw: &[u16],
     flat: &[f32],
@@ -134,6 +184,7 @@ pub fn calibrated_centroid_u16(
         origins,
         coordinates,
         calibration,
+        &[],
         active,
         offsets,
         flux,
@@ -265,6 +316,7 @@ pub fn guarded_centroid_f32(
             origins,
             coordinates,
             calibration,
+            &[],
             active,
             offsets,
             flux,
@@ -374,11 +426,16 @@ pub fn ordered_centroid_f32(
 /// then consume the rounded terms in the same row-major order as the CPU.
 /// In particular a tree reduction could change a flux threshold decision.
 #[cuda_device::device]
+#[expect(
+    unsafe_code,
+    reason = "CUDA Oxide exposes shared storage through raw pointers"
+)]
 fn ordered_window<F: Fn(usize) -> f32>(
     read: F,
     origins: &[u32],
     coordinates: &[[f32; 2]],
     calibration: &[[f32; 4]],
+    weights: &[f32],
     active: &[u8],
     mut offsets: DisjointSlice<[f32; 2], thread::WarpIndex>,
     mut flux: DisjointSlice<f32, thread::WarpIndex>,
@@ -394,30 +451,87 @@ fn ordered_window<F: Fn(usize) -> f32>(
         return;
     };
     let params = calibration[region];
-    let mut moments = Moments::default();
+    // Each caller launches one warp per block. The first
+    // three lanes sum x, y and flux independently in detector order.
+    const TILE: usize = 128;
+    const PITCH: usize = TILE + 1;
+    static mut TERMS: cuda_device::SharedArray<f32, { 3 * PITCH }> =
+        cuda_device::SharedArray::UNINIT;
+    // SAFETY: block-local storage, used only by this warp.
+    let terms = unsafe { cuda_device::SharedArray::as_raw_mut_ptr(&raw mut TERMS) };
+    let lane = index % 32;
+    let mut sum = 0.;
     let mut start = 0;
-    let n = rows as usize * columns as usize;
-    while start < n {
-        let pixel = start + index % 32;
-        let mut term = Moments::default();
+    // The host bounds both detector and coordinate byte extents by u32::MAX.
+    let n = rows * columns;
+    let stage = |start: u32, slot: usize| {
+        let pixel = start + slot as u32;
+        // An omitted weighted term contributes -0 to each accumulator,
+        // preserving either sign of an existing zero under nearest rounding.
+        let mut term = if weights.is_empty() {
+            Moments::default()
+        } else {
+            Moments {
+                x: 1.0,
+                y: 1.0,
+                flux: -0.0,
+            }
+        };
         if pixel < n {
-            let cols = columns as usize;
-            let i = origin as usize + (pixel / cols) * row_stride as usize + pixel % cols;
-            let value = read(i);
+            let i = origin + (pixel / columns) * row_stride + pixel % columns;
+            let value = read(i as usize);
             if !value.is_finite() || value >= params[2] {
-                let [x, y] = coordinates[pixel];
-                term.x = mul_rn_f32(value, x);
-                term.y = mul_rn_f32(value, y);
-                term.flux = value;
+                let [x, y] = coordinates[pixel as usize];
+                if weights.is_empty() {
+                    term.x = mul_rn_f32(value, x);
+                    term.y = mul_rn_f32(value, y);
+                    term.flux = value;
+                } else {
+                    // Keep the weighted intensity rounded, then fuse only
+                    // the two coordinate moments in the ordered scan below.
+                    term.x = x;
+                    term.y = y;
+                    term.flux =
+                        mul_rn_f32(weights[region * coordinates.len() + pixel as usize], value);
+                }
             }
         }
-        for lane in 0..32 {
-            moments.x = add_rn_f32(moments.x, warp::shuffle_f32(term.x, lane));
-            moments.y = add_rn_f32(moments.y, warp::shuffle_f32(term.y, lane));
-            moments.flux = add_rn_f32(moments.flux, warp::shuffle_f32(term.flux, lane));
+        // SAFETY: slots are lane + 32 * k for k in 0..4. The padded
+        // planes are disjoint and the three readers use distinct banks.
+        unsafe {
+            terms.add(slot).write(term.x);
+            terms.add(PITCH + slot).write(term.y);
+            terms.add(2 * PITCH + slot).write(term.flux);
         }
-        start += 32;
+    };
+    while start < n {
+        stage(start, lane);
+        stage(start, lane + 32);
+        stage(start, lane + 64);
+        stage(start, lane + 96);
+        warp::sync_mask(u32::MAX);
+        if lane < 3 {
+            for i in 0..TILE {
+                // SAFETY: the warp initialized all TILE slots of this plane
+                // and cannot reuse them until after the next barrier.
+                let term = unsafe { terms.add(lane * PITCH + i).read() };
+                sum = if !weights.is_empty() && lane < 2 {
+                    // SAFETY: the same warp also filled the flux plane.
+                    let intensity = unsafe { terms.add(2 * PITCH + i).read() };
+                    fma_rn_f32(intensity, term, sum)
+                } else {
+                    add_rn_f32(sum, term)
+                };
+            }
+        }
+        warp::sync_mask(u32::MAX);
+        start += TILE as u32;
     }
+    let moments = Moments {
+        x: warp::shuffle_f32(sum, 0),
+        y: warp::shuffle_f32(sum, 1),
+        flux: warp::shuffle_f32(sum, 2),
+    };
     if let Some(index) = thread::warp_index() {
         let (xy, valid) = moments.offset(params, active[region] != 0);
         *offsets.get_mut(index).unwrap() = xy;
