@@ -487,14 +487,16 @@ impl<T: MatrixElement + NumCast + 'static> PdmCommandPlan<T> {
         if !crate::algorithms::all_finite(&workspace.next_current) {
             return Err(PdmCommandError::NonFiniteOutput);
         }
-        workspace
-            .constraint_scratch
-            .copy_from_slice(&workspace.next_current);
-        self.apply_stroke_and_power_limits(workspace)?;
-        mem::swap(
-            &mut workspace.next_current,
-            &mut workspace.constraint_scratch,
-        );
+        if self.inter_actuator_stroke_limit.is_some() || self.command_power_limit.is_some() {
+            workspace
+                .constraint_scratch
+                .copy_from_slice(&workspace.next_current);
+            self.apply_stroke_and_power_limits(workspace)?;
+            mem::swap(
+                &mut workspace.next_current,
+                &mut workspace.constraint_scratch,
+            );
+        }
 
         for index in 0..self.pdm_size {
             let current = workspace.next_current[index];
