@@ -229,19 +229,41 @@ where
         )?;
 
         let corrector_count = self.corrector_coordinate_count();
-        for corrector_coordinate in 0..corrector_count {
-            for (measurement, difference) in
-                response_differences(responses, self.measurement_count, corrector_coordinate)
-                    .enumerate()
+        // Write adjacent coefficients together instead of scattering a
+        // single value per row. The final columns use the same calculation.
+        let m = self.measurement_count;
+        let mut groups = responses.chunks_exact(8 * m);
+        for (group, values) in groups.by_ref().enumerate() {
+            let first = 4 * group;
+            let scales = &self.reciprocal_scales[first..first + 4];
+            for (i, row) in workspace
+                .staged_matrix
+                .chunks_exact_mut(corrector_count)
+                .enumerate()
             {
-                let difference = difference?;
-                let coefficient = difference * self.reciprocal_scales[corrector_coordinate];
-                if !coefficient.is_finite() {
-                    return Err(StructuredInteractionMatrixError::NonFiniteCalculation);
+                let block = &mut row[first..first + 4];
+                for j in 0..4 {
+                    let k = 2 * j * m + i;
+                    block[j] = (values[k] - values[k + m]) * scales[j];
                 }
-                workspace.staged_matrix[measurement * corrector_count + corrector_coordinate] =
-                    coefficient;
             }
+        }
+        let first = corrector_count - corrector_count % 4;
+        for (column, pair) in groups.remainder().chunks_exact(2 * m).enumerate() {
+            let column = first + column;
+            let (push, pull) = pair.split_at(m);
+            let scale = self.reciprocal_scales[column];
+            for (row, (&a, &b)) in workspace
+                .staged_matrix
+                .chunks_exact_mut(corrector_count)
+                .zip(push.iter().zip(pull))
+            {
+                row[column] = (a - b) * scale;
+            }
+        }
+        // A nonfinite difference cannot become finite after scaling.
+        if !all_finite(&workspace.staged_matrix) {
+            return Err(StructuredInteractionMatrixError::NonFiniteCalculation);
         }
 
         output.copy_from_slice(&workspace.staged_matrix);
@@ -476,6 +498,10 @@ where
     Ok(scales)
 }
 
+fn all_finite<T: MatrixElement>(values: &[T]) -> bool {
+    values.iter().fold(true, |valid, x| valid & x.is_finite())
+}
+
 fn validate_execution<T>(
     response_count: usize,
     matrix_count: usize,
@@ -501,7 +527,11 @@ where
     if workspace.staged_matrix.len() != matrix_count {
         return Err(StructuredInteractionMatrixError::WorkspaceExtent);
     }
-    if let Some(index) = responses.iter().position(|response| !response.is_finite()) {
+    // Keep the successful scan vectorizable. Only a rejected cycle needs
+    // the first offending physical response index.
+    if !all_finite(responses)
+        && let Some(index) = responses.iter().position(|value| !value.is_finite())
+    {
         return Err(StructuredInteractionMatrixError::NonFiniteResponse { index });
     }
     Ok(())

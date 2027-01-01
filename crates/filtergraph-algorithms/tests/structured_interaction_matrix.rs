@@ -449,3 +449,30 @@ fn hadamard_calculation_failure_preserves_output_and_scratch_is_reusable() {
         .unwrap();
     assert_eq!(output, [2.0]);
 }
+
+#[test]
+fn zonal_blocks_include_partial_groups_and_reject_overflow_before_publication() {
+    for columns in 1..=11 {
+        let plan = ZonalInteractionMatrixPlan::new(3, vec![0.5_f32; columns]).unwrap();
+        let mut workspace = plan.workspace();
+        let mut responses = Vec::new();
+        for col in 0..columns {
+            let x = col as f32;
+            responses.extend([x, x + 10.0, x + 20.0, 0.0, 1.0, 2.0]);
+        }
+        let mut output = vec![0.0; 3 * columns];
+        plan.process(&mut output, &mut workspace, &responses)
+            .unwrap();
+        for (i, &value) in output.iter().enumerate() {
+            assert_eq!(value, (i % columns + 9 * (i / columns)) as f32);
+        }
+        let published = output.clone();
+        responses[6 * columns - 4] = f32::MAX;
+        responses[6 * columns - 1] = -f32::MAX;
+        assert_eq!(
+            plan.process(&mut output, &mut workspace, &responses),
+            Err(StructuredInteractionMatrixError::NonFiniteCalculation)
+        );
+        assert_eq!(output, published);
+    }
+}
