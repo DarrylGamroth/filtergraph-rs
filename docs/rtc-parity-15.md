@@ -123,3 +123,84 @@ stability and physical mirror response were not measured.
 CPU fixtures matched the archived reference files byte for byte when regenerated in Julia. Rust checked the shared frames. CUDA outputs were checked against CPU references, including completion and exact integer outputs. Floating tolerances were 1e−6 + 8e−6 × |reference| for Float32 and 1e−12 + 1e−10 × |reference| for Float64. The additional power checks used the production Rust gain and rounding functions and the Julia plan.
 
 Rust algorithm tests passed with default features (773) and without them (761). Julia passed 6,950 focused CPU assertions, 7,217 portable KernelAbstractions assertions and 1,200 CUDA assertions. A separate 60-assertion pixel selection run includes five new checks crossing 1,024-element block boundaries. The portable run preceded the final workgroup-size change, which applies only on CUDA. This study covers software on rtc. It does not qualify a live instrument, a closed loop or an AMD GPU.
+
+## Why Rust spent longer in the CPU power limiter
+
+The previous 1.9× comparison used Rust with `-C target-feature=+fma` and
+Julia with host code generation. The Rust loop processed four Float64
+values per vector on rtc. Julia processed eight. CPU targeting also changes
+scheduling and instruction selection, so the timings cannot isolate the
+effect of vector width alone.
+
+In the old Rust release build, 73.5% of sampled user cycles landed in the
+power sums. All four fixtures needed a second projection after the initial
+rounded vector exceeded the limit. A separate finite-input scan cost about
+0.07 µs in an isolated 2,304-element loop. The scan explains only part of
+the original gap.
+
+The revised Float32 plan computes 32 independent Float64 partial sums.
+It merges halves at strides 16, 8, 4, 2 and 1, then adds leftover elements
+in order. A widened Float32 square is exact in Float64, so hardware FMA
+can accumulate it with a single rounding. The reduction order can still
+change actuator bits. The ordinary x86 path checks finiteness on the
+first sum before writing anything. Nonstandard floating-point modes and
+the portable fallback retain the preliminary check. A unit gain copies
+the original bits. Exact feasibility and the correction rules are unchanged.
+
+1 January 2027. Rust 1.101.0 at `1e9d789` and `bf432e8`, Julia 1.13.5 at
+`3e78c22`. All times in µs.
+
+| CPU build | Median | p99 | Max | Reverse median | Reverse p99 | Reverse max |
+|---|---:|---:|---:|---:|---:|---:|
+| Rust previous, +fma | 0.910 | 0.940 | 6.110 | 0.920 | 0.940 | 6.830 |
+| Rust revised, +fma | 0.680 | 0.690 | 4.520 | 0.680 | 0.700 | 5.130 |
+| Rust previous, native | 0.630 | 0.660 | 31.550 | 0.630 | 0.690 | 21.190 |
+| Rust revised, native | 0.490 | 0.570 | 2.600 | 0.490 | 0.590 | 2.620 |
+| Julia | 0.480 | 0.570 | 3.510 | 0.480 | 0.570 | 3.310 |
+
+Each pass pools 43,008 warmed checked calls on a Ryzen 9 9950X3D under
+`rtc-run`, one worker at a time on each of cores 1–7. We used catalog case
+68, four 2,304-element synthetic frames, three blocks of 512 cycles per
+core. Reset and setup were outside timing. Rust order alternated across
+cores. Julia ran separately with one thread. The second pass reversed both
+the language order and the core sweep. Times are nearest-rank
+percentiles. Maxima are observations from this run, not deadline bounds.
+
+For local builds on rtc use `RUSTFLAGS="-C target-cpu=native"` with the
+release build. A native build requires a compatible host. The repository
+does not impose native instructions on portable builds.
+
+The median fell by 25% for the +fma build and 22% for the native build.
+On core 5, an already feasible command took 0.13 µs in both native Rust
+and Julia. The exact-bound case (one unit actuator and 2,303 zeros at a
+limit of one) took 2.40 µs in native Rust and 1.76 µs in Julia. This case
+uses exact feasibility checks. These separate runs used 6,144 calls each.
+
+Independent integer arithmetic in units of 2⁻²⁹⁸ verified all 744 commands
+(300,400 actuator values). All 177 feasible commands retained their input
+bits and all 567 projected commands met the hard bound. Rust and Julia
+matched bit for bit on these cases. Two sparse inputs with tiny values at
+strides 8 and 16 changed by one subnormal step from the prior Rust build.
+There is no general one-ULP guarantee. Rejection left outputs intact, and
+the next valid call reproduced the original output. Two synthetic 96-step
+feedback sequences matched at every step. No instrument or CUDA timings
+are inferred from the CPU measurements.
+
+### Where exact agreement matters
+
+* Hadamard decoding already accepts the deterministic butterfly tree.
+  A Float64 reference and a magnitude-dependent bound cover differences
+  from serial sums. Preserving the old sum would rule out that algorithm.
+* The CUDA [null-mode projection](../crates/filtergraph-cuda/kernels/src/stroke_optimization.rs)
+  still accumulates each mode one actuator at a time. A parallel reduction
+  is worth testing against high-precision residuals, calibrated command
+  error, intermediate overflow and feedback histories. No speedup is
+  established for that alternative.
+* The CUDA [power limiter](../crates/filtergraph-cuda/kernels/src/pdm_limits.rs)
+  replays actuator order near a rounding midpoint. The shared contract
+  allows a deterministic seed instead. Measure how often replay occurs
+  before changing it. The exact bound check is still required.
+* Preserve [explicit serial and progressive contracts](algorithm-declaration-contract.md),
+  branch decisions, and hard physical limits. A different flux sum can
+  change a validity flag. A different binding stroke constraint can change
+  the common gain. Neither case can be judged from a per-value tolerance alone.
