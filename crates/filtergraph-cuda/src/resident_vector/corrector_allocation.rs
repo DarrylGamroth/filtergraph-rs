@@ -29,7 +29,34 @@ impl StageState {
     }
 }
 
+// Keep the dense coefficients for ordered replay when a skipped zero
+// product could change the sign of a zero result.
+fn single_columns(
+    stream: &Arc<Stream>,
+    matrix: &[f32],
+    columns: usize,
+) -> Result<Option<DeviceBuffer<u32>>, Error> {
+    if columns < 2 || columns > u32::MAX as usize {
+        return Ok(None);
+    }
+    let mut indices = Vec::with_capacity(matrix.len() / columns);
+    for row in matrix.chunks_exact(columns) {
+        let mut entries = row
+            .iter()
+            .enumerate()
+            .filter(|(_, value)| value.classify() != std::num::FpCategory::Zero);
+        let column = entries.next().map_or(0, |(i, _)| i);
+        if entries.next().is_some() {
+            return Ok(None);
+        }
+        indices.push(column as u32);
+    }
+    parameter_buffer(stream, &indices).map(Some)
+}
+
 struct Stage {
+    command_columns: Option<DeviceBuffer<u32>>,
+    realization_columns: Option<DeviceBuffer<u32>>,
     command_projection: DeviceBuffer<f32>,
     realization_projection: DeviceBuffer<f32>,
     coefficients: DeviceBuffer<[f32; 5]>,
@@ -74,6 +101,8 @@ impl Stage {
         }
 
         Ok(Self {
+            command_columns: single_columns(stream, plan.command_projection(), controller_count)?,
+            realization_columns: single_columns(stream, plan.realization_projection(), count)?,
             command_projection: parameter_buffer(
                 stream,
                 &column_major(plan.command_projection(), count, controller_count),
@@ -111,6 +140,9 @@ impl Stage {
             slices: vec![
                 slice(input),
                 slice(&self.command_projection),
+                self.command_columns
+                    .as_ref()
+                    .map_or_else(|| kernel_slice::<u32>(0, 0), slice),
                 slice(&self.coefficients),
                 slice(&self.limits),
                 slice(&previous.filter),
@@ -142,6 +174,9 @@ impl Stage {
                 initial_demand.map_or_else(|| kernel_slice::<f32>(0, 0), slice),
                 slice(&self.slots[slot].current),
                 slice(&self.realization_projection),
+                self.realization_columns
+                    .as_ref()
+                    .map_or_else(|| kernel_slice::<u32>(0, 0), slice),
                 slice(residual),
                 slice(status),
             ],

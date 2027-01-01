@@ -7,11 +7,39 @@ use crate::command_conditioning::{clamp, move_toward};
 const NONFINITE_INPUT: u32 = 1;
 const NONFINITE_OUTPUT: u32 = 2;
 
+#[inline(always)]
+fn project(
+    input: &[f32],
+    matrix: &[f32],
+    columns: &[u32],
+    extent: usize,
+    row: usize,
+    seed: f32,
+    subtract: bool,
+) -> f32 {
+    let combine = |x, w: f32, sum| fma_rn_f32(if subtract { -w } else { w }, x, sum);
+    if let Some(&column) = columns.get(row) {
+        let j = column as usize;
+        let value = combine(input[j], matrix[j * extent + row], seed);
+        // An omitted zero term can change -0 into +0. Empty rows keep
+        // the first coefficient and all demand entries are validated.
+        if value.to_bits() != (-0.0_f32).to_bits() {
+            return value;
+        }
+    }
+    let mut sum = seed;
+    for (column, &value) in input.iter().enumerate() {
+        sum = combine(value, matrix[column * extent + row], sum);
+    }
+    sum
+}
+
 #[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
 pub fn corrector_allocation_stage_f32(
     input: &[f32],
     projection: &[f32],
+    columns: &[u32],
     coefficients: &[[f32; 5]],
     limits: &[[f32; 3]],
     previous_filter: &[u64],
@@ -42,10 +70,7 @@ pub fn corrector_allocation_stage_f32(
         return;
     };
     let extent = limits.len();
-    let mut filtered = 0.0;
-    for (column, &demand) in input.iter().enumerate() {
-        filtered = fma_rn_f32(projection[column * extent + i], demand, filtered);
-    }
+    let mut filtered = project(input, projection, columns, extent, i, 0.0, false);
     if !filtered.is_finite() {
         status.fetch_min(NONFINITE_OUTPUT, Relaxed);
         return;
@@ -107,6 +132,7 @@ pub fn corrector_allocation_residual_f32(
     initial_demand: &[f32],
     command: &[f32],
     realization: &[f32],
+    columns: &[u32],
     mut residual: DisjointSlice<f32>,
     status: &[DeviceAtomicU32],
 ) {
@@ -120,10 +146,8 @@ pub fn corrector_allocation_residual_f32(
     let Some(output) = residual.get_mut(lane) else {
         return;
     };
-    let mut value = initial_demand.get(i).copied().unwrap_or_else(|| *output);
-    for (column, &commanded) in command.iter().enumerate() {
-        value = fma_rn_f32(-realization[column * extent + i], commanded, value);
-    }
+    let initial = initial_demand.get(i).copied().unwrap_or_else(|| *output);
+    let value = project(command, realization, columns, extent, i, initial, true);
     if value.is_finite() {
         *output = value;
     } else {

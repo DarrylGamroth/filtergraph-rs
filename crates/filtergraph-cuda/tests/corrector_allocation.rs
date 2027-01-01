@@ -224,3 +224,58 @@ fn first_stage_input_precedence_covers_demand_in_later_blocks() {
             .all(|(a, b)| a.to_bits() == b.to_bits())
     );
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn single_product_rows_keep_signed_zero_and_validate_unused_inputs() {
+    let config = CorrectorAllocationF32Configuration {
+        controller_command_count: 3,
+        stage_command_counts: vec![3],
+        update_periods: vec![1],
+        command_projection: vec![0., 0.5, 0., 0., -1., 0., -0., 0., 0.],
+        realization_projection: vec![1., 0., 0., 0., -0.25, 0., 0., 0., -0.],
+        section_count: 1,
+        initial_coefficients: None,
+        command_limits: (vec![-2.; 3], vec![2.; 3]),
+        slew_limits: None,
+        command_schema: "test.corrector/1".into(),
+    };
+    let mut gpu = CudaCorrectorAllocation::new(0, config.clone()).unwrap();
+    let (plan, mut workspace, _) = CorrectorAllocationF32::prepare(config)
+        .unwrap()
+        .into_parts();
+    for input in [
+        [-0., 1., -0.],
+        [-0., -1., 0.],
+        [-0., 0., -0.],
+        [0., -0., -0.],
+    ] {
+        let mut commands = [0.; 3];
+        let mut residual = [0.; 3];
+        plan.process(
+            CorrectorAllocationOutput {
+                commands: &mut commands,
+                constraint_feedback: &mut residual,
+            },
+            &mut workspace,
+            &input,
+        )
+        .unwrap();
+        gpu.upload_input(&input).unwrap();
+        gpu.process().unwrap();
+        let mut actual = [0.; 3];
+        gpu.download_commands(&mut actual).unwrap();
+        assert_eq!(actual.map(f32::to_bits), commands.map(f32::to_bits));
+        gpu.download_constraint_feedback(&mut actual).unwrap();
+        assert_eq!(actual.map(f32::to_bits), residual.map(f32::to_bits));
+    }
+    let published = gpu.output_device_addresses().unwrap();
+    gpu.upload_input(&[0., 1., f32::INFINITY]).unwrap();
+    assert!(matches!(
+        gpu.process(),
+        Err(Error::CorrectorAllocation(
+            CorrectorAllocationError::NonFiniteInput
+        ))
+    ));
+    assert_eq!(gpu.output_device_addresses().unwrap(), published);
+}
