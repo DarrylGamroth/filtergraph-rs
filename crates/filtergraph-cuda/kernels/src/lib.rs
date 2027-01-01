@@ -45,3 +45,25 @@ mod stroke_optimization;
 mod temporal;
 mod vector;
 mod zernike;
+
+// Keep independent loads visible to the PTX compiler. An indexed temporary
+// array can spill to local memory. Apply the terms in the original order.
+#[inline(always)]
+fn ordered_eight<T>(load: impl Fn(usize) -> T, mut apply: impl FnMut(T)) {
+    let a = load(0);
+    let b = load(1);
+    let c = load(2);
+    let d = load(3);
+    let e = load(4);
+    let f = load(5);
+    let g = load(6);
+    let h = load(7);
+    apply(a);
+    apply(b);
+    apply(c);
+    apply(d);
+    apply(e);
+    apply(f);
+    apply(g);
+    apply(h);
+}

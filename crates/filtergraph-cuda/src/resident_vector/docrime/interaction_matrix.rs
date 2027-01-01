@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     Error,
-    driver::{DeviceBuffer, parameter_buffer, write_parameter},
+    driver::{DeviceBuffer, Function, Stream, parameter_buffer, write_parameter},
 };
 use filtergraph_algorithms::{
     AlgorithmProcessResult, AlgorithmProperties, DocrimeClosedLoopInteractionMatrixPlan as Closed,
@@ -70,7 +70,11 @@ impl Source {
 struct Solve {
     source: Source,
     properties: DeviceBuffer<f32>,
+    pairs_kernel: Function,
+    factor_kernel: Function,
+    update_kernel: Function,
     factor: DeviceBuffer<f32>,
+    measurements: usize,
     record: [DeviceBuffer<u64>; 2],
     metrics: [DeviceBuffer<f32>; 2],
     order: usize,
@@ -84,10 +88,72 @@ impl Bindings for Solve {
         }
     }
     fn bind_mode(&self, mode: u32, args: &mut Arguments) {
-        args.slices.extend(self.source.slot(mode as usize).inputs());
+        args.slices
+            .push(slice(&self.source.slot(mode as usize).cross));
+    }
+    fn enqueue_before(
+        &self,
+        mode: Option<u32>,
+        slot: usize,
+        stream: &Stream,
+        output: &DeviceBuffer<f32>,
+        status: &DeviceBuffer<u32>,
+    ) -> Result<(), Error> {
+        let mut args = Arguments {
+            slices: vec![
+                slice(&self.properties),
+                slice(&self.factor),
+                slice(output),
+                slice(&self.record[slot]),
+                slice(&self.metrics[slot]),
+                slice(status),
+            ],
+            scalars: vec![self.order as u32],
+        };
+        let source = self
+            .source
+            .slot(mode.expect("captured DO-CRIME source") as usize);
+        let [cross, covariance, count] = source.inputs();
+        let pairs = Arguments {
+            slices: vec![
+                slice(&self.factor),
+                slice(output),
+                slice(status),
+                cross,
+                covariance,
+                count,
+            ],
+            scalars: vec![self.order as u32],
+        };
+        // Eight warps per block, one warp per covariance row.
+        pairs.launch(&self.pairs_kernel, self.order.div_ceil(8) as u32, stream)?;
+        args.slices.extend([covariance, count]);
+        args.scalars.push(0);
+        // Each update accumulates one completed panel into the unfinished
+        // lower triangle. Keep this width in sync with the device code.
+        const PANEL: usize = 16;
+        for base in (0..self.order).step_by(PANEL) {
+            if base != 0 {
+                let update = Arguments {
+                    slices: vec![
+                        slice(&self.factor),
+                        slice(&self.record[slot]),
+                        slice(status),
+                    ],
+                    scalars: vec![self.order as u32, base as u32],
+                };
+                let remaining = self.order - base;
+                let blocks = (remaining * remaining).div_ceil(256);
+                update.launch(&self.update_kernel, blocks as u32, stream)?;
+            }
+            args.scalars[1] = base as u32;
+            args.launch(&self.factor_kernel, 1, stream)?;
+        }
+        Ok(())
     }
     fn launch_lanes(&self) -> Option<usize> {
-        Some(1)
+        // One warp per measurement, striding over rows for narrow matrices.
+        Some(self.measurements * self.order.min(32))
     }
     fn staging_bytes(&self) -> usize {
         size_of::<[u64; 4]>()
@@ -105,7 +171,6 @@ impl Bindings for Solve {
                 slice(&self.factor),
                 slice(output),
                 slice(&self.record[slot]),
-                slice(&self.metrics[slot]),
                 slice(status),
             ],
             scalars: vec![self.order as u32],
@@ -165,13 +230,10 @@ impl CudaDocrimeInteractionMatrix {
             device,
             n * n,
             m * n,
-            (
-                "docrime_interaction_matrix_f32",
-                crate::graph::operations::THREADS,
-            ),
+            ("docrime_interaction_matrix_f32", 32),
             None,
             stream,
-            |stream, _| {
+            |stream, module| {
                 let source = match source {
                     Some(producer) => {
                         Source::Accumulated(producer.replay.prepared.buffers.sums.clone())
@@ -181,7 +243,11 @@ impl CudaDocrimeInteractionMatrix {
                 Ok(Solve {
                     source,
                     properties: parameter_buffer(stream, &plan.properties())?,
+                    pairs_kernel: module.load_function("docrime_pairs_f32")?,
+                    update_kernel: module.load_function("docrime_update_f32")?,
+                    factor_kernel: module.load_function("docrime_factor_f32")?,
                     factor: DeviceBuffer::zeroed(stream, n * n)?,
+                    measurements: m,
                     record: [
                         DeviceBuffer::zeroed(stream, 4)?,
                         DeviceBuffer::zeroed(stream, 4)?,
