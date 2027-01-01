@@ -1,5 +1,5 @@
 //! Signature-admitted current-frame Zernike pupil signals in column-major support order.
-use super::pyramid_image::{area, column_major_to_row_major, finite, support};
+use super::pyramid_image::{area, column_major_to_row_major, support};
 use crate::AlgorithmPlan;
 use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use core::fmt;
@@ -82,7 +82,10 @@ impl ZernikePupilSignalPlan {
             Some(v) => column_major_to_row_major(&v, c.image_size).ok_or(E)?,
             None => vec![0.0; n],
         };
-        if !finite(&reference) || !c.incidence_flux.is_finite() || c.incidence_flux < 0.0 {
+        if !crate::algorithms::all_finite(&reference)
+            || !c.incidence_flux.is_finite()
+            || c.incidence_flux < 0.0
+        {
             return Err(E);
         }
         let normalization = match c.normalization_policy.as_str() {
@@ -153,7 +156,7 @@ impl ZernikePupilSignalPlan {
         self.with_owned_reference(v.into())
     }
     fn with_owned_reference(&self, v: Arc<[f32]>) -> Result<Self, ZernikePupilSignalError> {
-        if v.len() != self.reference_pupil_image.len() || !finite(&v) {
+        if v.len() != self.reference_pupil_image.len() || !crate::algorithms::all_finite(&v) {
             return Err(ZernikePupilSignalError::Configuration);
         }
         let mut p = self.clone();
@@ -211,7 +214,7 @@ impl AlgorithmPlan for ZernikePupilSignalPlan {
         if signature[0] != self.calibration_signature {
             return Err(E::CalibrationMismatch);
         }
-        if !finite(image) {
+        if !crate::algorithms::all_finite(image) {
             return Err(E::NonFiniteInput);
         }
         let d = match self.normalization {

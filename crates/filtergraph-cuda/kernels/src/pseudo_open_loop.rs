@@ -1,19 +1,11 @@
+use super::projection::rounded_projection;
 use cuda_device::atomic::{AtomicOrdering::Relaxed, DeviceAtomicU32};
-use cuda_device::float::{add_rn_f32, mul_rn_f32};
+use cuda_device::float::add_rn_f32;
 use cuda_device::{DisjointSlice, kernel, launch_contract, thread};
 
 // Float32 byte extents bound the two input indices to 30 bits.
 const SHAPE_INPUT: u32 = 1 << 30;
 const CALCULATION: u32 = 2 << 30;
-
-#[inline(always)]
-pub(super) fn project(matrix: &[f32], input: &[f32], rows: usize, row: usize) -> f32 {
-    // This intermediate enters another projection or a state update.
-    // Preserve its separate rounding and the downstream rejection boundary.
-    super::ordered_projection(input, matrix, rows, row, 0.0, |x, weight, sum| {
-        add_rn_f32(sum, mul_rn_f32(weight, x))
-    })
-}
 
 #[launch_contract(domain = 1, block = (256, 1, 1))]
 #[kernel]
@@ -39,7 +31,7 @@ pub fn pseudo_open_loop_measurements_f32(
         status[0].fetch_min(lane as u32, Relaxed);
         return;
     }
-    let predicted = project(interaction, shape, rows, lane);
+    let predicted = rounded_projection(interaction, shape, rows, lane);
     if !predicted.is_finite() {
         status[0].fetch_min(CALCULATION, Relaxed);
         return;
@@ -71,12 +63,12 @@ pub fn pseudo_open_loop_residual_f32(
     let Some(output) = residual_error.get_mut(index) else {
         return;
     };
-    let estimate = project(reconstructor, measurements, rows, lane);
+    let estimate = rounded_projection(reconstructor, measurements, rows, lane);
     if !estimate.is_finite() {
         status[0].fetch_min(CALCULATION + 2, Relaxed);
         return;
     }
-    let corrector = project(corrector_to_error, shape, rows, lane);
+    let corrector = rounded_projection(corrector_to_error, shape, rows, lane);
     if !corrector.is_finite() {
         status[0].fetch_min(CALCULATION + 3, Relaxed);
         return;

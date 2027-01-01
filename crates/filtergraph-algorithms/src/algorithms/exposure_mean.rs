@@ -335,7 +335,7 @@ impl ExposureMeanPlan {
             }));
         }
         let step = self.prepare_step(workspace.progress, sample)?;
-        if step.requires_finite_input() && input.iter().any(|value| !value.is_finite()) {
+        if step.requires_finite_input() && !crate::algorithms::all_finite(input) {
             return Err(ExposureMeanError::NonFiniteInput);
         }
         for overlap in step.overlaps() {

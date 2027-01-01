@@ -485,14 +485,8 @@ where
         if rescan {
             self.ordered_sum(input)?;
         }
-        let mut stride = LANES / 2;
-        while stride > 0 {
-            for lane in 0..stride {
-                lanes[lane] += lanes[lane + stride];
-            }
-            stride /= 2;
-        }
-        T::from(lanes[0] / count as f64).ok_or(PyramidPixelError::NonFiniteMean)
+        let total = crate::algorithms::reduction::sum_lanes(&mut lanes);
+        T::from(total / count as f64).ok_or(PyramidPixelError::NonFiniteMean)
     }
 
     fn ordered_sum<I: PupilPixels<T>>(&self, input: &I) -> Result<T, PyramidPixelError> {

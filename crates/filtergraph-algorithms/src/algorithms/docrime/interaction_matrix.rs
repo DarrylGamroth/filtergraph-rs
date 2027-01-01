@@ -1141,7 +1141,7 @@ fn validate_finite<T>(
 where
     T: MatrixElement,
 {
-    if let Some(index) = values.iter().position(|value| !value.is_finite()) {
+    if let Some(index) = crate::algorithms::first_nonfinite(values) {
         return Err(DocrimeInteractionMatrixError::NonFiniteInput { input, index });
     }
     Ok(())
@@ -1175,7 +1175,7 @@ fn ensure_finite<T>(
 where
     T: MatrixElement,
 {
-    if values.iter().any(|value| !value.is_finite()) {
+    if !crate::algorithms::all_finite(values) {
         return Err(DocrimeInteractionMatrixError::NonFiniteCalculation { stage });
     }
     Ok(())

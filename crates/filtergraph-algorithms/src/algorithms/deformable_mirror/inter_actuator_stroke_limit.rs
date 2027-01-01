@@ -291,7 +291,7 @@ where
         if output.len() != self.pdm_size {
             return Err(InterActuatorStrokeLimitError::OutputExtent);
         }
-        if input.iter().any(|value| !value.is_finite()) {
+        if !crate::algorithms::all_finite(input) {
             return Err(InterActuatorStrokeLimitError::NonFiniteInput);
         }
         if TypeId::of::<T>() == TypeId::of::<f32>() {

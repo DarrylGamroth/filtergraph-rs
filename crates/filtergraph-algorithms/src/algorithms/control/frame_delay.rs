@@ -217,7 +217,7 @@ impl<T: Float + 'static> AlgorithmPlan for FrameDelayPlan<T> {
         if extent.checked_mul(self.delay_frames) != Some(workspace.history.len()) {
             return Err(FrameDelayError::HistoryExtent);
         }
-        if input.iter().any(|value| !value.is_finite()) {
+        if !crate::algorithms::all_finite(input) {
             return Err(FrameDelayError::NonFiniteInput);
         }
         if self.delay_frames == 0 {

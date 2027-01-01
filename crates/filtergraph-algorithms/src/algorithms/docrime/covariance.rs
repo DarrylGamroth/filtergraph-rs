@@ -597,7 +597,7 @@ fn validate_finite<T>(
 where
     T: MatrixElement,
 {
-    if let Some(index) = values.iter().position(|value| !value.is_finite()) {
+    if let Some(index) = crate::algorithms::first_nonfinite(values) {
         return Err(DocrimeCovarianceError::NonFiniteInput { input, index });
     }
     Ok(())

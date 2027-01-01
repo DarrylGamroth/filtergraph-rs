@@ -221,6 +221,61 @@ impl<T: MatrixElement> SingleProductRows<T> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum ProjectionUpdate {
+    Assign,
+    Subtract,
+}
+
+#[derive(Clone, Debug)]
+enum ProjectionStorage {
+    Single(SingleProductRows<f32>),
+    Columns(alloc::sync::Arc<[f32]>),
+}
+
+/// Preserve the row-major calibration for readback and device preparation.
+/// Pack dense weights once so independent output rows can use SIMD.
+#[derive(Clone, Debug)]
+pub(crate) struct OrderedProjection {
+    matrix: alloc::boxed::Box<[f32]>,
+    storage: ProjectionStorage,
+}
+
+impl OrderedProjection {
+    pub(crate) fn new(matrix: alloc::boxed::Box<[f32]>, columns: usize) -> Self {
+        let storage = match SingleProductRows::prepare(&matrix, columns) {
+            Some(rows) => ProjectionStorage::Single(rows),
+            None => ProjectionStorage::Columns(pack_matrix_columns(&matrix, columns, 0..columns)),
+        };
+        Self { matrix, storage }
+    }
+
+    pub(crate) fn matrix(&self) -> &[f32] {
+        &self.matrix
+    }
+
+    /// Inputs must be finite. Seed residuals with the old output so every
+    /// column rounds in order, including cancellation and signed zero.
+    pub(crate) fn apply(&self, input: &[f32], output: &mut [f32], update: ProjectionUpdate) {
+        debug_assert_eq!(self.matrix.len(), input.len() * output.len());
+        let subtract = matches!(update, ProjectionUpdate::Subtract);
+        match &self.storage {
+            ProjectionStorage::Single(rows) => rows.apply(&self.matrix, input, output, subtract),
+            ProjectionStorage::Columns(weights) => {
+                if !subtract {
+                    output.fill(0.0);
+                }
+                let rows = output.len();
+                accumulate_columns(output, input.len(), |j| {
+                    let column = &weights[j * rows..][..rows];
+                    let x = if subtract { -input[j] } else { input[j] };
+                    (x, column.iter().copied())
+                });
+            }
+        }
+    }
+}
+
 pub(crate) fn multiply_row_major<T>(
     matrix: &[T],
     rows: usize,
@@ -241,15 +296,18 @@ pub(crate) fn pack_columns<T: MatrixElement>(
     plan: &crate::PreparedGemv<T>,
     columns: impl Iterator<Item = usize>,
 ) -> alloc::sync::Arc<[T]> {
-    let mut packed = alloc::vec::Vec::with_capacity(plan.matrix().len());
+    pack_matrix_columns(plan.matrix(), plan.columns(), columns)
+}
+
+fn pack_matrix_columns<T: MatrixElement>(
+    matrix: &[T],
+    stride: usize,
+    columns: impl Iterator<Item = usize>,
+) -> alloc::sync::Arc<[T]> {
+    let mut packed = alloc::vec::Vec::with_capacity(matrix.len());
     for column in columns {
-        packed.extend(
-            plan.matrix()
-                .chunks_exact(plan.columns())
-                .map(|row| row[column]),
-        );
+        packed.extend(matrix.chunks_exact(stride).map(|row| row[column]));
     }
-    debug_assert_eq!(packed.len(), plan.matrix().len());
     packed.into()
 }
 
@@ -288,8 +346,26 @@ pub(crate) fn accumulate_columns<T: MatrixElement, I: ExactSizeIterator<Item = T
 
 #[cfg(test)]
 mod tests {
-    use super::wide_projection;
+    use super::{OrderedProjection, ProjectionUpdate, wide_projection};
     use alloc::vec::Vec;
+
+    #[test]
+    fn projection_preserves_seed_rounding_and_the_sign_of_zero() {
+        for last_row in [[0., 1.], [1., 1.]] {
+            let matrix = [f32::from_bits(1), 0., last_row[0], last_row[1]];
+            let plan = OrderedProjection::new(matrix.into(), 2);
+            let mut out = [f32::NAN; 2];
+            // A negative product underflows to -0. Adding +0 must produce +0.
+            plan.apply(&[-0.25, 2.], &mut out, ProjectionUpdate::Assign);
+            assert_eq!(out[0].to_bits(), 0);
+            assert_eq!(out[1], 2. - 0.25 * last_row[0]);
+        }
+        // Materializing A*x first would lose the unit term.
+        let mut residual = [16777216.0_f32];
+        let plan = OrderedProjection::new([16777216., 1.].into(), 2);
+        plan.apply(&[1., 1.], &mut residual, ProjectionUpdate::Subtract);
+        assert_eq!(residual, [-1.]);
+    }
 
     #[test]
     fn wide_rows_match_exact_integer_dots_across_lane_boundaries() {

@@ -435,7 +435,7 @@ where
     if crate::algorithms::all_finite(values) {
         return Ok(());
     }
-    if let Some(index) = values.iter().position(|value| !value.is_finite()) {
+    if let Some(index) = crate::algorithms::first_nonfinite(values) {
         return Err(MatchedCalibrationDifferencingError::NonFiniteInput { input, index });
     }
     Ok(())

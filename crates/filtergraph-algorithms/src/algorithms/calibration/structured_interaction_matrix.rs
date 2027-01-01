@@ -271,7 +271,7 @@ where
             }
         }
         // A nonfinite difference cannot become finite after scaling.
-        if !all_finite(&workspace.staged_matrix) {
+        if !crate::algorithms::all_finite(&workspace.staged_matrix) {
             return Err(StructuredInteractionMatrixError::NonFiniteCalculation);
         }
 
@@ -428,7 +428,7 @@ where
                 }
             }
         }
-        if !all_finite(&workspace.staged_matrix) {
+        if !crate::algorithms::all_finite(&workspace.staged_matrix) {
             return Err(StructuredInteractionMatrixError::NonFiniteCalculation);
         }
         output.copy_from_slice(&workspace.staged_matrix);
@@ -505,10 +505,6 @@ where
     Ok(scales)
 }
 
-fn all_finite<T: MatrixElement>(values: &[T]) -> bool {
-    values.iter().fold(true, |valid, x| valid & x.is_finite())
-}
-
 fn validate_execution<T>(
     response_count: usize,
     matrix_count: usize,
@@ -534,11 +530,7 @@ where
     if workspace.staged_matrix.len() != matrix_count {
         return Err(StructuredInteractionMatrixError::WorkspaceExtent);
     }
-    // Keep the successful scan vectorizable. Only a rejected cycle needs
-    // the first offending physical response index.
-    if !all_finite(responses)
-        && let Some(index) = responses.iter().position(|value| !value.is_finite())
-    {
+    if let Some(index) = crate::algorithms::first_nonfinite(responses) {
         return Err(StructuredInteractionMatrixError::NonFiniteResponse { index });
     }
     Ok(())

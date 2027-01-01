@@ -170,7 +170,7 @@ where
             }
             offset = end;
         }
-        if output.iter().any(|value| !value.is_finite()) {
+        if !crate::algorithms::all_finite(output) {
             return Err(VdmFeedbackToControllerError::NonFiniteOutput);
         }
         Ok(())

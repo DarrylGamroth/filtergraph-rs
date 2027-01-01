@@ -27,11 +27,7 @@ fn project(
             return value;
         }
     }
-    let mut sum = seed;
-    for (column, &value) in input.iter().enumerate() {
-        sum = combine(value, matrix[column * extent + row], sum);
-    }
-    sum
+    super::projection::ordered_projection(input, matrix, extent, row, seed, combine)
 }
 
 #[launch_contract(domain = 1, block = (256, 1, 1))]

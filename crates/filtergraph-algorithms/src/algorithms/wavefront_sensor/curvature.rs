@@ -1,7 +1,7 @@
 //! Signature-admitted paired curvature signals in column-major signal-grid order.
 //! Branch order is positive then negative defocus. Tile sums retain local
 //! column-then-row order, the source epsilon policy, and finite-overflow scaling.
-use super::pyramid_image::{area, column_major_to_row_major, finite, support};
+use super::pyramid_image::{area, column_major_to_row_major, support};
 use crate::AlgorithmPlan;
 use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::fmt;
@@ -61,7 +61,9 @@ impl CurvatureCalibration {
             Some(v) => v.try_into().map_err(|_| E)?,
             None => [1.0; 2],
         };
-        if !finite(&reference) || scales.iter().any(|&v| !v.is_finite() || v <= 0.0) {
+        if !crate::algorithms::all_finite(&reference)
+            || scales.iter().any(|&v| !v.is_finite() || v <= 0.0)
+        {
             return Err(E);
         }
         Ok(Self {
@@ -102,7 +104,7 @@ impl CurvatureCalibration {
         self.with_owned_reference(v.into())
     }
     fn with_owned_reference(&self, v: Arc<[f32]>) -> Result<Self, CurvaturePairedSignalError> {
-        if v.len() != self.reference_signal.len() || !finite(&v) {
+        if v.len() != self.reference_signal.len() || !crate::algorithms::all_finite(&v) {
             return Err(CurvaturePairedSignalError::Configuration);
         }
         let mut c = self.clone();
@@ -144,7 +146,7 @@ impl CurvatureCalibration {
         if signature[0] != self.calibration_signature {
             return Err(E::CalibrationMismatch);
         }
-        if !finite(input) {
+        if !crate::algorithms::all_finite(input) {
             return Err(E::NonFiniteInput);
         }
         Ok(())

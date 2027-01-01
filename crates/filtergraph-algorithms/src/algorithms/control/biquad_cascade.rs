@@ -418,7 +418,7 @@ impl<T: Float> BiquadCascadePlan<T> {
         if workspace.extent != self.extent || workspace.section_count != self.section_count {
             return Err(BiquadCascadeError::WorkspaceExtent);
         }
-        if input.iter().any(|v| !v.is_finite()) {
+        if !crate::algorithms::all_finite(input) {
             workspace.discard();
             return Err(BiquadCascadeError::NonFiniteInput);
         }

@@ -194,7 +194,8 @@ pub fn closed_loop_integrator_f32(
         if hidden_modes.is_empty() {
             weighted
         } else {
-            let hidden = super::pseudo_open_loop::project(hidden_to_shape, hidden_modes, rows, i);
+            let hidden =
+                super::projection::rounded_projection(hidden_to_shape, hidden_modes, rows, i);
             fma_rn_f32(-properties[4], hidden, weighted)
         }
     } else {

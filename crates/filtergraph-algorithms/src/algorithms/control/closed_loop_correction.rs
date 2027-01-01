@@ -395,11 +395,7 @@ where
         if !self.workspace_is_compatible(workspace) {
             return Err(ClosedLoopCorrectionError::WorkspaceExtent);
         }
-        if !input
-            .x
-            .iter()
-            .fold(true, |finite, value| finite & value.is_finite())
-        {
+        if !crate::algorithms::all_finite(input.x) {
             return Err(ClosedLoopCorrectionError::NonFiniteInput);
         }
 
@@ -411,10 +407,7 @@ where
                 if feedback.len() != self.state_length {
                     return Err(ClosedLoopCorrectionError::FeedbackExtent);
                 }
-                if !feedback
-                    .iter()
-                    .fold(true, |finite, value| finite & value.is_finite())
-                {
+                if !crate::algorithms::all_finite(feedback) {
                     return Err(ClosedLoopCorrectionError::NonFiniteFeedback);
                 }
                 if self.closed {

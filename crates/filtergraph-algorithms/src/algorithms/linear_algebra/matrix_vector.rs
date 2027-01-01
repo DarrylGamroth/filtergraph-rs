@@ -156,14 +156,14 @@ pub(super) fn validate_vectors<T: MatrixElement>(
     if output.len() != rows {
         return Err(GemvError::OutputExtent);
     }
-    if input.iter().any(|value| !value.is_finite()) {
+    if !crate::algorithms::all_finite(input) {
         return Err(GemvError::NonFiniteInput);
     }
     Ok(())
 }
 
 pub(super) fn validate_result<T: MatrixElement>(output: &[T]) -> Result<(), GemvError> {
-    if output.iter().any(|value| !value.is_finite()) {
+    if !crate::algorithms::all_finite(output) {
         return Err(GemvError::NonFiniteOutput);
     }
     Ok(())

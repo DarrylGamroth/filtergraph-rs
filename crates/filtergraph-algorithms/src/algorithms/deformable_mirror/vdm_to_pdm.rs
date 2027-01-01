@@ -784,14 +784,10 @@ where
         if !self.workspace_is_compatible(workspace) {
             return Err(VdmToPdmError::WorkspaceExtent);
         }
+        if !crate::algorithms::all_finite(vdm_command) {
+            return Err(VdmToPdmError::NonFiniteInput);
+        }
         if let Some(fixed) = &self.fixed_sites {
-            // A reduction allows SIMD validation before any public writes.
-            let finite = vdm_command
-                .iter()
-                .fold(true, |valid, value| valid & value.is_finite());
-            if !finite {
-                return Err(VdmToPdmError::NonFiniteInput);
-            }
             // Partition sites are strictly increasing. A single fixed span
             // needs at most two copies, even on a heavily padded mirror.
             if let (Some(&first), Some(&last)) = (fixed.first(), fixed.last())
@@ -815,12 +811,6 @@ where
             // Only finite inputs and exact zero were copied.
             return Ok(());
         }
-        if !vdm_command
-            .iter()
-            .fold(true, |valid, value| valid & value.is_finite())
-        {
-            return Err(VdmToPdmError::NonFiniteInput);
-        }
         if self
             .weighted_rows
             .as_ref()
@@ -842,10 +832,7 @@ where
             pdm.project_to_pdm(&workspace.full_vdm, &mut output[offset..end]);
             offset = end;
         }
-        if !output
-            .iter()
-            .fold(true, |valid, value| valid & value.is_finite())
-        {
+        if !crate::algorithms::all_finite(output) {
             return Err(VdmToPdmError::NonFiniteOutput);
         }
         Ok(())

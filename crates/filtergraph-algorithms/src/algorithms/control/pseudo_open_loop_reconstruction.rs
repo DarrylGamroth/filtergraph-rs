@@ -612,7 +612,7 @@ fn validate_finite<T>(
 where
     T: MatrixElement,
 {
-    if let Some(index) = values.iter().position(|value| !value.is_finite()) {
+    if let Some(index) = crate::algorithms::first_nonfinite(values) {
         return Err(PseudoOpenLoopReconstructionError::NonFiniteInput { input, index });
     }
     Ok(())
@@ -625,7 +625,7 @@ fn validate_stage<T>(
 where
     T: MatrixElement,
 {
-    if values.iter().any(|value| !value.is_finite()) {
+    if !crate::algorithms::all_finite(values) {
         return Err(PseudoOpenLoopReconstructionError::NonFiniteCalculation { stage });
     }
     Ok(())

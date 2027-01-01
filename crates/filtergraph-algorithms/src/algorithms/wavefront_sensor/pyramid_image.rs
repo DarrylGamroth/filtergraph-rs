@@ -98,10 +98,6 @@ pub(crate) fn selected_offsets(mask: &[bool], size: (usize, usize)) -> Vec<usize
     }
     selected
 }
-pub(crate) fn finite(values: &[f32]) -> bool {
-    values.iter().all(|v| v.is_finite())
-}
-
 #[inline]
 fn normalized_pupil_difference(a: f32, b: f32, c: f32, d: f32, divisor: f32) -> f32 {
     let raw = a - b + c - d;
@@ -165,7 +161,9 @@ impl PyramidImagePlan {
     }
     fn validate(&self) -> Result<(), PyramidImageError> {
         use PyramidImageError::Configuration as E;
-        if !finite(&self.reference_signal) || !finite(&self.optical_gain) {
+        if !crate::algorithms::all_finite(&self.reference_signal)
+            || !crate::algorithms::all_finite(&self.optical_gain)
+        {
             return Err(E);
         }
         if self.normalization == PyramidImageNormalization::IncidenceFlux
@@ -268,7 +266,7 @@ impl PyramidImagePlan {
         &self,
         values: Arc<[f32]>,
     ) -> Result<Self, PyramidImageError> {
-        if values.len() != self.reference_signal.len() || !finite(&values) {
+        if values.len() != self.reference_signal.len() || !crate::algorithms::all_finite(&values) {
             return Err(PyramidImageError::Configuration);
         }
         let mut plan = self.clone();
@@ -277,7 +275,7 @@ impl PyramidImagePlan {
     }
     /// Replace logical selected-coordinate X/Y gains.
     pub fn with_gain(&self, values: &[f32]) -> Result<Self, PyramidImageError> {
-        if values.len() != self.optical_gain.len() || !finite(values) {
+        if values.len() != self.optical_gain.len() || !crate::algorithms::all_finite(values) {
             return Err(PyramidImageError::Configuration);
         }
         let mut plan = self.clone();

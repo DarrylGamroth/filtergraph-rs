@@ -645,9 +645,7 @@ fn validate_finite<T>(
 where
     T: MatrixElement,
 {
-    if !values.iter().fold(true, |ok, x| ok & x.is_finite())
-        && let Some(index) = values.iter().position(|value| !value.is_finite())
-    {
+    if let Some(index) = crate::algorithms::first_nonfinite(values) {
         return Err(InteractionMatrixStabilityError::NonFiniteInput { input, index });
     }
     Ok(())

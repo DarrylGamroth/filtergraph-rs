@@ -10,7 +10,7 @@
 //! does not establish antialias qualification. A later graph operation rejecting
 //! the sample does not undo this allocation's successful local adoption.
 
-use crate::algorithms::linear_algebra::SingleProductRows;
+use crate::algorithms::linear_algebra::{OrderedProjection, ProjectionUpdate};
 use crate::{
     AlgorithmPlan, BiquadCascadeError, BiquadCascadePlan, BiquadCascadePlanError,
     BiquadCascadeWorkspace, PdmCommandError, PdmCommandInput, PdmCommandOutput, PdmCommandPlan,
@@ -111,10 +111,8 @@ impl core::error::Error for CorrectorAllocationError {}
 /// Prepared configuration for one stage in the ordered allocation.
 #[derive(Clone, Debug)]
 pub struct CorrectorStagePlan {
-    to_command: Box<[f32]>,
-    to_controller: Box<[f32]>,
-    command_rows: Option<SingleProductRows<f32>>,
-    realization_rows: Option<SingleProductRows<f32>>,
+    to_command: OrderedProjection,
+    to_controller: OrderedProjection,
     filter: BiquadCascadePlan<f32>,
     conditioner: PdmCommandPlan<f32>,
     update_period: usize,
@@ -122,11 +120,11 @@ pub struct CorrectorStagePlan {
 impl CorrectorStagePlan {
     /// Row-major projection from the controller residual to this stage's request.
     pub fn command_projection(&self) -> &[f32] {
-        &self.to_command
+        self.to_command.matrix()
     }
     /// Row-major projection from this stage's command to the controller coordinates.
     pub fn realization_projection(&self) -> &[f32] {
-        &self.to_controller
+        self.to_controller.matrix()
     }
     /// Base-rate filter for this stage.
     pub const fn filter(&self) -> &BiquadCascadePlan<f32> {
@@ -304,31 +302,18 @@ impl CorrectorAllocationPlan {
                 return Err(E::WorkspaceExtent);
             }
         }
-        if demand.iter().any(|v| !v.is_finite()) {
+        if !crate::algorithms::all_finite(demand) {
             return Err(E::NonFiniteInput);
         }
         workspace.residual.copy_from_slice(demand);
-        let m = self.controller_command_count;
         let mut offset = 0;
         for (stage, w) in self.stages.iter().zip(workspace.stages.iter_mut()) {
             let n = stage.conditioner.len();
-            if let Some(rows) = &stage.command_rows {
-                rows.apply(
-                    &stage.to_command,
-                    &workspace.residual,
-                    &mut w.requested,
-                    false,
-                );
-            } else {
-                for row in 0..n {
-                    let mut value = 0.0;
-                    for col in 0..m {
-                        value =
-                            stage.to_command[row * m + col].mul_add(workspace.residual[col], value);
-                    }
-                    w.requested[row] = value;
-                }
-            }
+            stage.to_command.apply(
+                &workspace.residual,
+                &mut w.requested,
+                ProjectionUpdate::Assign,
+            );
             stage
                 .filter
                 .stage_process(&mut w.filtered, &mut w.filter, &w.requested)
@@ -360,24 +345,12 @@ impl CorrectorAllocationPlan {
             } else {
                 w.commanded.copy_from_slice(&w.held);
             }
-            if let Some(rows) = &stage.realization_rows {
-                rows.apply(
-                    &stage.to_controller,
-                    &w.commanded,
-                    &mut workspace.residual,
-                    true,
-                );
-            } else {
-                for row in 0..m {
-                    let mut value = workspace.residual[row];
-                    for col in 0..n {
-                        value =
-                            (-stage.to_controller[row * n + col]).mul_add(w.commanded[col], value);
-                    }
-                    workspace.residual[row] = value;
-                }
-            }
-            if workspace.residual.iter().any(|v| !v.is_finite()) {
+            stage.to_controller.apply(
+                &w.commanded,
+                &mut workspace.residual,
+                ProjectionUpdate::Subtract,
+            );
+            if !crate::algorithms::all_finite(&workspace.residual) {
                 return Err(E::NonFiniteOutput);
             }
             workspace.commands[offset..offset + n].copy_from_slice(&w.commanded);
@@ -518,10 +491,8 @@ fn prepare(
             );
         }
         stages.push(CorrectorStagePlan {
-            command_rows: SingleProductRows::prepare(&to_command, m),
-            realization_rows: SingleProductRows::prepare(&to_controller, count),
-            to_command,
-            to_controller: to_controller.into_boxed_slice(),
+            to_command: OrderedProjection::new(to_command, m),
+            to_controller: OrderedProjection::new(to_controller.into_boxed_slice(), count),
             filter,
             conditioner,
             update_period: period,
