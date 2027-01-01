@@ -325,6 +325,11 @@ pub struct WindowedPhotometry<P> {
 }
 
 impl<P> WindowedPhotometry<P> {
+    /// Validated one-based windows after the current detector transform.
+    pub fn active(&self) -> &AperturePhotometry {
+        &self.active
+    }
+
     fn new(active: AperturePhotometry) -> Self {
         Self {
             initial: active.predictions.clone(),

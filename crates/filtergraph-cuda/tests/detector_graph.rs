@@ -465,3 +465,203 @@ fn full_raster_selection_owns_an_independent_output_and_rejects_a_changed_extent
     graph.download(&selected, &mut output).unwrap();
     assert_eq!(output, [3.; 4]);
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn aperture_photometry_replays_raw_and_resident_calibrated_images() {
+    use filtergraph_algorithms::{
+        AperturePhotometryF32, AperturePhotometryF32Configuration, AperturePhotometryU16,
+        AperturePhotometryU16Configuration,
+    };
+
+    let shape = (32, 40);
+    let n = shape.0 * shape.1;
+    let calibration = PixelCalibrationU16F32::prepare(PixelCalibrationU16F32Configuration {
+        image_size: shape,
+        initial_flat: Some(vec![2.; n]),
+        initial_background: Some(vec![1.; n]),
+    })
+    .unwrap();
+    let mut camera = AperturePhotometryU16::prepare(AperturePhotometryU16Configuration {
+        image_size: shape,
+        input_schema: "test/camera/1".into(),
+        predictions_xy: vec![6., 6., 28.25, 18.5],
+        search_px: 2.,
+        aperture_px: 2.,
+        background_px: 3.,
+        min_snr: 3.,
+        min_minor_px: 0.,
+        saturation: 500.,
+    })
+    .unwrap();
+    let mut calibrated = AperturePhotometryF32::prepare(AperturePhotometryF32Configuration {
+        image_size: shape,
+        input_schema: CALIBRATED_PIXELS_V1.into(),
+        predictions_xy: vec![6., 6., 28.25, 18.5],
+        search_px: 2.,
+        aperture_px: 2.,
+        background_px: 3.,
+        min_snr: 3.,
+        min_minor_px: 0.,
+        saturation: 0.,
+    })
+    .unwrap();
+    let mut builder = CudaGraphBuilder::new(0).unwrap();
+    let short = builder.input_u16(n - 1).unwrap();
+    assert!(
+        builder
+            .aperture_photometry_u16(&short, camera.plan())
+            .is_err()
+    );
+    let raw = builder.input_u16(n).unwrap();
+    let pixels = builder
+        .pixel_calibration_u16_f32(&raw, calibration.plan())
+        .unwrap();
+    let adu = builder
+        .aperture_photometry_u16(&raw, camera.plan())
+        .unwrap();
+    let corrected = builder
+        .aperture_photometry_f32(&pixels, calibrated.plan())
+        .unwrap();
+    let mut graph = builder.build().unwrap();
+    let mut image = vec![1u16; n];
+    let center = 5 * 40 + 5;
+    for peak in [100, 500, 0, 100] {
+        image.fill(1);
+        if peak != 0 {
+            image[center] += peak;
+            for i in [center - 1, center + 1, center - 40, center + 40] {
+                image[i] += 20;
+            }
+        }
+        image[17 * 40 + 27] = 81; // Degenerate, single-pixel second spot.
+        graph.upload(&raw, &image).unwrap();
+        graph.process().unwrap();
+        let mut expected_raw = [0.; 14];
+        let mut expected_cal = [0.; 14];
+        AperturePhotometryU16::process(&mut camera, &image, &mut expected_raw).unwrap();
+        let values: Vec<_> = image.iter().map(|&x| 2. * (f32::from(x) - 1.)).collect();
+        AperturePhotometryF32::process(&mut calibrated, &values, &mut expected_cal).unwrap();
+        if peak == 100 {
+            assert_eq!(&expected_cal[..5], &[0., 6., 6., 360., 0.]);
+        }
+        for (port, expected) in [(&adu, expected_raw), (&corrected, expected_cal)] {
+            let mut actual = [0.; 14];
+            graph.download(port, &mut actual).unwrap();
+            for (x, y) in actual.into_iter().zip(expected) {
+                assert!(x == y || (x.is_nan() && y.is_nan()), "{x} != {y}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn aperture_scan_preserves_detector_order_across_warp_boundaries() {
+    use filtergraph_algorithms::{AperturePhotometryF32, AperturePhotometryF32Configuration};
+    let mut plan = AperturePhotometryF32::prepare(AperturePhotometryF32Configuration {
+        image_size: (80, 96),
+        input_schema: "test/pixels/1".into(),
+        predictions_xy: vec![38., 38.],
+        search_px: 17.,
+        aperture_px: 10.,
+        background_px: 20.,
+        min_snr: 1.,
+        min_minor_px: 0.,
+        saturation: 500.,
+    })
+    .unwrap();
+    let mut builder = CudaGraphBuilder::new(0).unwrap();
+    let input = builder.input_f32(80 * 96).unwrap();
+    let output = builder
+        .aperture_photometry_f32(&input, plan.plan())
+        .unwrap();
+    let mut graph = builder.build().unwrap();
+    let index = |x: usize, y: usize| (y - 1) * 96 + x - 1;
+    let mut image = vec![0f32; 80 * 96];
+    for row in [21, 55] {
+        let i = index(38, row);
+        image[i] = 100.;
+        for j in [i - 1, i + 1, i - 96, i + 96] {
+            image[j] = 20.;
+        }
+    }
+    // Row 55 is in the second chunk. Its failure precedes one in the next column.
+    for (a, b, status) in [
+        (100., 0., 0.),
+        (500., f32::NAN, 2.),
+        (f32::NAN, 500., 1.),
+        (f32::INFINITY, 500., 1.),
+        (500., f32::INFINITY, 2.),
+    ] {
+        // The last two samples put competing failures in the same ballot.
+        if a.is_infinite() || b.is_infinite() {
+            image[index(38, 35)] = a;
+            image[index(38, 36)] = b;
+        }
+        image[index(38, 55)] = a;
+        image[index(39, 22)] = b;
+        let mut expected = [0.; 7];
+        AperturePhotometryF32::process(&mut plan, &image, &mut expected).unwrap();
+        assert_eq!(expected[0], status);
+        graph.upload(&input, &image).unwrap();
+        graph.process().unwrap();
+        let mut actual = [0.; 7];
+        graph.download(&output, &mut actual).unwrap();
+        assert_eq!(actual[0], status);
+        if status == 0. {
+            assert_eq!(actual, expected);
+            assert_eq!(actual[2], 21.);
+        } else {
+            assert!(actual[1..].iter().all(|v| v.is_nan()));
+        }
+    }
+    // The annulus has 940 pixels, with two opposite perturbations.
+    // A zero sum does not imply a zero background variance.
+    for level in [0., 50.] {
+        image.fill(level);
+        image[index(38, 38)] += 100.;
+        for (x, y) in [(38, 37), (38, 39), (37, 38), (39, 38)] {
+            image[index(x, y)] += 20.;
+        }
+        image[index(38, 20)] += 40.;
+        image[index(38, 56)] -= 40.;
+        graph.upload(&input, &image).unwrap();
+        let err = (3200.0_f64 / 939.0 * 317.0 * (1.0 + 317.0 / 940.0)).sqrt();
+        let width = (40.0_f64 / 180.0).sqrt();
+        let expected = [0., 38., 38., 180., err, width, width];
+        for _ in 0..2 {
+            graph.process().unwrap();
+            let mut actual = [0.; 7];
+            graph.download(&output, &mut actual).unwrap();
+            for (a, b) in actual.into_iter().zip(expected) {
+                assert!((a - b).abs() < 1e-12, "{a} != {b}");
+            }
+        }
+    }
+    // A 0.4-pixel recenter includes (20, 3) but excludes (20, 4).
+    for vertical in [false, true] {
+        let at = |x: usize, y: usize| if vertical { index(y, x) } else { index(x, y) };
+        for (offset, code) in [(4, 0.), (3, 1.), (4, 0.)] {
+            image.fill(0.);
+            image[at(38, 38)] = 100.;
+            image[at(39, 38)] = 80.;
+            image[at(38, 39)] = 10.;
+            image[at(38, 37)] = 10.;
+            image[at(58, 38 + offset)] = f32::NAN;
+            let mut expected = [0.; 7];
+            AperturePhotometryF32::process(&mut plan, &image, &mut expected).unwrap();
+            assert_eq!(expected[0], code);
+            graph.upload(&input, &image).unwrap();
+            graph.process().unwrap();
+            let mut actual = [0.; 7];
+            graph.download(&output, &mut actual).unwrap();
+            assert_eq!(actual[0], code);
+            if code == 0. {
+                assert_eq!(actual, expected);
+            } else {
+                assert!(actual[1..].iter().all(|v| v.is_nan()));
+            }
+        }
+    }
+}

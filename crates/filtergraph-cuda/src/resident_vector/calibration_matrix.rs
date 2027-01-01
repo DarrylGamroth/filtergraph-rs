@@ -21,13 +21,25 @@ const NONFINITE_CALCULATION: u32 = u32::MAX - 1;
 struct Decoder {
     responses: DeviceBuffer<f32>,
     scales: DeviceBuffer<f32>,
+    butterflies: Option<DeviceBuffer<f32>>,
     measurements: usize,
     order: usize,
 }
 
 impl Bindings for Decoder {
     fn launch_lanes(&self) -> Option<usize> {
-        Some(self.measurements * self.scales.len())
+        let blocks = match self.order {
+            0 => self.measurements.div_ceil(16) * self.scales.len().div_ceil(16),
+            1..=256 => self.measurements.div_ceil(2),
+            _ => self.measurements,
+        };
+        // Small matrices can have more padding than response elements.
+        // The kernel steps over any tiles beyond the capped launch.
+        Some(
+            self.responses
+                .len()
+                .min(blocks.saturating_mul(super::THREADS as usize)),
+        )
     }
 
     fn arguments(
@@ -41,6 +53,9 @@ impl Bindings for Decoder {
             slices: vec![
                 slice(&self.responses),
                 slice(&self.scales),
+                self.butterflies
+                    .as_ref()
+                    .map_or_else(|| kernel_slice::<f32>(0, 0), slice),
                 slice(output),
                 slice(status),
             ],
@@ -67,7 +82,7 @@ impl CudaStructuredInteractionMatrix {
         )
     }
 
-    /// Capture ordered Hadamard decoding, excluding the constant column.
+    /// Capture fast Walsh–Hadamard decoding, excluding the constant column.
     pub fn hadamard(
         device: usize,
         plan: &HadamardInteractionMatrixPlan<f32>,
@@ -97,6 +112,11 @@ impl CudaStructuredInteractionMatrix {
                 Ok(Decoder {
                     responses: DeviceBuffer::zeroed(stream, responses)?,
                     scales: parameter_buffer(stream, scales)?,
+                    butterflies: if order <= 256 {
+                        None
+                    } else {
+                        Some(DeviceBuffer::zeroed(stream, responses / 2)?)
+                    },
                     measurements,
                     order,
                 })

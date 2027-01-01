@@ -105,12 +105,15 @@ impl CudaArrayStatistics {
         let n = plan.elements();
         let sliding = plan.mode() == ArrayStatisticsMode::Sliding;
         let companion = sliding.then_some(Companion::After("commit_array_statistics_sample_f32"));
-        let replay = ResidentVector::prepare_with_companion(
+        // One warp per block spreads the per-channel history scans across
+        // more SMs. The separate ring commit keeps the standard block size.
+        let replay = ResidentVector::capture(
             device,
             n,
             n,
-            "array_statistics_f32",
+            ("array_statistics_f32", 32),
             companion,
+            None,
             |stream, _| {
                 let sample = || -> Result<Sample, Error> {
                     Ok(Sample {

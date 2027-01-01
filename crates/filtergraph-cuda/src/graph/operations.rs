@@ -15,6 +15,15 @@ use crate::{
 };
 
 pub(super) enum Operation {
+    Photometry {
+        function: Function,
+        settings: DeviceBuffer<f64>,
+        columns: u64,
+        input: u64,
+        input_len: u64,
+        output: u64,
+        count: u32,
+    },
     Copy {
         input: u64,
         output: u64,
@@ -113,6 +122,36 @@ fn region_origins(plan: &RegionExtractionPlan<f32>) -> Vec<u64> {
 }
 
 impl Operation {
+    pub(super) fn photometry(
+        stream: &Arc<Stream>,
+        module: &Arc<Module>,
+        kernel: &str,
+        plan: &filtergraph_algorithms::AperturePhotometry,
+        input: u64,
+        output: u64,
+    ) -> Result<Self, Error> {
+        // Upload the six scalar settings once, followed by one x,y pair per aperture.
+        let mut values = vec![
+            plan.search,
+            plan.aperture,
+            plan.background,
+            plan.snr,
+            plan.minor,
+            plan.saturation,
+        ];
+        values.extend_from_slice(&plan.predictions);
+        let count = plan.predictions.len() / 2;
+        Ok(Self::Photometry {
+            function: module.load_function(kernel)?,
+            settings: parameter_buffer(stream, &values)?,
+            columns: plan.shape.1 as u64,
+            input,
+            input_len: (plan.shape.0 * plan.shape.1) as u64,
+            output,
+            count: u32::try_from(count).map_err(|_| Error::Invalid("too many apertures"))?,
+        })
+    }
+
     pub(super) fn calibrate(
         stream: &Arc<Stream>,
         module: &Arc<Module>,
@@ -351,6 +390,35 @@ impl Operation {
         // geometry. The caller supplies the corresponding raw device buffers.
         unsafe {
             match self {
+                Self::Photometry {
+                    function,
+                    settings,
+                    columns,
+                    input,
+                    input_len,
+                    output,
+                    count,
+                } => {
+                    let n = u64::from(*count);
+                    let settings = kernel_slice::<f64>(settings.cu_deviceptr(), 6 + 2 * n);
+                    let output = kernel_slice::<[f64; 7]>(*output, n);
+                    launch_kernel_on_stream(
+                        function,
+                        (*count, 1, 1),
+                        (32, 1, 1),
+                        0,
+                        stream,
+                        &mut [
+                            kernel_arg(input),
+                            kernel_arg(input_len),
+                            kernel_arg(&settings[0]),
+                            kernel_arg(&settings[1]),
+                            kernel_arg(columns),
+                            kernel_arg(&output[0]),
+                            kernel_arg(&output[1]),
+                        ],
+                    )?;
+                }
                 Self::Copy { input, output, len } | Self::SelectAll { input, output, len } => {
                     memcpy_dtod_async(*output, *input, *len, stream)?;
                 }

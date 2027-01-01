@@ -91,7 +91,7 @@ fn sliding(
     [total, correction, squares + compensation]
 }
 
-#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[launch_contract(domain = 1, block = (32, 1, 1))]
 #[kernel]
 pub fn array_statistics_f32(
     samples: &[f32],

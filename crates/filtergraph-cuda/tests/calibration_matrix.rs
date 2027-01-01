@@ -17,8 +17,15 @@ use filtergraph_cuda::{
 #[test]
 #[ignore = "requires CUDA"]
 fn complete_cycles_preserve_order_signs_and_first_failure() {
-    let m = 53;
-    let amplitudes = [1.0, 2.0, 0.25, 3.0, 4.0];
+    check_cycles(53, [1.0, 2.0, 0.25, 3.0, 4.0]);
+    // Cross both transpose tile edges and the shared/global FWHT boundary.
+    check_cycles(15, [0.25; 17]);
+    check_cycles(17, [0.25; 15]);
+    check_cycles(19, [0.25; 255]);
+    check_cycles(19, [0.25; 256]);
+}
+
+fn check_cycles<const N: usize>(m: usize, amplitudes: [f32; N]) {
     for hadamard in [false, true] {
         let zonal = ZonalInteractionMatrixPlan::new(m, amplitudes).unwrap();
         let orthogonal = HadamardInteractionMatrixPlan::new(m, amplitudes).unwrap();
@@ -169,9 +176,9 @@ fn rejected_pairs_do_not_rotate_calibration_history() {
 #[test]
 #[ignore = "requires CUDA"]
 fn stability_preserves_column_ties_and_ordered_frobenius_norms() {
-    for n in [1, 3, 257] {
+    for (rows, n) in [(3, 1), (3, 3), (17, 33), (16, 257)] {
         let criteria = InteractionMatrixStabilityCriteria::new(0.25, 0.5, 0.5).unwrap();
-        let mut plan = InteractionMatrixStabilityPlan::new(3, n, criteria).unwrap();
+        let mut plan = InteractionMatrixStabilityPlan::new(rows, n, criteria).unwrap();
         let mut gpu = CudaInteractionMatrixStability::new(0, &plan).unwrap();
         let mut expected = InteractionMatrixStabilityDiagnostics::default();
         assert!(gpu.upload_window(Window::FirstWindow, &[]).is_err());
@@ -182,18 +189,20 @@ fn stability_preserves_column_ties_and_ordered_frobenius_norms() {
         );
         let mut published = None;
         for frame in 0..10 {
-            let mut a: Vec<_> = (0..3 * n).map(|i| 1.0 + (i % 7) as f32 * 0.125).collect();
+            let mut a: Vec<_> = (0..rows * n)
+                .map(|i| 1.0 + (i % 7) as f32 * 0.125)
+                .collect();
             let mut b = a.clone();
             match frame {
                 1 => {
                     a[n] = f32::NAN;
                     b[0] = f32::INFINITY;
                 }
-                2 => b[3 * n - 1] = f32::NAN,
+                2 => b[rows * n - 1] = f32::NAN,
                 3 => b.fill(f32::MAX),
                 4 => b.iter_mut().for_each(|x| *x = -*x),
                 5 => {
-                    for i in (n - 1..3 * n).step_by(n) {
+                    for i in (n - 1..rows * n).step_by(n) {
                         b[i] = 0.0;
                     }
                 }
@@ -260,5 +269,25 @@ fn stability_preserves_column_ties_and_ordered_frobenius_norms() {
             }
             assert_eq!(gpu.published_metadata(), published);
         }
+    }
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn hadamard_order_larger_than_two_workgroup_widths() {
+    let plan = HadamardInteractionMatrixPlan::new(3, [0.5_f32; 513]).unwrap();
+    let mut gpu = CudaStructuredInteractionMatrix::hadamard(0, &plan).unwrap();
+    let responses: Vec<_> = (0..plan.response_count())
+        .map(|i| ((i * i + i) % 113) as f32 / 7.0)
+        .collect();
+    let mut expected = vec![0.0; 3 * 513];
+    plan.process(&mut expected, &mut plan.workspace(), &responses)
+        .unwrap();
+    gpu.upload_responses(&responses).unwrap();
+    let mut actual = vec![0.0; 3 * 513];
+    for _ in 0..2 {
+        gpu.process(None).unwrap();
+        gpu.download_output(&mut actual).unwrap();
+        assert_eq!(actual, expected);
     }
 }

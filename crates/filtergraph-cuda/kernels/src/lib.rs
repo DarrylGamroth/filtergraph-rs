@@ -2,6 +2,7 @@
 #![no_std]
 #![deny(unsafe_code, unsafe_op_in_unsafe_fn, unfulfilled_lint_expectations)]
 
+mod aperture_photometry;
 mod array_statistics;
 mod assembler;
 mod biquad;

@@ -2,10 +2,51 @@ use super::{CudaGraph, CudaGraphBuilder, CudaPort, byte_extent, operations::Oper
 use crate::Error;
 use filtergraph_algorithms::{
     PYRAMID_PUPIL_COUNT, PixelCalibrationPlan, PixelSelectionPlan, PyramidPupilFluxPlan,
-    PyramidWhiteningPlan, RegionExtractionPlan,
+    PyramidWhiteningPlan, RegionExtractionPlan, WindowedPhotometry,
 };
 
 impl CudaGraphBuilder {
+    /// Measure calibrated pixels on device. The captured windows reflect the
+    /// active transform at construction. Rebuild after changing the transform.
+    pub fn aperture_photometry_f32(
+        &mut self,
+        image: &CudaPort<f32>,
+        plan: &WindowedPhotometry<f32>,
+    ) -> Result<CudaPort<f64>, Error> {
+        self.photometry(image, plan, "aperture_photometry_f32")
+    }
+
+    /// Measure raw camera pixels with the plan's ADC saturation threshold.
+    /// Rebuild after changing the window transform.
+    pub fn aperture_photometry_u16(
+        &mut self,
+        image: &CudaPort<u16>,
+        plan: &WindowedPhotometry<u16>,
+    ) -> Result<CudaPort<f64>, Error> {
+        self.photometry(image, plan, "aperture_photometry_u16")
+    }
+
+    fn photometry<P>(
+        &mut self,
+        image: &CudaPort<P>,
+        plan: &WindowedPhotometry<P>,
+        kernel: &str,
+    ) -> Result<CudaPort<f64>, Error> {
+        let p = plan.active();
+        if p.shape.0.checked_mul(p.shape.1) != Some(image.len) {
+            return Err(Error::Invalid(
+                "detector extent differs from aperture geometry",
+            ));
+        }
+        self.node(
+            image,
+            7 * (p.predictions.len() / 2),
+            |builder, input, output| {
+                Operation::photometry(&builder.stream, &builder.module, kernel, p, input, output)
+            },
+        )
+    }
+
     /// Calibrate raw pixels as flat × (raw − background), including IEEE overflow.
     pub fn pixel_calibration_u16_f32(
         &mut self,
