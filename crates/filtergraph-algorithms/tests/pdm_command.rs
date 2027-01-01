@@ -428,3 +428,28 @@ fn slew_preserves_subnormal_commands_under_ftz_and_daz() {
         assert_eq!(mxcsr() & (FTZ | DAZ), mode);
     }
 }
+
+#[test]
+fn feedback_overflow_without_slew_keeps_state_and_outputs() {
+    let plan =
+        PdmCommandPlan::new(Arc::from([-f32::MAX]), Arc::from([-f32::MAX / 2.0]), None).unwrap();
+    let mut workspace = plan.workspace(&[-f32::MAX]).unwrap();
+    let mut demanded = [17.0];
+    let mut feedback = [19.0];
+    let result = plan.process(
+        PdmCommandOutput {
+            demanded: &mut demanded,
+            constraint_feedback: &mut feedback,
+        },
+        &mut workspace,
+        PdmCommandInput {
+            requested: &[f32::MAX],
+        },
+    );
+    assert_eq!(
+        result,
+        Err(filtergraph_algorithms::PdmCommandError::NonFiniteOutput)
+    );
+    assert_eq!(workspace.current(), [-f32::MAX]);
+    assert_eq!((demanded, feedback), ([17.0], [19.0]));
+}

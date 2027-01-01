@@ -482,7 +482,9 @@ impl<T: MatrixElement + NumCast + 'static> PdmCommandPlan<T> {
         if !crate::algorithms::all_finite(&workspace.next_current) {
             return Err(PdmCommandError::NonFiniteOutput);
         }
-        if self.inter_actuator_stroke_limit.is_some() || self.command_power_limit.is_some() {
+        let has_projection =
+            self.inter_actuator_stroke_limit.is_some() || self.command_power_limit.is_some();
+        if has_projection {
             workspace
                 .constraint_scratch
                 .copy_from_slice(&workspace.next_current);
@@ -493,36 +495,41 @@ impl<T: MatrixElement + NumCast + 'static> PdmCommandPlan<T> {
             );
         }
 
-        // Projection may move the current outside the command interval.
-        // Clamping a checked current to finite bounds preserves finiteness.
-        for (((demanded, &current), &lower), &upper) in workspace
-            .constraint_scratch
-            .iter_mut()
-            .zip(workspace.next_current.iter())
-            .zip(self.lower_limits.iter())
-            .zip(self.upper_limits.iter())
-        {
-            *demanded = if self.slew_limits.is_some() {
-                slew::clamp(current, lower, upper)
-            } else {
-                num_traits::clamp(current, lower, upper)
-            };
-        }
-        self.apply_stroke_and_power_limits(workspace)?;
+        // Without slew or a subsequent projection, next_current already
+        // holds the clamped demand. Reuse it until feedback is validated.
+        let demand = if self.slew_limits.is_none() && !has_projection {
+            &workspace.next_current
+        } else {
+            // Projection may move the current outside the command interval.
+            // Clamping a checked current to finite bounds preserves finiteness.
+            for (((demanded, &current), &lower), &upper) in workspace
+                .constraint_scratch
+                .iter_mut()
+                .zip(workspace.next_current.iter())
+                .zip(self.lower_limits.iter())
+                .zip(self.upper_limits.iter())
+            {
+                *demanded = if self.slew_limits.is_some() {
+                    slew::clamp(current, lower, upper)
+                } else {
+                    num_traits::clamp(current, lower, upper)
+                };
+            }
+            self.apply_stroke_and_power_limits(workspace)?;
+            &workspace.constraint_scratch
+        };
         for ((feedback, requested), demanded) in workspace
             .projection_scratch
             .iter_mut()
             .zip(input.requested)
-            .zip(workspace.constraint_scratch.iter())
+            .zip(demand.iter())
         {
             *feedback = *requested - *demanded;
         }
         if !crate::algorithms::all_finite(&workspace.projection_scratch) {
             return Err(PdmCommandError::NonFiniteOutput);
         }
-        output
-            .demanded
-            .copy_from_slice(&workspace.constraint_scratch);
+        output.demanded.copy_from_slice(demand);
         output
             .constraint_feedback
             .copy_from_slice(&workspace.projection_scratch);
