@@ -1,5 +1,5 @@
 //! Signature-admitted current-frame Zernike pupil signals in column-major support order.
-use super::pyramid_image::{area, column_major_to_row_major, finite, selected_offsets, support};
+use super::pyramid_image::{area, column_major_to_row_major, finite, support};
 use crate::AlgorithmPlan;
 use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use core::fmt;
@@ -7,7 +7,7 @@ use core::fmt;
 /// Source Zernike normalization policy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ZernikePupilSignalNormalization {
-    /// Current selected-pupil mean clamped to Float32 epsilon.
+    /// Fixed 256-lane Float64 reduction, rounded once after division.
     MeanValidFlux,
     /// Finite nonnegative incidence calibration; values at or below epsilon zero the signal.
     IncidenceFlux,
@@ -46,19 +46,35 @@ impl core::error::Error for ZernikePupilSignalError {}
 pub struct ZernikePupilSignalPlan {
     image_size: (usize, usize),
     support: Arc<[bool]>,
-    selected_offsets: Arc<[usize]>,
+    image_indices: Arc<[usize]>,
     reference_pupil_image: Arc<[f32]>,
     normalization: ZernikePupilSignalNormalization,
     incidence_flux: f32,
     calibration_signature: u64,
 }
+
+// Visit the mask in scientific order and store detector addresses directly.
+// Both passes over the pixels then use the same gather without division.
+fn support_indices(mask: &[bool], (rows, cols): (usize, usize)) -> Vec<usize> {
+    let mut indices = Vec::new();
+    for col in 0..cols {
+        for row in 0..rows {
+            let index = row * cols + col;
+            if mask[index] {
+                indices.push(index);
+            }
+        }
+    }
+    indices
+}
+
 impl ZernikePupilSignalPlan {
     /// Construction support and reference vectors retain source column-major order.
     pub fn new(c: ZernikePupilSignalF32Configuration) -> Result<Self, ZernikePupilSignalError> {
         use ZernikePupilSignalError::Configuration as E;
         let n = area(c.image_size).ok_or(E)?;
         let mask = support(c.zernike_pupil_support, c.image_size).ok_or(E)?;
-        let offsets = selected_offsets(&mask, c.image_size);
+        let offsets = support_indices(&mask, c.image_size);
         if offsets.is_empty() {
             return Err(E);
         }
@@ -77,7 +93,7 @@ impl ZernikePupilSignalPlan {
         Ok(Self {
             image_size: c.image_size,
             support: mask.into(),
-            selected_offsets: offsets.into(),
+            image_indices: offsets.into(),
             reference_pupil_image: reference.into(),
             normalization,
             incidence_flux: c.incidence_flux,
@@ -90,11 +106,11 @@ impl ZernikePupilSignalPlan {
     }
     /// Number of true support coordinates, ordered by column then row.
     pub fn selected_count(&self) -> usize {
-        self.selected_offsets.len()
+        self.image_indices.len()
     }
     /// Selected indices into the row-major detector plane, in column-major support order.
     pub fn selected_image_indices(&self) -> impl ExactSizeIterator<Item = usize> + '_ {
-        self.selected_offsets.iter().map(|&o| self.image_index(o))
+        self.image_indices.iter().copied()
     }
     /// Complete reference pupil image in row-major storage.
     pub fn reference_pupil_image(&self) -> &[f32] {
@@ -123,13 +139,13 @@ impl ZernikePupilSignalPlan {
         if v.len() != self.support.len() {
             return Err(ZernikePupilSignalError::Configuration);
         }
-        let offsets = selected_offsets(v, self.image_size);
+        let offsets = support_indices(v, self.image_size);
         if offsets.len() != self.selected_count() {
             return Err(ZernikePupilSignalError::Configuration);
         }
         let mut p = self.clone();
         p.support = v.into();
-        p.selected_offsets = offsets.into();
+        p.image_indices = offsets.into();
         Ok(p)
     }
     /// Replace the finite logical row-major complete reference image.
@@ -161,9 +177,6 @@ impl ZernikePupilSignalPlan {
         let mut p = self.clone();
         p.calibration_signature = v[0];
         Ok(p)
-    }
-    fn image_index(&self, offset: usize) -> usize {
-        (offset % self.image_size.0) * self.image_size.1 + offset / self.image_size.0
     }
 }
 /// Disposable signal staging; this operation has no temporal history.
@@ -204,16 +217,19 @@ impl AlgorithmPlan for ZernikePupilSignalPlan {
         let d = match self.normalization {
             ZernikePupilSignalNormalization::IncidenceFlux => self.incidence_flux,
             ZernikePupilSignalNormalization::MeanValidFlux => {
-                let mut total = 0.0;
-                for index in self.selected_image_indices() {
-                    total += image[index];
+                let mut lanes = [0.0_f64; 256];
+                for tile in self.image_indices.chunks(lanes.len()) {
+                    for (lane, &offset) in lanes.iter_mut().zip(tile) {
+                        *lane += f64::from(image[offset]);
+                    }
                 }
-                let mean = total / self.selected_count() as f32;
-                if mean.is_nan() {
-                    mean
-                } else {
-                    mean.max(f32::EPSILON)
+                for stride in [128, 64, 32, 16, 8, 4, 2, 1] {
+                    let (low, high) = lanes.split_at_mut(stride);
+                    for (a, b) in low.iter_mut().zip(high) {
+                        *a += *b;
+                    }
                 }
+                ((lanes[0] / self.selected_count() as f64) as f32).max(f32::EPSILON)
             }
         };
         if !d.is_finite() {
@@ -251,7 +267,8 @@ crate::filtergraph_algorithm! {
             zernike_pupil_support:Option<Vec<bool>>=Construction;
             /// Starting pupil reference in the calibrated layout.
             initial_reference_pupil_image:Option<Vec<f32>>=Construction;
-            /// Rule for scaling the signal by illumination.
+            /// `mean-valid-flux` uses a 256-lane Float64 tree.
+            /// `incidence-flux` uses the calibrated divisor directly.
             normalization_policy:String=GraphRebuild;
             /// Incident flux used by the selected normalization policy.
             incidence_flux:f32=Construction;

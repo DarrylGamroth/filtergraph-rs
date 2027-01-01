@@ -1,5 +1,5 @@
 use cuda_device::atomic::{AtomicOrdering, DeviceAtomicU32};
-use cuda_device::float::{add_rn_f32, div_rn_f32};
+use cuda_device::float::{add_rn_f64, div_rn_f32};
 use cuda_device::{DisjointSlice, kernel, launch_contract, thread};
 
 const NONFINITE_INPUT: u32 = 1;
@@ -14,16 +14,17 @@ pub fn zernike_pupil_signal_divisor_f32(
     mut normalization_divisor: DisjointSlice<f32>,
     status: &[DeviceAtomicU32],
 ) {
-    let Some(divisor) = normalization_divisor.get_mut(thread::index_1d()) else {
+    let index = thread::index_1d();
+    let mut i = index.get();
+    let mut partial = 0.0;
+    while i < indices.len() {
+        partial = add_rn_f64(partial, f64::from(input[indices[i] as usize]));
+        i += 256;
+    }
+    let mean = crate::pyramid::reduce_pupil_mean(partial, indices.len(), false).value;
+    let Some(divisor) = normalization_divisor.get_mut(index) else {
         return;
     };
-    // The CPU plans sum in column-major support order. Reordering changes
-    // Float32 cancellation and overflow, including the rejection decision.
-    let mut total = 0.0;
-    for &index in indices {
-        total = add_rn_f32(total, input[index as usize]);
-    }
-    let mean = div_rn_f32(total, indices.len() as f32);
     let d = if mean.is_nan() {
         mean
     } else {

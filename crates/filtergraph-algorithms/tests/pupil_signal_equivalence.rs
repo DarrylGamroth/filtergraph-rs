@@ -466,3 +466,29 @@ fn bio_edge_calibration_changes_are_admitted_as_one_signature() {
         ([0.8, -0.8, 1.2, -2.0, 0.0, -1.6], [5.0])
     );
 }
+
+#[test]
+fn zernike_parallel_mean_rounds_after_the_supported_pixel_mean() {
+    // The Float32 prefix loses the unit. The widened sum is exactly three.
+    let mut image = [0_f32; 259];
+    image[126..129].copy_from_slice(&[16_777_216., 1., -16_777_216.]);
+    image[258] = 2.;
+    let mut plan = Z::prepare(ZC {
+        image_size: (1, image.len()),
+        zernike_pupil_support: None,
+        initial_reference_pupil_image: None,
+        ..zernike("mean-valid-flux")
+    })
+    .unwrap();
+    let mut out = [0.; 259];
+    let mut divisor = [0.];
+    Z::process(&mut plan, &image, &[7], &mut out, &mut divisor).unwrap();
+    assert_eq!(divisor, [3. / 259.]);
+    assert_eq!(out, image.map(|v| v / divisor[0]));
+    for level in [f32::EPSILON, f32::EPSILON.next_up(), f32::MAX] {
+        image.fill(level);
+        Z::process(&mut plan, &image, &[7], &mut out, &mut divisor).unwrap();
+        assert_eq!(divisor, [level]);
+        assert_eq!(out, [if level > f32::EPSILON { 1. } else { 0. }; 259]);
+    }
+}

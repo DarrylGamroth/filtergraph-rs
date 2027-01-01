@@ -197,6 +197,31 @@ matrix column count, which includes every coordinate of each measurement.
 A nonfinite sample withdraws the publication and allows the next frame.
 Finite input that overflows the reconstruction still reports a processing error.
 
+### Zernike pupil signal
+
+The `normalization_policy` value
+`mean-valid-flux` selects a deterministic mean for calibrated
+Float32 pixels on CPU and GPU. Enumerate selected pixels by column, then
+row, starting with index 0. Lane k sums selected samples k, k + 256, …
+in Float64 starting from zero. Empty lanes stay zero. Add the upper half
+into the lower half at strides 128, 64, 32, 16, 8, 4, 2 and 1. Divide
+lane 0 by the selected count in Float64 and round once to Float32.
+
+Clamp the rounded mean from below at Float32 epsilon. The alternative
+`incidence-flux` policy uses the calibrated divisor directly. A divisor
+at or below epsilon gives a zero signal. Otherwise divide each selected
+pixel by the divisor and subtract its reference. Keep the original pixel
+order. Check the frame signature and every detector pixel, including those
+outside support, before accepting either output. A rejected frame must
+leave both published outputs unchanged.
+
+Earlier CPU and Rust CUDA implementations accumulated sequentially in
+Float32. Julia GPU used a Float32 tree. Widening can recover small terms
+lost to cancellation, avoid intermediate overflow and change decisions
+near epsilon. Recheck existing reference calibrations with representative
+frames, including low flux, before deployment. The Float64 tree is
+deterministic but extreme cancellation can still lose information.
+
 ### Pyramid pupil mean and minimum flux
 
 `pyramid-pupil-image-f32` computes the full-pupil mean in calibrated pixel

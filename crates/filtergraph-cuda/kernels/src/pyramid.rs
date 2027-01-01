@@ -36,10 +36,6 @@ pub(crate) struct ParallelPupilMean {
     pub(crate) check_ordered: bool,
 }
 
-#[expect(
-    unsafe_code,
-    reason = "cross-warp reduction requires block-local shared memory"
-)]
 #[inline(always)]
 pub(crate) fn parallel_pupil_mean(
     count: usize,
@@ -60,6 +56,21 @@ pub(crate) fn parallel_pupil_mean(
         i += LANES;
     }
 
+    reduce_pupil_mean(partial, count, check_ordered)
+}
+
+// All 256 threads take part. Lane zero receives the rounded mean.
+#[expect(
+    unsafe_code,
+    reason = "cross-warp reduction requires block-local shared memory"
+)]
+#[inline(always)]
+pub(crate) fn reduce_pupil_mean(
+    mut partial: f64,
+    count: usize,
+    check_ordered: bool,
+) -> ParallelPupilMean {
+    let lane = threadIdx_x() as usize;
     static mut PARTIALS: SharedArray<f64, LANES> = SharedArray::UNINIT;
     // Every lane initializes its own slot before the CTA-wide vote, which
     // is also the barrier before reading the other lanes' slots.

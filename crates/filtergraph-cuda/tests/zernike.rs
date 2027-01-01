@@ -58,8 +58,7 @@ fn mean_preserves_selected_order_and_publishes_each_divisor_with_its_signal() {
     assert!(gpu.download_normalization_divisor(&mut [0.]).is_err());
     reject(gpu.upload_input(&[0.; 5]), SampleError::Extent);
 
-    // Retained values in scientific order sum to two in Float32. Summing the
-    // same pixels in row-major order yields four, changing the divisor.
+    // The widened sum retains all three units across cancellation.
     let input = [16_777_216., 1., 2., 1., -16_777_216., 3.];
     let mut workspace = plan.workspace();
     let mut expected = [0.; 4];
@@ -70,7 +69,7 @@ fn mean_preserves_selected_order_and_publishes_each_divisor_with_its_signal() {
         (&input, &[SIGNATURE]),
     )
     .unwrap();
-    assert_eq!(divisor, [0.5]);
+    assert_eq!(divisor, [0.75]);
     gpu.upload_input(&input).unwrap();
     assert_eq!(
         gpu.process(SIGNATURE).unwrap(),
@@ -98,7 +97,6 @@ fn mean_preserves_selected_order_and_publishes_each_divisor_with_its_signal() {
             SIGNATURE,
             SampleError::NonFiniteInput,
         ),
-        ([f32::MAX; 6], SIGNATURE, SampleError::InvalidNormalization),
     ] {
         gpu.upload_input(&frame).unwrap();
         reject(gpu.process(signature), expected_error);
@@ -115,11 +113,16 @@ fn mean_preserves_selected_order_and_publishes_each_divisor_with_its_signal() {
     assert_ne!(next_publication.1, published.1);
     check_output(&mut gpu, &[0.; 4], f32::EPSILON);
 
-    // Negative intermediate overflow is clamped by the CPU's max rule.
+    // A negative mean is clamped at epsilon.
     gpu.upload_input(&[-f32::MAX; 6]).unwrap();
     gpu.process(SIGNATURE).unwrap();
     assert_eq!(addresses(&gpu), published);
     check_output(&mut gpu, &[0.; 4], f32::EPSILON);
+
+    // The sum exceeds Float32 range but its mean is representable.
+    gpu.upload_input(&[f32::MAX; 6]).unwrap();
+    gpu.process(SIGNATURE).unwrap();
+    check_output(&mut gpu, &[0.875, 1.25, 0.5, 1.], f32::MAX);
 }
 
 #[test]
@@ -240,5 +243,88 @@ fn validates_unsampled_blocks_and_retains_both_outputs_after_signal_overflow() {
     input[0] = f32::from_bits(1);
     gpu.upload_input(&input).unwrap();
     gpu.process(SIGNATURE).unwrap();
+    check_output(&mut gpu, &expected, divisor[0]);
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn mean_recovers_the_unit_across_tiles_and_includes_the_tail() {
+    let plan = ZernikePupilSignalPlan::new(ZernikePupilSignalF32Configuration {
+        image_size: (1, 259),
+        zernike_pupil_support: None,
+        initial_reference_pupil_image: None,
+        ..fixture()
+    })
+    .unwrap();
+    let mut input = [0.; 259];
+    input[126..129].copy_from_slice(&[16_777_216., 1., -16_777_216.]);
+    input[258] = 2.;
+    let mut expected = [0.; 259];
+    let mut divisor = [0.];
+    plan.process(
+        (&mut expected, &mut divisor),
+        &mut plan.workspace(),
+        (&input, &[SIGNATURE]),
+    )
+    .unwrap();
+    assert_eq!(divisor, [3. / 259.]);
+    let mut gpu = CudaZernikePupilSignal::new(0, &plan).unwrap();
+    gpu.upload_input(&input).unwrap();
+    gpu.process(SIGNATURE).unwrap();
+    check_output(&mut gpu, &expected, divisor[0]);
+}
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn parallel_mean_preserves_support_tree_and_recovers_after_rejection() {
+    // The upper half cancels lane zero before combining lanes 1 and 2.
+    // A serial Float64 accumulator would lose the unit at this magnitude.
+    let mut support = vec![true; 260];
+    support[3] = false;
+    let plan = ZernikePupilSignalPlan::new(ZernikePupilSignalF32Configuration {
+        image_size: (1, 260),
+        zernike_pupil_support: Some(support.clone()),
+        initial_reference_pupil_image: None,
+        ..fixture()
+    })
+    .unwrap();
+    let mut gpu = CudaZernikePupilSignal::new(0, &plan).unwrap();
+    let mut image = [0.; 260];
+    image[0] = (1_u64 << 60) as f32;
+    image[1] = 1.;
+    image[129] = -image[0];
+    image[259] = 2.;
+    let mut expected = [0.; 259];
+    let mut divisor = [0.];
+    plan.process(
+        (&mut expected, &mut divisor),
+        &mut plan.workspace(),
+        (&image, &[SIGNATURE]),
+    )
+    .unwrap();
+    assert_eq!(divisor, [3. / 259.]);
+    gpu.upload_input(&image).unwrap();
+    gpu.process(SIGNATURE).unwrap();
+    check_output(&mut gpu, &expected, divisor[0]);
+    image[3] = f32::NAN;
+    gpu.upload_input(&image).unwrap();
+    reject(gpu.process(SIGNATURE), SampleError::NonFiniteInput);
+    check_output(&mut gpu, &expected, divisor[0]);
+
+    support.swap(3, 259);
+    gpu.replace_support(&support).unwrap();
+    image[3] = 258.;
+    gpu.upload_input(&image).unwrap();
+    gpu.process(SIGNATURE).unwrap();
+    // Removing the last sample and adding a new one shifts the negative
+    // term into lane 129. Use the updated CPU plan for the resulting tree.
+    plan.with_support(&support)
+        .unwrap()
+        .process(
+            (&mut expected, &mut divisor),
+            &mut plan.workspace(),
+            (&image, &[SIGNATURE]),
+        )
+        .unwrap();
     check_output(&mut gpu, &expected, divisor[0]);
 }
