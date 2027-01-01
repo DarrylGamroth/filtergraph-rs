@@ -411,7 +411,7 @@ impl<T: Float + 'static> ChoppedImageDifferencePlan<T> {
         adjacent: bool,
         image: &[T],
         difference: &mut [T],
-        mut masks: Option<(&[bool], &mut [bool])>,
+        masks: Option<(&[bool], &mut [bool])>,
     ) -> Result<ChoppedImageDifferenceStatus, ChoppedImageDifferenceError> {
         self.validate(difference, workspace, image, masks.as_ref())?;
         if matches!(kind, ChoppedImageKind::Absent | ChoppedImageKind::Mixed) {
@@ -423,51 +423,83 @@ impl<T: Float + 'static> ChoppedImageDifferencePlan<T> {
             && workspace
                 .retained_kind
                 .is_some_and(|retained_kind| retained_kind != kind);
-        #[cfg(all(feature = "blas", target_arch = "x86_64"))]
-        let processed = match (&mut masks, self.packed) {
-            (Some((validity, output_validity)), Some(packed)) if complete => {
-                let output = (&mut *difference, &mut **output_validity);
-                let candidate = (
-                    workspace.candidate_image.as_mut(),
-                    workspace.candidate_validity.as_mut(),
-                );
-                let current = (image, *validity);
-                let retained = (
-                    workspace.retained_image.as_ref(),
-                    workspace.retained_validity.as_ref(),
-                );
-                if kind == ChoppedImageKind::Fringed {
-                    packed.subtract_chopped::<T, true>(output, candidate, current, retained)
+        if let Some((validity, output_validity)) = masks {
+            #[cfg(all(feature = "blas", target_arch = "x86_64"))]
+            let processed = match self.packed {
+                Some(packed) if complete => {
+                    let output = (&mut *difference, &mut *output_validity);
+                    let candidate = (
+                        workspace.candidate_image.as_mut(),
+                        workspace.candidate_validity.as_mut(),
+                    );
+                    let current = (image, validity);
+                    let retained = (
+                        workspace.retained_image.as_ref(),
+                        workspace.retained_validity.as_ref(),
+                    );
+                    if kind == ChoppedImageKind::Fringed {
+                        packed.subtract_chopped::<T, true>(output, candidate, current, retained)
+                    } else {
+                        packed.subtract_chopped::<T, false>(output, candidate, current, retained)
+                    }
+                }
+                _ => 0,
+            };
+            #[cfg(not(all(feature = "blas", target_arch = "x86_64")))]
+            let processed = 0;
+            for index in processed..self.pixel_count {
+                let current = image[index];
+                let valid = validity[index] && current.is_finite();
+                workspace.candidate_image[index] = current;
+                workspace.candidate_validity[index] = valid;
+                let delta = if complete && valid && workspace.retained_validity[index] {
+                    let previous = workspace.retained_image[index];
+                    let value = if kind == ChoppedImageKind::Fringed {
+                        current - previous
+                    } else {
+                        previous - current
+                    };
+                    value.is_finite().then_some(value)
                 } else {
-                    packed.subtract_chopped::<T, false>(output, candidate, current, retained)
+                    None
+                };
+                output_validity[index] = delta.is_some();
+                difference[index] = delta.unwrap_or_else(T::zero);
+            }
+        } else {
+            // Detector images carry invalidity in the pixels. Keep this loop
+            // contiguous and separate from the selected-pixel mask path.
+            let candidate = &mut workspace.candidate_image[..image.len()];
+            let current_validity = &mut workspace.candidate_validity[..image.len()];
+            if complete {
+                let previous = &workspace.retained_image[..image.len()];
+                let retained = &workspace.retained_validity[..image.len()];
+                for i in 0..image.len() {
+                    let current = image[i];
+                    let valid = current.is_finite();
+                    candidate[i] = current;
+                    current_validity[i] = valid;
+                    let pair = valid & retained[i];
+                    let a = if pair { current } else { T::zero() };
+                    let b = if pair { previous[i] } else { T::zero() };
+                    let delta = if kind == ChoppedImageKind::Fringed {
+                        a - b
+                    } else {
+                        b - a
+                    };
+                    difference[i] = if pair & delta.is_finite() {
+                        delta
+                    } else {
+                        T::nan()
+                    };
+                }
+            } else {
+                difference.fill(T::nan());
+                for i in 0..image.len() {
+                    candidate[i] = image[i];
+                    current_validity[i] = image[i].is_finite();
                 }
             }
-            _ => 0,
-        };
-        #[cfg(not(all(feature = "blas", target_arch = "x86_64")))]
-        let processed = 0;
-        for index in processed..self.pixel_count {
-            let current = image[index];
-            let valid = masks.as_ref().is_none_or(|(input, _)| input[index]) && current.is_finite();
-            workspace.candidate_image[index] = current;
-            workspace.candidate_validity[index] = valid;
-            let delta = if complete && valid && workspace.retained_validity[index] {
-                let previous = workspace.retained_image[index];
-                let value = if kind == ChoppedImageKind::Fringed {
-                    current - previous
-                } else {
-                    previous - current
-                };
-                value.is_finite().then_some(value)
-            } else {
-                None
-            };
-            difference[index] = if let Some((_, output)) = &mut masks {
-                output[index] = delta.is_some();
-                delta.unwrap_or_else(T::zero)
-            } else {
-                delta.unwrap_or_else(T::nan)
-            };
         }
         workspace.candidate_kind = Some(kind);
         workspace.candidate_identity = None;
