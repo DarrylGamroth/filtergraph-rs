@@ -246,6 +246,27 @@ impl SccSpatialCarrierDemodulationPlan {
         let carrier = &self.carrier_conjugate[..pixels];
         let difference = &difference[..pixels];
         let difference_validity = &difference_validity[..pixels];
+        // For complete detector frames, support is uniform. Defer its
+        // publication and only build per-pixel masks on a partial frame.
+        if n == pixels && self.minimum_support <= 1.0 {
+            let mut complete = true;
+            for i in 0..n {
+                let residual = difference[i] - reference[i];
+                let [re, im] = carrier[i];
+                let x = 0.0 + residual * re;
+                let y = 0.0 + residual * im;
+                complete &= static_validity[i]
+                    & difference_validity[i]
+                    & residual.is_finite()
+                    & x.is_finite()
+                    & y.is_finite();
+                real[i] = x;
+                imag[i] = y;
+            }
+            if complete {
+                return n;
+            }
+        }
         let mut measure = |dense: bool| {
             let mut count = 0;
             for i in 0..n {
@@ -512,7 +533,10 @@ impl AlgorithmPlan for SccSpatialCarrierDemodulationPlan {
             return Err(E::InsufficientSupport);
         }
         measurements.copy_from_slice(&w.candidate_measurements);
-        if self.fir == [1.0] {
+        if self.fir == [1.0] && valid_count == selected_count {
+            weights.fill(1.0);
+            validity.fill(true);
+        } else if self.fir == [1.0] {
             // Both components have identical support. Replicate only when
             // publishing so failed frames need no second scratch plane.
             for offset in [0, selected_count] {

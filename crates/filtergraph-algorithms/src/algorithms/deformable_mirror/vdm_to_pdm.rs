@@ -792,6 +792,16 @@ where
             if !finite {
                 return Err(VdmToPdmError::NonFiniteInput);
             }
+            // Partition sites are strictly increasing. A single fixed span
+            // needs at most two copies, even on a heavily padded mirror.
+            if let (Some(&first), Some(&last)) = (fixed.first(), fixed.last())
+                && last - first + 1 == fixed.len()
+            {
+                output[..first].copy_from_slice(&vdm_command[..first]);
+                output[first..=last].fill(T::zero());
+                output[last + 1..].copy_from_slice(&vdm_command[first..]);
+                return Ok(());
+            }
             let mut start = 0;
             let mut remaining = vdm_command;
             for &site in fixed.iter() {

@@ -102,13 +102,15 @@ impl AlgorithmPlan for PyramidPupilFluxPlan {
             return Err(PyramidPupilFluxError::PortExtent);
         }
         for (flux, [first_row, first_column]) in output.iter_mut().zip(self.origins) {
-            let mut total = 0.0;
+            // Preparation bounds the complete sum by 2^53. Integer
+            // partial sums are exact regardless of the SIMD reduction tree.
+            let mut total = 0_u64;
             for row in first_row..first_row + self.pupil_size.0 {
-                for column in first_column..first_column + self.pupil_size.1 {
-                    total += f64::from(raw[row * self.image_size.1 + column]);
-                }
+                let start = row * self.image_size.1 + first_column;
+                let pixels = &raw[start..start + self.pupil_size.1];
+                total += pixels.iter().map(|&x| u64::from(x)).sum::<u64>();
             }
-            *flux = total;
+            *flux = total as f64;
         }
         Ok(())
     }
@@ -121,7 +123,7 @@ crate::filtergraph_algorithm! {
     pub PyramidPupilFluxU16F64 {
         label="pyramid-pupil-flux-u16-f64";
         /// Prepare [`PyramidPupilFluxU16F64`]. Use the configured pupil rectangles on raw
-        /// detector data. Each sum is in detector ADU and is accumulated in Float64 before
+        /// detector data. Each sum is in detector ADU and is returned as an exact Float64 before
         /// any pixel calibration.
         configuration PyramidPupilFluxU16F64Configuration {
             /// Dimensions of a complete input image in pixels.
