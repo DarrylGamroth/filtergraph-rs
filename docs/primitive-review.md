@@ -76,7 +76,44 @@ and values. They do not measure instrument latency. Repeat outliers
 before using small timing differences to select algorithms.
 
 The 2027-01-01 comparison used Rust 74ee9a5 and Julia 24b19da.
-The typical case changed by less than 1% on each backend. The dense
-CUDA case warrants a follow-up in Julia. Sharing the row loop removed a
-manual eight-column unroll, and this case measured about 6% slower.
-The measurement alone does not establish the cause.
+The typical case changed by less than 1% on each backend.
+
+## Reuse by computation
+
+| Pattern | Reused code and limits |
+|---|---|
+| Map | The system flat and engineering offset use the same checked addition loop in each language. Each supplies its signed-zero rule. |
+| Reduce | A finite scan can return a Boolean. On failure, the offset routines revisit the input in order to diagnose the first error before publishing anything. |
+| Map-reduce | Power and pupil sums reuse fixed reduction trees when the accumulator precision and order match. |
+| Segmented reduction | The Rust pyramid readout reuses the ordered pupil sum. Centroid moments and aperture background estimates retain their own masks and boundaries. |
+| Projection | Corrector allocation and pseudo-open-loop reconstruction share ordered row arithmetic. Sparse, BLAS and wide accumulation paths have different contracts. |
+| Gather/scatter | Detector readout shares its coordinate mapping within the family. A frame assembler still owns its coverage and ordering checks. |
+| State transition | Staging, commit and discard follow a common protocol. Each filter owns its recurrence and reset. |
+
+## Dense projection follow-up on rtc
+
+From Rust 6b50736 and Julia bcf5058 to Rust 0f2b501 and Julia ff4ca65,
+using the same host and timing method as above. For a 212 × 212 dense
+projection, each CUDA lane loads 32 independent input and weight pairs
+before consuming them in the original FMA order. The remainder uses
+groups of eight and a scalar tail. In a separate Julia trial, a plain
+32-column loop took 17.41 µs of kernel time and preloading took 14.32 µs.
+Both retained a single accumulator per row.
+
+| CUDA median µs | Rust | Julia before | Julia after |
+|---|---:|---:|---:|
+| Dense corrector, kernel only | 16.32 | 19.33 | 14.59 |
+| Dense corrector, completed | 21.93 | 27.70 | 22.93 |
+| Sparse corrector, completed | 13.72 | 13.01 | 13.00 |
+| Pseudo-open-loop, completed | 30.39 | 38.07 | 30.58 |
+
+Kernel times came from separate CUPTI runs. A four-frame integer
+reference verified 1,696 dense command and feedback values. The Julia
+GPU test also covers cancellation across tile boundaries, rejection of
+a nonfinite input and recovery on the following frame.
+
+Longer Rust CPU repeats compared dc091e2, 6b50736 and 0f2b501.
+Pyramid readout took 5.33 → 5.55 → 5.18 µs and system flat took
+0.85 → 0.91 → 0.13 µs. Leaky integration took 0.14 µs on all three.
+Vector offset retained a small difference (0.185 → 0.20 → 0.20 µs)
+with unchanged instruction mnemonics. The cause remains unresolved.
