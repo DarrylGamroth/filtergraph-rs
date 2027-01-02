@@ -134,21 +134,14 @@ where
         if output.len() != self.len() {
             return Err(PdmSystemFlatError::OutputExtent);
         }
-        for (&requested_value, &flat_value) in requested.iter().zip(self.system_flat.iter()) {
-            if !requested_value.is_finite() {
-                return Err(PdmSystemFlatError::NonFiniteInput);
-            }
-            if !(requested_value + flat_value).is_finite() {
-                return Err(PdmSystemFlatError::NonFiniteOutput);
-            }
-        }
-        for (destination, (&requested_value, &flat_value)) in output
-            .iter_mut()
-            .zip(requested.iter().zip(self.system_flat.iter()))
-        {
-            *destination = requested_value + flat_value;
-        }
-        Ok(())
+        super::apply_offset(
+            output,
+            requested,
+            &self.system_flat,
+            core::ops::Add::add,
+            PdmSystemFlatError::NonFiniteInput,
+            PdmSystemFlatError::NonFiniteOutput,
+        )
     }
 }
 

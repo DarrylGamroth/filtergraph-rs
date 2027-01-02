@@ -52,6 +52,12 @@ fn processing_rejects_invalid_extents_and_nonfinite_values_before_writing() {
         Err(PdmSystemFlatError::NonFiniteInput)
     );
     assert_eq!(output, [7.0; 2]);
+    // Preserve actuator order when both input and output errors occur.
+    assert_eq!(
+        plan.process(&mut output, &mut NoWorkspace, &[f32::MAX, f32::NAN]),
+        Err(PdmSystemFlatError::NonFiniteOutput)
+    );
+    assert_eq!(output, [7.0; 2]);
     assert_eq!(
         plan.process(&mut output, &mut NoWorkspace, &[f32::MAX, 0.0]),
         Err(PdmSystemFlatError::NonFiniteOutput)

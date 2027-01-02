@@ -99,3 +99,36 @@ pub use vdm_to_pdm::{
 
 mod vdm_shape_offset;
 pub use vdm_shape_offset::*;
+
+// Both offset maps must validate the whole command before publishing it.
+// Use a Boolean reduction on valid frames and recover the first error in
+// actuator order on failure. Engineering offsets preserve signed zero.
+fn apply_offset<T: num_traits::Float, E>(
+    output: &mut [T],
+    requested: &[T],
+    offsets: &[T],
+    add: impl Fn(T, T) -> T,
+    invalid_input: E,
+    invalid_output: E,
+) -> Result<(), E> {
+    debug_assert_eq!(output.len(), requested.len());
+    debug_assert_eq!(output.len(), offsets.len());
+    let pairs = requested.iter().zip(offsets);
+    let valid = pairs.clone().fold(true, |ok, (&x, &offset)| {
+        ok & x.is_finite() & add(x, offset).is_finite()
+    });
+    if !valid {
+        for (&x, &offset) in pairs.clone() {
+            if !x.is_finite() {
+                return Err(invalid_input);
+            }
+            if !add(x, offset).is_finite() {
+                return Err(invalid_output);
+            }
+        }
+    }
+    for (out, (&x, &offset)) in output.iter_mut().zip(pairs) {
+        *out = add(x, offset);
+    }
+    Ok(())
+}

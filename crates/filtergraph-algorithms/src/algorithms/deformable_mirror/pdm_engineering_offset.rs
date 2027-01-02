@@ -164,23 +164,14 @@ where
         if output.current_offset.len() != self.len() {
             return Err(PdmEngineeringOffsetError::CurrentOffsetExtent);
         }
-        for (&requested_value, &offset_value) in
-            requested.iter().zip(self.engineering_offset.iter())
-        {
-            if !requested_value.is_finite() {
-                return Err(PdmEngineeringOffsetError::NonFiniteInput);
-            }
-            if !offset_sum(requested_value, offset_value).is_finite() {
-                return Err(PdmEngineeringOffsetError::NonFiniteOutput);
-            }
-        }
-        for (destination, (&requested_value, &offset_value)) in output
-            .requested_with_offset
-            .iter_mut()
-            .zip(requested.iter().zip(self.engineering_offset.iter()))
-        {
-            *destination = offset_sum(requested_value, offset_value);
-        }
+        super::apply_offset(
+            output.requested_with_offset,
+            requested,
+            &self.engineering_offset,
+            offset_sum,
+            PdmEngineeringOffsetError::NonFiniteInput,
+            PdmEngineeringOffsetError::NonFiniteOutput,
+        )?;
         output
             .current_offset
             .copy_from_slice(&self.engineering_offset);
