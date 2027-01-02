@@ -102,7 +102,7 @@ Both retained a single accumulator per row.
 
 | CUDA median µs | Rust | Julia before | Julia after |
 |---|---:|---:|---:|
-| Dense corrector, kernel only | 16.32 | 19.33 | 14.59 |
+| Dense corrector, all kernels | 16.32 | 19.33 | 14.59 |
 | Dense corrector, completed | 21.93 | 27.70 | 22.93 |
 | Sparse corrector, completed | 13.72 | 13.01 | 13.00 |
 | Pseudo-open-loop, completed | 30.39 | 38.07 | 30.58 |
@@ -117,3 +117,48 @@ Pyramid readout took 5.33 → 5.55 → 5.18 µs and system flat took
 0.85 → 0.91 → 0.13 µs. Leaky integration took 0.14 µs on all three.
 Vector offset retained a small difference (0.185 → 0.20 → 0.20 µs)
 with unchanged instruction mnemonics. The cause remains unresolved.
+
+## Corrector launch and completion on rtc
+
+Measured Rust 6826a09 → bbdf806 and Julia 635e43a → 82a3307 on the
+RTX 3080 with rtc-run on CPUs 1–7. The earlier kernel times summed all
+kernels per call. At 212 × 212 Rust launched a command kernel and a
+feedback kernel. Julia initially fused the work into one block.
+
+With 32 threads per block, Rust spread each product over seven blocks.
+Total projection time fell from 16.30 to 13.22 µs. Completion stayed
+near 21.9 µs until we changed status publication. Julia's existing
+multi-block path at 32 lanes took 13.22 µs including validation and
+commit, compared with 14.58 µs fused. The fused path won at 64–160
+rows and the timings were close at 192. Julia now distributes CUDA
+projections when both matrices are dense and both dimensions exceed
+192. This crossover was measured on square matrices on one GPU.
+
+Both implementations keep atomic failure updates in device memory. An
+ordered final kernel writes the status to a mapped host word. The host
+waits for stream completion before reading it. Rust captures this store
+for corrector allocation. Julia submits it for device consumers and
+retains batched copies for host outputs.
+
+| Completed call, µs | Median before → after | p99 before → after |
+|---|---:|---:|
+| Dense Rust | 21.93 → 18.60 | 23.11 → 19.16 |
+| Dense Julia | 22.40 → 20.06 | 23.22 → 21.06 |
+| Sparse Rust | 13.73 → 9.98 | 14.64 → 10.47 |
+| Sparse Julia | 13.95 → 11.14 | 14.86 → 15.01 |
+
+The timer covers replay through status validation with resident inputs
+and outputs. It excludes transfers of the input vector and both result
+vectors. Julia uses the captured graph owner here. The earlier catalog
+harness used a separate synchronous copy and an additional stream wait.
+Each value pools two warmed runs, 768 calls for Rust and 3,072 for Julia.
+The Rust dense run medians were 16.82 and 18.71 µs after the change.
+Kernel times come from separate 32-call CUPTI runs. The results do
+not isolate the remaining difference in host cost.
+
+The final Julia layout measured 13.15 µs in aggregate in the standalone
+kernel trace. The public Julia device callback, including input transfer
+and a no-op consumer, fell from 23.53 to 21.06 µs median with zero host
+allocation after warmup. These are synthetic corrector measurements.
+Both implementations matched the reference commands and feedback on
+all four dense inputs. GPU tests also covered rejection and recovery.
