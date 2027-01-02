@@ -735,3 +735,66 @@ macro_rules! correction {
 }
 correction!(NeighbourRegularizationF32, neighbours);
 correction!(DifferentialPistonF32, differential);
+
+/// Optional FGN timing extension. Begin and finish run on the dispatch thread.
+/// Return nanoseconds plus one, reserving zero for an unavailable measurement.
+#[unsafe(no_mangle)]
+pub extern "C" fn spa_fgn_cuda_timing_v1(begin: u32) -> u64 {
+    if begin != 0 {
+        timing::begin_replay_timing();
+        return 0;
+    }
+    context::preserve(|| Ok(timing::finish_replay_timing()))
+        .ok()
+        .flatten()
+        .map_or(0, |ns| ns + 1)
+}
+
+/// Close a dispatch scope without querying CUDA. The host transfers the
+/// retained pair to its reader before arming another sample.
+#[unsafe(no_mangle)]
+pub extern "C" fn spa_fgn_cuda_timing_take_v1() -> *const std::ffi::c_void {
+    timing::take_replay_timing().map_or(std::ptr::null(), |pair| {
+        std::sync::Arc::into_raw(pair).cast()
+    })
+}
+
+/// Return elapsed ns plus one, or zero when timing was unavailable.
+///
+/// # Safety
+/// The host must pass a non-null token from this library's take function
+/// exactly once and keep the library loaded until this call returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn spa_fgn_cuda_timing_read_v1(token: *const std::ffi::c_void) -> u64 {
+    // SAFETY: take transferred one strong reference to the host. This call
+    // consumes it, including on driver or context restoration failures.
+    let pair = unsafe { std::sync::Arc::<timing::Events>::from_raw(token.cast()) };
+    context::preserve(|| Ok(timing::read_replay_timing(pair)))
+        .ok()
+        .flatten()
+        .map_or(0, |ns| ns + 1)
+}
+
+/// Consume one token, returning replay ns plus one and optional algorithm spans.
+///
+/// # Safety
+/// A unique token from take_v1 and a writable array of capacity u64 words
+/// must be provided. The token cannot subsequently be passed to read_v1.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn spa_fgn_cuda_timing_spans_v1(
+    token: *const std::ffi::c_void,
+    out: *mut u64,
+    capacity: u32,
+) -> u64 {
+    // SAFETY: The caller transfers ownership and provides the output array.
+    let (pair, dst) = unsafe {
+        (
+            std::sync::Arc::<timing::Events>::from_raw(token.cast()),
+            std::slice::from_raw_parts_mut(out, capacity as usize),
+        )
+    };
+    context::preserve(|| Ok(timing::read_replay_spans(pair, dst)))
+        .ok()
+        .flatten()
+        .map_or(0, |ns| ns + 1)
+}

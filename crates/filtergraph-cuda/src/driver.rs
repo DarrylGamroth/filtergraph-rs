@@ -387,6 +387,8 @@ pub(crate) fn kernel_slice<T>(address: u64, len: u64) -> [u64; 2] {
 }
 
 pub(crate) struct Graph {
+    sampled: Option<Box<Graph>>,
+    timing: Option<Arc<crate::timing::Events>>,
     source: cuda::CUgraph,
     executable: cuda::CUgraphExec,
     stream: Arc<Stream>,
@@ -398,8 +400,15 @@ pub(crate) struct Graph {
 unsafe impl Send for Graph {}
 
 impl Graph {
+    pub(crate) fn instrument(&mut self, sampled: Graph, events: Arc<crate::timing::Events>) {
+        self.sampled = Some(Box::new(sampled));
+        self.timing = Some(events);
+    }
     pub(crate) fn upload(&self) -> Result<(), DriverError> {
         self.stream.context().bind_to_thread()?;
+        if let Some(sampled) = &self.sampled {
+            sampled.upload()?;
+        }
         // SAFETY: Capture instantiated this executable in the retained stream context.
         unsafe { cuda::cuGraphUpload(self.executable, self.stream.cu_stream()) }.result()
     }
@@ -410,8 +419,20 @@ impl Graph {
     /// A graph executable retains addresses without owning their allocations.
     pub(crate) unsafe fn launch(&self) -> Result<(), DriverError> {
         self.stream.context().bind_to_thread()?;
+        let timing = self.timing.as_ref().filter(|pair| pair.start(&self.stream));
+        let graph = if let Some(pair) = timing {
+            pair.stamp(0);
+            self.sampled.as_deref().unwrap_or(self)
+        } else {
+            self
+        };
         // SAFETY: The caller retains the captured resources and the context is current.
-        unsafe { self.launch_on(self.stream.cu_stream()) }
+        unsafe { graph.launch_on(self.stream.cu_stream()) }?;
+        if let Some(pair) = timing {
+            pair.stamp(1);
+            pair.stop(&self.stream);
+        }
+        Ok(())
     }
 
     /// # Safety
@@ -488,6 +509,8 @@ pub(crate) fn capture(
     let captured = enqueue();
     let source = capture.end();
     let mut graph = Graph {
+        sampled: None,
+        timing: None,
         source: source.unwrap_or(ptr::null_mut()),
         executable: ptr::null_mut(),
         stream: stream.clone(),
@@ -501,6 +524,7 @@ pub(crate) fn capture(
     let mut executable = ptr::null_mut();
     unsafe { cuda::cuGraphInstantiateWithFlags(&mut executable, graph.source, 0) }.result()?;
     graph.executable = executable;
+    graph.timing = crate::timing::Events::prepare(stream.context());
     Ok(graph)
 }
 

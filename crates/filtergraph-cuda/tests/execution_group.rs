@@ -121,8 +121,19 @@ fn rotating_registered_and_pageable_inputs_keep_the_same_history() {
     let second = PinnedHostBuffer::from_slice(&context, &[-5.0f32, 1.]).unwrap();
     let mut staged = CudaExecutionGroup::new(0, nodes()).unwrap();
     let mut direct = CudaExecutionGroup::with_registered_inputs(0, nodes()).unwrap();
+    // In algorithm mode retain a sample across reuse of its steady-state
+    // phase, as a delayed reader would. The other group stays uninstrumented.
+    let sampling = std::env::var("PIPEWIREAO_TRACE_GPU").as_deref() == Ok("algorithms");
+    let mut tokens = Vec::new();
     let mut compare = |input: &[f32]| {
+        use filtergraph_cuda::timing;
+        if sampling {
+            timing::begin_replay_timing();
+        }
         assert!(staged.process_f32(input).unwrap());
+        if sampling && let Some(token) = timing::take_replay_timing() {
+            tokens.push(token);
+        }
         assert!(direct.process_f32(input).unwrap());
         for (node, port) in [(0, 0), (0, 1), (3, 0), (5, 0)] {
             assert_eq!(direct.output(node, port), staged.output(node, port));
@@ -134,6 +145,28 @@ fn rotating_registered_and_pageable_inputs_keep_the_same_history() {
     compare(&[1.25, 0.5]);
     first.copy_from_slice(&[-0.25, 2.]);
     compare(&first);
+    if sampling {
+        // Cold graph, both steady phases, then an outstanding token.
+        assert_eq!(tokens.len(), 3);
+        std::thread::spawn(move || {
+            for token in tokens {
+                let mut words = [0; 9 + 2 * 7];
+                let ns = filtergraph_cuda::timing::read_replay_spans(token, &mut words).unwrap();
+                assert_eq!(&words[..2], &[7, 1]);
+                assert!(words[2] > 0 && words[2..5].is_sorted());
+                for pair in words[5..].chunks_exact(2) {
+                    assert!(pair[0] <= pair[1] && pair[1] <= ns);
+                }
+                assert!(
+                    words[9..]
+                        .chunks_exact(2)
+                        .all(|pair| words[6] <= pair[0] && pair[1] <= words[7])
+                );
+            }
+        })
+        .join()
+        .unwrap();
+    }
 }
 
 #[test]

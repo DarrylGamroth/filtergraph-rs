@@ -11,6 +11,8 @@
 #include <sys/mman.h>
 
 #include <spa/buffer/meta.h>
+#include <spa/param/profiler.h>
+#include <spa/param/props.h>
 #include <spa/filter-graph/filter-graph-ndarray.h>
 
 #define TEST_ACTUATORS 277u
@@ -90,6 +92,10 @@ static void test_pyramid_pupil_flux(const char *plugin)
         " inputs = [ \"flux:raw\" ] outputs = [ \"flux:pupil-flux\" ] }", plugin);
     assert(res > 0 && (size_t)res < sizeof(config));
     assert(spa_fgn_graph_new(config, &graph) == 0);
+#if defined(SPA_FGN_STAGE_TRACE_VERSION) && defined(SPA_PROFILER_STAGE_WORDS)
+    uint64_t *words;
+    assert(spa_fgn_graph_trace_stages(graph, "test.fgn", &words) == 0);
+#endif
     for (uint32_t i = 0; i < 24; i++) raw[i] = i + 1;
     init_raw_buffer(&input_buffer, raw, sizeof(raw));
     init_raw_buffer(&output_buffer, flux, sizeof(flux));
@@ -110,6 +116,17 @@ static void test_pyramid_pupil_flux(const char *plugin)
     for (uint32_t i = 0; i < 24; i++) raw[i] = UINT16_MAX;
     assert(spa_fgn_graph_process(graph, inputs, 1, outputs, 1) == 0);
     for (uint32_t i = 0; i < 4; i++) assert(flux[i] == 393210.0);
+#if defined(SPA_FGN_STAGE_TRACE_VERSION) && defined(SPA_PROFILER_STAGE_WORDS)
+    assert(words[0] == SPA_PROFILER_TIMING_FGN && words[2] == 1 && words[3] == 2);
+    assert(strcmp((const char *)&words[4], "test.fgn") == 0);
+    assert(strcmp((const char *)&words[20], "flux") == 0);
+    const uint64_t *events = &words[SPA_PROFILER_TIMING_HEADER];
+    assert(events[0] == 1 && events[5] == 3);
+    for (size_t j = 0; j < 10; j += 5) {
+        assert(events[j + 1] == 1 && events[j + 4] == 0);
+        assert(events[j + 2] > 0 && events[j + 3] >= events[j + 2]);
+    }
+#endif
     assert(spa_fgn_graph_deactivate(graph) == 0);
     spa_fgn_graph_free(graph);
 }

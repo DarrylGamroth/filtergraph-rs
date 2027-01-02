@@ -194,6 +194,10 @@ def main() -> None:
             expected.update({
                 "spa_fgn_prepare_progressive_group",
                 "spa_fgn_group_enable_async",
+                "spa_fgn_cuda_timing_v1",
+                "spa_fgn_cuda_timing_take_v1",
+                "spa_fgn_cuda_timing_read_v1",
+                "spa_fgn_cuda_timing_spans_v1",
             })
         if exported != expected:
             raise RuntimeError(

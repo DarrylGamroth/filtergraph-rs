@@ -37,7 +37,7 @@ libloading = { version = "0.9", optional = true }
 thiserror = { version = "2", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1", features = ["thread"], optional = true }
+rustix = { version = "1", features = ["thread", "time"], optional = true }
 
 [[example]]
 name = "pwfs"

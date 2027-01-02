@@ -131,7 +131,7 @@ impl DeviceStage {
                     if let CudaGroupStage::Calibration(d) = &stage {
                         d.enqueue_calibration(&stream)?;
                     }
-                    enqueue_step(&stream, &stage, step, gemv.as_deref(), None)?;
+                    enqueue_step(&stream, &stage, &step, gemv.as_deref(), None)?;
                     if let Some([ptr, _]) = check {
                         // SAFETY: both words are retained and read only after the stream wait.
                         unsafe {
