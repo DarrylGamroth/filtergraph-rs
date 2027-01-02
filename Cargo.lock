@@ -428,7 +428,7 @@ dependencies = [
 
 [[package]]
 name = "filtergraph-algorithms"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "filtergraph-blas",
  "half",
@@ -441,7 +441,7 @@ dependencies = [
 
 [[package]]
 name = "filtergraph-blas"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "cblas",
  "cc",
@@ -450,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "filtergraph-cuda"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "crossbeam-utils",
  "cuda-bindings",
@@ -467,7 +467,7 @@ dependencies = [
 
 [[package]]
 name = "filtergraph-fgn"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "filtergraph-algorithms",
  "libloading 0.9.1",
@@ -477,7 +477,7 @@ dependencies = [
 
 [[package]]
 name = "filtergraph-fgn-bundle"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "crossbeam-utils",
  "cuda-bindings",
