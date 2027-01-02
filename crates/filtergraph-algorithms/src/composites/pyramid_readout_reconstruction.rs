@@ -477,37 +477,16 @@ where
         if !info.sample.is_terminal() {
             return Ok(DetectorReadoutResult::Pending);
         }
-        let regions = self.image.pupil_regions();
-        let (pupil_rows, pupil_columns) = regions.region_size();
-        let detector_columns = regions.image_size().1;
-        let mut sum = T::zero();
-        for pupil in 0..PYRAMID_PUPIL_COUNT {
-            let (first_row, first_column) = regions.origins()[pupil];
-            let mut pupil_pixel = 0;
-            for pupil_row in 0..pupil_rows {
-                let start = (first_row + pupil_row) * detector_columns + first_column;
-                for &input in &workspace.detector[start..start + pupil_columns] {
-                    if !input.is_finite() {
-                        workspace.abandon();
-                        return Err(PyramidReadoutReconstructionError::Pixels(
-                            PyramidPixelError::NonFiniteInput {
-                                pupil,
-                                pixel: pupil_pixel,
-                            },
-                        ));
-                    }
-                    sum = sum + input;
-                    if !sum.is_finite() {
-                        workspace.abandon();
-                        return Err(PyramidReadoutReconstructionError::Pixels(
-                            PyramidPixelError::NonFiniteMean,
-                        ));
-                    }
-                    pupil_pixel += 1;
-                }
-            }
-        }
-        let (mean, next_gain) = match self.image.normalization().frame_mean_and_gain(sum) {
+        let pupils = self
+            .image
+            .pupil_regions()
+            .image_regions(&workspace.detector)
+            .expect("validated detector extent");
+        let normalization = self.image.normalization();
+        let (mean, next_gain) = match normalization
+            .ordered_sum(&pupils)
+            .and_then(|sum| normalization.frame_mean_and_gain(sum))
+        {
             Ok(values) => values,
             Err(error) => {
                 workspace.abandon();

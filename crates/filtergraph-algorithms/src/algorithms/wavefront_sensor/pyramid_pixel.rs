@@ -489,21 +489,30 @@ where
         T::from(total / count as f64).ok_or(PyramidPixelError::NonFiniteMean)
     }
 
-    fn ordered_sum<I: PupilPixels<T>>(&self, input: &I) -> Result<T, PyramidPixelError> {
+    pub(crate) fn ordered_sum<I: PupilPixels<T>>(&self, input: &I) -> Result<T, PyramidPixelError> {
         let mut sum = T::zero();
         for pupil in 0..PYRAMID_PUPIL_COUNT {
             let mut pixel = 0;
             input.try_for_each_row(pupil, |row| {
-                for &value in row {
-                    if !value.is_finite() {
-                        return Err(PyramidPixelError::NonFiniteInput { pupil, pixel });
+                // Once an IEEE sum becomes nonfinite it cannot recover.
+                // Replay only the failing row to report the earliest error.
+                let end = row.iter().fold(sum, |acc, &x| acc + x);
+                if !end.is_finite() {
+                    for (offset, &value) in row.iter().enumerate() {
+                        if !value.is_finite() {
+                            return Err(PyramidPixelError::NonFiniteInput {
+                                pupil,
+                                pixel: pixel + offset,
+                            });
+                        }
+                        sum = sum + value;
+                        if !sum.is_finite() {
+                            return Err(PyramidPixelError::NonFiniteMean);
+                        }
                     }
-                    sum = sum + value;
-                    if !sum.is_finite() {
-                        return Err(PyramidPixelError::NonFiniteMean);
-                    }
-                    pixel += 1;
                 }
+                sum = end;
+                pixel += row.len();
                 Ok(())
             })?;
             debug_assert_eq!(pixel, self.pupil_pixel_count());
