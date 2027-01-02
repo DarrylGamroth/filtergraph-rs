@@ -162,3 +162,31 @@ and a no-op consumer, fell from 23.53 to 21.06 µs median with zero host
 allocation after warmup. These are synthetic corrector measurements.
 Both implementations matched the reference commands and feedback on
 all four dense inputs. GPU tests also covered rejection and recovery.
+
+## Captured CUDA status on rtc
+
+A device callback can read a single mapped word once the stream completes.
+FilterGraphs 0.12.4 prepares a second executable for this path. One store
+depends on every terminal node, including both sides of a fork. An
+instrumented graph also gets its own device variant when sampling is
+enabled. Preparation and GPU graph storage increase. The host executable
+keeps the original topology and batched transfers. CUDA.jl versions without
+dependency capture, and drivers before 12.3, retain a separate launch.
+Borrowed PipeWire streams still use their own copy and completion protocol.
+
+On the same 212 × 212 fixture (rtc, RTX 3080, CPUs 1–7), Julia 1.13.5
+with CUDA.jl 6.6.0 alternated the old and new status paths on the same
+prepared data. Medians and nearest-rank p99 include acceptance. Each
+Julia row contains 6,144 calls per path across two warmed runs.
+
+| Layout | Median µs, separate → captured | p99 µs, separate → captured |
+|---|---:|---:|
+| Dense | 20.05 → 19.17 | 20.89 → 19.81 |
+| Sparse | 11.09 → 10.45 | 14.86 → 11.10 |
+
+Capture won all 48 dense block comparisons. CUPTI showed 1.21 → 0.42 µs
+between kernels in total. The public device callback took 20.25 µs median
+with zero warm host allocations. Rust 0.4.2 dense run medians were 18.73
+and 16.88 µs (384 calls each). Its traced GPU kernel totals also varied
+from 14.82 to 13.09 µs. The original 1.46 µs difference may include variation
+in device execution. It cannot all be attributed to host overhead.
