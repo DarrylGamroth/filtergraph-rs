@@ -279,3 +279,54 @@ fn single_product_rows_keep_signed_zero_and_validate_unused_inputs() {
     ));
     assert_eq!(gpu.output_device_addresses().unwrap(), published);
 }
+
+#[test]
+#[ignore = "requires a CUDA device"]
+fn dense_projections_publish_across_warps_and_reject_a_late_invalid_input() {
+    let n = 41;
+    let mut gpu = CudaCorrectorAllocation::new(
+        0,
+        CorrectorAllocationF32Configuration {
+            controller_command_count: n,
+            stage_command_counts: vec![n],
+            update_periods: vec![1],
+            command_projection: vec![1.0; n * n],
+            realization_projection: vec![0.5; n * n],
+            section_count: 1,
+            initial_coefficients: None,
+            command_limits: (vec![-4.0; n], vec![4.0; n]),
+            slew_limits: None,
+            command_schema: "test.allocated-command/1".into(),
+        },
+    )
+    .unwrap();
+    let mut input = vec![0.0; n];
+    input[30..33].copy_from_slice(&[16777216.0, 1.0, -16777216.0]);
+    input[39..].copy_from_slice(&[1.0, 2.0]);
+    let mut commands = vec![0.0; n];
+    let mut feedback = vec![0.0; n];
+    for last in [2.0, f32::NAN, -1.0] {
+        input[n - 1] = last;
+        gpu.upload_input(&input).unwrap();
+        let result = gpu.process();
+        if last.is_nan() {
+            assert!(matches!(
+                result,
+                Err(Error::CorrectorAllocation(
+                    CorrectorAllocationError::NonFiniteInput
+                ))
+            ));
+        } else {
+            assert!(result.unwrap().is_complete());
+        }
+        gpu.download_commands(&mut commands).unwrap();
+        gpu.download_constraint_feedback(&mut feedback).unwrap();
+        if last == -1.0 {
+            assert_eq!(commands, vec![0.0; n]);
+            assert_eq!(feedback, input);
+        } else {
+            assert_eq!(commands, vec![3.0; n]);
+            assert_eq!(feedback[0], -61.5);
+        }
+    }
+}

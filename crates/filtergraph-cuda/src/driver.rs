@@ -41,6 +41,24 @@ pub(crate) fn load_kernels(stream: &Stream) -> Result<Arc<Module>, Error> {
     Ok(stream.context().load_module_from_image(ptx)?)
 }
 
+/// Query the device alias in the allocating context. Keep the pinned buffer
+/// alive and do not access its contents from the host until the stream drains.
+pub(crate) fn mapped_status(
+    buffer: &mut PinnedHostBuffer<u32>,
+) -> Result<Option<u64>, DriverError> {
+    buffer.context().bind_to_thread()?;
+    let mut device: cuda::CUdeviceptr = 0;
+    let mut attribute = cuda::CUpointer_attribute_enum_CU_POINTER_ATTRIBUTE_DEVICE_POINTER;
+    let mut output = ptr::from_mut(&mut device).cast();
+    // SAFETY: the pinned word belongs to this context and the driver writes
+    // a CUdeviceptr to the local output. An unavailable mapping returns zero.
+    unsafe {
+        cuda::cuPointerGetAttributes(1, &mut attribute, &mut output, buffer.as_mut_ptr() as u64)
+    }
+    .result()?;
+    Ok((device != 0).then_some(device))
+}
+
 pub(crate) fn pinned<T: DeviceCopy>(
     ctx: &Arc<Context>,
     len: usize,

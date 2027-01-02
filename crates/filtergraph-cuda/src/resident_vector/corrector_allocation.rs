@@ -6,12 +6,23 @@ use filtergraph_algorithms::{
     CorrectorAllocationF32Configuration, CorrectorAllocationPlan, CorrectorStagePlan,
 };
 
-use super::{Arguments, Bindings, ResidentVector, pyramid_reconstruction::column_major, slice};
+use super::{
+    Arguments, Bindings, Grid, ResidentVector, pyramid_reconstruction::column_major, slice,
+};
 use crate::{
     Error,
     driver::{DeviceBuffer, Function, Stream, kernel_slice, parameter_buffer},
-    graph::operations::THREADS,
 };
+
+// Each warp projects adjacent rows. Spread short dense matrices across SMs.
+const PROJECTION_THREADS: u32 = 32;
+
+fn projection_grid(lanes: usize) -> Grid {
+    Grid {
+        blocks: (lanes as u32).div_ceil(PROJECTION_THREADS),
+        threads: PROJECTION_THREADS,
+    }
+}
 
 struct StageState {
     filter: DeviceBuffer<u64>,
@@ -194,6 +205,8 @@ struct Buffers {
 }
 
 impl Bindings for Buffers {
+    const MAP_STATUS: bool = true;
+
     fn launch_lanes(&self) -> Option<usize> {
         Some(self.demand.len())
     }
@@ -206,14 +219,13 @@ impl Bindings for Buffers {
         residual: &DeviceBuffer<f32>,
         status: &DeviceBuffer<u32>,
     ) -> Result<(), Error> {
-        let residual_blocks = (residual.len() as u32).div_ceil(THREADS);
+        let residual_grid = projection_grid(residual.len());
         for (index, stage) in self.stages.iter().enumerate() {
             let initial_demand = (index == 0).then_some(&self.demand);
             let stage_lanes = stage
                 .limits
                 .len()
                 .max(initial_demand.map_or(0, DeviceBuffer::len));
-            let stage_blocks = (stage_lanes as u32).div_ceil(THREADS);
             stage
                 .command_arguments(
                     slot,
@@ -222,11 +234,11 @@ impl Bindings for Buffers {
                     status,
                     initial_demand.is_some(),
                 )
-                .launch(&self.stage_kernel, stage_blocks, stream)?;
+                .launch_grid(&self.stage_kernel, projection_grid(stage_lanes), stream)?;
             if index + 1 < self.stages.len() {
                 stage
                     .residual_arguments(slot, initial_demand, residual, status)
-                    .launch(&self.residual_kernel, residual_blocks, stream)?;
+                    .launch_grid(&self.residual_kernel, residual_grid, stream)?;
             }
         }
         Ok(())
@@ -273,11 +285,13 @@ impl CudaCorrectorAllocation {
     pub fn prepare(device: usize, plan: &CorrectorAllocationPlan) -> Result<Self, Error> {
         let demand_count = plan.controller_command_count();
         let command_count = plan.command_count();
-        let graph = ResidentVector::prepare(
+        let graph = ResidentVector::capture(
             device,
             demand_count.max(command_count),
             demand_count,
-            "corrector_allocation_residual_f32",
+            ("corrector_allocation_residual_f32", PROJECTION_THREADS),
+            None,
+            None,
             |stream, module| {
                 let mut offset = 0;
                 let mut stages = Vec::with_capacity(plan.stages().len());

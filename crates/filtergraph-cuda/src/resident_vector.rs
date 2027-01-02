@@ -339,6 +339,8 @@ pub(crate) trait Bindings {
     /// The operation retains recurrence in a port other than its primary Float32 output.
     const TRACK_PUBLICATION: bool = false;
     const STATUS_WORDS: usize = 1;
+    /// For short projections a final store avoids a separate four-byte DMA transfer.
+    const MAP_STATUS: bool = false;
     // Each entry selects a set of captured operands. The first mode also
     // supplies the initial-state graphs for a recurrent operation.
     fn capture_modes(&self) -> &'static [Option<u32>] {
@@ -631,6 +633,14 @@ impl<B> ResidentVector<B> {
         let status = DeviceBuffer::<u32>::zeroed(&stream, B::STATUS_WORDS)?;
         let mut host_status = pinned::<u32>(stream.context(), B::STATUS_WORDS)?;
         host_status.fill(u32::MAX);
+        let publish = if B::CHECK_STATUS && B::MAP_STATUS && B::STATUS_WORDS == 1 {
+            match crate::driver::mapped_status(&mut host_status)? {
+                Some(address) => Some((module.load_function("publish_frame_status")?, address)),
+                None => None,
+            }
+        } else {
+            None
+        };
         let staging_len = lanes.max(buffers.staging_bytes().div_ceil(size_of::<f32>()));
         let staging = pinned::<f32>(stream.context(), staging_len)?;
         let pair = buffers.projection_pair();
@@ -730,7 +740,25 @@ impl<B> ResidentVector<B> {
                         .companion_arguments(slot, previous, &outputs[slot], &status)
                         .launch(reduction, buffers.companion_blocks(), &stream)?;
                 }
-                if B::CHECK_STATUS {
+                if let Some((kernel, address)) = &publish {
+                    // Prepared owns the mapped destination. finish() waits for
+                    // this stream before the host observes either candidate.
+                    Arguments {
+                        slices: vec![
+                            slice(&status),
+                            crate::driver::kernel_slice::<u32>(*address, 1),
+                        ],
+                        scalars: vec![],
+                    }
+                    .launch_grid(
+                        kernel,
+                        Grid {
+                            blocks: 1,
+                            threads: 1,
+                        },
+                        &stream,
+                    )?;
+                } else if B::CHECK_STATUS {
                     // SAFETY: Both status buffers have the same extent and outlive capture and replay.
                     unsafe {
                         memcpy_dtoh_async(

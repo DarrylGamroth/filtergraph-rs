@@ -30,7 +30,7 @@ fn project(
     super::projection::ordered_projection(input, matrix, extent, row, seed, combine)
 }
 
-#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[launch_contract(domain = 1, block = (32, 1, 1))]
 #[kernel]
 pub fn corrector_allocation_stage_f32(
     input: &[f32],
@@ -122,7 +122,7 @@ pub fn corrector_allocation_stage_f32(
     }
 }
 
-#[launch_contract(domain = 1, block = (256, 1, 1))]
+#[launch_contract(domain = 1, block = (32, 1, 1))]
 #[kernel]
 pub fn corrector_allocation_residual_f32(
     initial_demand: &[f32],

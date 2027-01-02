@@ -22,3 +22,12 @@ pub fn pack_group_readback(warps: &[[u64; 2]], mut packed: DisjointSlice<u32>) {
         *output = unsafe { (source as *const u32).add(lane).read() };
     }
 }
+
+// All blocks have finished updating the status before this ordered launch.
+#[launch_contract(domain = 1, block = (1, 1, 1))]
+#[kernel]
+pub fn publish_frame_status(status: &[u32], mut host: DisjointSlice<u32>) {
+    if let Some(word) = host.get_mut(thread::index_1d()) {
+        *word = status[0];
+    }
+}
